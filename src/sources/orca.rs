@@ -1,0 +1,304 @@
+//! The edge to the `orca` executable.
+
+use crate::shared::exec::{self, Stopped};
+use crate::shared::executable::{resolve_command, LookupError};
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use serde_json::Value;
+use std::ffi::OsString;
+use std::io::ErrorKind;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::Duration;
+
+pub const CALL_LIMIT: Duration = Duration::from_secs(20);
+/// For a report that should not keep its reader waiting.
+pub const STATUS_CALL_LIMIT: Duration = Duration::from_secs(5);
+/// Seconds.
+const PRECHECK_TIMEOUT: &str = "60";
+/// The command inside the macOS app.
+pub const APP_PATH: &str = "/Applications/Orca.app/Contents/Resources/bin/orca";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OrcaError {
+    PathUnusable,
+    NotFound,
+    TimedOut,
+    OutputTooLarge,
+    /// Orca answered that it did not do it, with the reason when it can be read.
+    Refused(Option<Refusal>),
+    /// It ended without a refusal. `None` when a signal ended it.
+    Failed(Option<i32>),
+    UnexpectedFormat,
+    Io(ErrorKind),
+}
+
+/// Text that Orca wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Refusal {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Runtime {
+    pub app_running: bool,
+    pub reachable: bool,
+    pub app_version: String,
+}
+
+/// `name` is text that the user wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Bot {
+    pub id: String,
+    pub name: String,
+    pub paused: bool,
+}
+
+/// The values as Orca stores them, which can differ from the ones it was given.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Automation {
+    pub id: String,
+    pub name: String,
+    pub prompt: String,
+    pub precheck: Option<Precheck>,
+    pub rrule: Option<String>,
+    pub enabled: bool,
+    pub bot: Option<AutomationBot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Precheck {
+    pub command: String,
+    #[serde(rename = "timeoutSeconds")]
+    pub timeout_seconds: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct AutomationBot {
+    #[serde(rename = "botId")]
+    pub id: String,
+    /// Agent, model and effort. `None` follows the bot.
+    #[serde(rename = "agentSetup")]
+    pub agent_setup: Option<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Run {
+    pub status: String,
+    /// In the unit that Orca uses. `None` for a run without a start.
+    #[serde(rename = "startedAt")]
+    pub started_at: Option<u64>,
+}
+
+pub struct NewAutomation<'a> {
+    pub name: &'a str,
+    pub schedule: &'a str,
+    pub prompt: &'a str,
+    /// The name of the bot; Orca takes no ID here.
+    pub bot: &'a str,
+    pub precheck: &'a str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentChange<'a> {
+    Prompt(&'a str),
+    Precheck(&'a str),
+    Both { prompt: &'a str, precheck: &'a str },
+}
+
+/// A change that ends in an error other than `Refused` may have been made, and
+/// one that succeeds may have stored other text: read `automations` again.
+pub trait Orca {
+    fn runtime(&self) -> Result<Runtime, OrcaError>;
+    fn bots(&self) -> Result<Vec<Bot>, OrcaError>;
+    fn automations(&self) -> Result<Vec<Automation>, OrcaError>;
+    /// The new automation is disabled.
+    fn create(&self, new: &NewAutomation) -> Result<(), OrcaError>;
+    fn set_content(&self, id: &str, change: ContentChange) -> Result<(), OrcaError>;
+    fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), OrcaError>;
+    /// Orca also removes the run history.
+    fn remove(&self, id: &str) -> Result<(), OrcaError>;
+    /// At most the last 100, newest first.
+    fn runs(&self, id: &str) -> Result<Vec<Run>, OrcaError>;
+}
+
+pub struct OrcaCli {
+    /// The path in the settings, and the only one used when it is there.
+    pub configured: Option<String>,
+    /// The PATH value.
+    pub path: Option<OsString>,
+    /// Used when PATH has no `orca`; [`APP_PATH`] outside tests.
+    pub app: String,
+    /// An existing folder, where `orca` runs and its output passes through.
+    pub folder: PathBuf,
+    /// For each call.
+    pub limit: Duration,
+}
+
+impl OrcaCli {
+    fn read<T: DeserializeOwned>(&self, args: &[&str]) -> Result<T, OrcaError> {
+        let mut answer = self.ask(args)?;
+        let result = answer.get_mut("result").map(Value::take);
+        serde_json::from_value(result.unwrap_or_default()).map_err(|_| OrcaError::UnexpectedFormat)
+    }
+
+    fn change(&self, args: &[&str]) -> Result<(), OrcaError> {
+        self.ask(args).map(drop)
+    }
+
+    /// The whole answer, once it says that it is one.
+    fn ask(&self, args: &[&str]) -> Result<Value, OrcaError> {
+        let mut command = self.command()?;
+        command.args(args).arg("--json");
+        let finished =
+            exec::run(&mut command, &self.folder, self.limit).map_err(|stopped| match stopped {
+                Stopped::NotStarted(e) => match e.kind() {
+                    ErrorKind::NotFound | ErrorKind::PermissionDenied => OrcaError::NotFound,
+                    kind => OrcaError::Io(kind),
+                },
+                Stopped::TimedOut => OrcaError::TimedOut,
+                Stopped::TooMuchOutput => OrcaError::OutputTooLarge,
+                Stopped::Io(e) => OrcaError::Io(e.kind()),
+            })?;
+        let answer: Value = serde_json::from_slice(&finished.stdout).unwrap_or_default();
+        match (answer.get("ok").and_then(Value::as_bool), finished.code) {
+            (Some(false), _) => Err(OrcaError::Refused(refusal(&answer))),
+            (Some(true), Some(0)) => Ok(answer),
+            (None, Some(0)) => Err(OrcaError::UnexpectedFormat),
+            (_, code) => Err(OrcaError::Failed(code)),
+        }
+    }
+
+    fn command(&self) -> Result<Command, OrcaError> {
+        let path = self.path.as_deref();
+        let resolved = match &self.configured {
+            Some(configured) => resolve_command(configured, path),
+            None => resolve_command("orca", path).or_else(|error| match error {
+                LookupError::NotFound => resolve_command(&self.app, path),
+                LookupError::NoAbsoluteEntry => Err(error),
+            }),
+        };
+        let resolved = resolved.map_err(|error| match error {
+            LookupError::NoAbsoluteEntry => OrcaError::PathUnusable,
+            LookupError::NotFound => OrcaError::NotFound,
+        })?;
+        let mut command = Command::new(resolved.program);
+        command.current_dir(&self.folder).env("PATH", resolved.path);
+        // `ORCA_ENVIRONMENT` and `ORCA_PAIRING_CODE` point `orca` at another
+        // computer.
+        for (name, _) in std::env::vars_os() {
+            if name.as_encoded_bytes().starts_with(b"ORCA_") {
+                command.env_remove(name);
+            }
+        }
+        Ok(command)
+    }
+}
+
+fn refusal(answer: &Value) -> Option<Refusal> {
+    Refusal::deserialize(answer.get("error")?).ok()
+}
+
+#[derive(Deserialize)]
+struct RawStatus {
+    app: RawApp,
+    runtime: RawRuntime,
+}
+
+#[derive(Deserialize)]
+struct RawApp {
+    running: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawRuntime {
+    reachable: bool,
+    app_version: String,
+}
+
+#[derive(Deserialize)]
+struct RawBots {
+    bots: Vec<Bot>,
+}
+
+#[derive(Deserialize)]
+struct RawAutomations {
+    automations: Vec<Automation>,
+}
+
+#[derive(Deserialize)]
+struct RawRuns {
+    runs: Vec<Run>,
+}
+
+impl Orca for OrcaCli {
+    fn runtime(&self) -> Result<Runtime, OrcaError> {
+        let RawStatus { app, runtime } = self.read(&["status"])?;
+        Ok(Runtime {
+            app_running: app.running,
+            reachable: runtime.reachable,
+            app_version: runtime.app_version,
+        })
+    }
+
+    fn bots(&self) -> Result<Vec<Bot>, OrcaError> {
+        let listed: RawBots = self.read(&["bot", "list"])?;
+        Ok(listed.bots)
+    }
+
+    fn automations(&self) -> Result<Vec<Automation>, OrcaError> {
+        let listed: RawAutomations = self.read(&["automations", "list"])?;
+        Ok(listed.automations)
+    }
+
+    fn create(&self, new: &NewAutomation) -> Result<(), OrcaError> {
+        self.change(&[
+            "automations",
+            "create",
+            "--name",
+            new.name,
+            "--trigger",
+            new.schedule,
+            "--prompt",
+            new.prompt,
+            "--bot",
+            new.bot,
+            "--runs-in",
+            "new",
+            "--precheck",
+            new.precheck,
+            "--precheck-timeout",
+            PRECHECK_TIMEOUT,
+            "--disabled",
+        ])
+    }
+
+    fn set_content(&self, id: &str, change: ContentChange) -> Result<(), OrcaError> {
+        let mut args = vec!["automations", "edit", id];
+        match change {
+            ContentChange::Prompt(prompt) => args.extend(["--prompt", prompt]),
+            ContentChange::Precheck(precheck) => args.extend(["--precheck", precheck]),
+            ContentChange::Both { prompt, precheck } => {
+                args.extend(["--prompt", prompt, "--precheck", precheck]);
+            }
+        }
+        self.change(&args)
+    }
+
+    fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), OrcaError> {
+        let state = if enabled { "--enabled" } else { "--disabled" };
+        self.change(&["automations", "edit", id, state])
+    }
+
+    fn remove(&self, id: &str) -> Result<(), OrcaError> {
+        self.change(&["automations", "remove", id])
+    }
+
+    fn runs(&self, id: &str) -> Result<Vec<Run>, OrcaError> {
+        let args = ["automations", "runs", "--id", id, "--limit", "100"];
+        let listed: RawRuns = self.read(&args)?;
+        Ok(listed.runs)
+    }
+}
