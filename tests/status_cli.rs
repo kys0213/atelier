@@ -1,0 +1,226 @@
+mod status_fake_claude;
+
+use predicates::prelude::*;
+use predicates::str::contains;
+use serde_json::{json, Value};
+use status_fake_claude::FakeClaude;
+use std::time::{Duration, Instant};
+
+const UPDATE: &str = "claude plugin update atelier@kys-claude-plugin --scope";
+
+fn plugin(version: &str, scope: &str) -> Value {
+    json!({
+        "id": "atelier@kys-claude-plugin",
+        "version": version,
+        "scope": scope,
+    })
+}
+
+fn report(fake: &FakeClaude) -> assert_cmd::assert::Assert {
+    fake.atelier()
+        .arg("status")
+        .assert()
+        .success()
+        .stderr("")
+        .stdout(contains("현재 폴더").not())
+}
+
+fn plugin_in(version: &str, scope: &str, path: &str) -> Value {
+    let mut plugin = plugin(version, scope);
+    plugin["projectPath"] = json!(path);
+    plugin
+}
+
+fn listing(plugins: Value) -> FakeClaude {
+    FakeClaude::printing(&plugins.to_string())
+}
+
+fn assert_unverified(fake: &FakeClaude, reason: &str) {
+    report(fake)
+        .stdout(contains("확인하지 못했습니다"))
+        .stdout(contains(reason))
+        .stdout(contains("설치되어 있지 않습니다").not());
+}
+
+#[test]
+fn an_old_plugin_is_reported_with_the_way_out_in_order() {
+    let output = report(&listing(json!([plugin("0.68.0", "user")])))
+        .stdout(contains("0.68.0 (scope: user)"))
+        .stdout(contains(
+            "/atelier:setup, /atelier:update, /atelier:code-style",
+        ))
+        .stdout(contains("프로젝트 폴더에서").not())
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(output).unwrap();
+    let update = text.find(&format!("{UPDATE} user\n")).unwrap();
+    let install = text.find("atelier 1.0.0").unwrap();
+    assert!(update < install);
+}
+
+#[test]
+fn each_project_folder_gets_its_own_update_command() {
+    report(&listing(json!([
+        plugin("0.68.0", "user"),
+        plugin_in("0.67.0", "project", "/work/a"),
+        plugin_in("0.67.0", "project", "/work/b"),
+        plugin_in("0.67.0", "local", "/work/b"),
+        plugin_in("0.68.1", "project", "/work/current"),
+    ])))
+    .stdout(contains("0.68.0 (scope: user)"))
+    .stdout(contains("0.67.0 (scope: project, 폴더: /work/a)"))
+    .stdout(contains("0.67.0 (scope: local, 폴더: /work/b)"))
+    .stdout(contains(format!("       {UPDATE} user\n")))
+    .stdout(contains(format!("(cd '/work/a' && {UPDATE} project)\n")))
+    .stdout(contains(format!("(cd '/work/b' && {UPDATE} project)\n")))
+    .stdout(contains(format!("(cd '/work/b' && {UPDATE} local)\n")))
+    .stdout(contains(UPDATE).count(4))
+    .stdout(contains("/work/current").not())
+    .stdout(contains("프로젝트 폴더에서").not());
+}
+
+#[test]
+fn entries_sharing_a_scope_and_folder_share_one_update_command() {
+    report(&listing(json!([
+        plugin_in("0.68.0", "project", "/work/a"),
+        plugin_in("0.67.0", "project", "/work/a"),
+    ])))
+    .stdout(contains("0.68.0 (scope: project"))
+    .stdout(contains("0.67.0 (scope: project"))
+    .stdout(contains(UPDATE).count(1));
+}
+
+#[test]
+fn a_project_entry_without_a_folder_still_warns_and_says_where_to_run() {
+    report(&listing(json!([plugin("0.68.0", "project")])))
+        .stdout(contains("경고"))
+        .stdout(contains("0.68.0 (scope: project)"))
+        .stdout(contains("설치한 프로젝트 폴더에서 실행하세요"))
+        .stdout(contains(format!("       {UPDATE} project\n")))
+        .stdout(contains("(cd ").not());
+}
+
+#[test]
+fn the_printed_command_runs_in_a_folder_with_shell_characters() {
+    let fake = FakeClaude::recording();
+    let dir = fake.create_dir("it's a $HOME `x` \"q\" \\ dir");
+    let path = dir.to_str().unwrap();
+    fake.set_output(&json!([plugin_in("0.68.0", "project", path)]).to_string());
+
+    let output = report(&fake).get_output().stdout.clone();
+    let text = String::from_utf8(output).unwrap();
+    let command = text
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("(cd "))
+        .unwrap();
+
+    fake.shell(command).assert().success().stdout(format!(
+        "{path}\nplugin|update|atelier@kys-claude-plugin|--scope|project|"
+    ));
+}
+
+#[test]
+fn a_path_with_terminal_control_characters_is_escaped_and_not_in_a_command() {
+    for (control, shown) in [
+        ("\u{1b}[2J", "\\u{1b}[2J"),
+        ("\n", "\\u{a}"),
+        ("\u{9b}", "\\u{9b}"),
+        ("\u{202e}", "\\u{202e}"),
+    ] {
+        let path = format!("/work/{control}x");
+        report(&listing(json!([plugin_in("0.68.0", "project", &path)])))
+            .stdout(contains(format!("폴더: /work/{shown}x)")))
+            .stdout(contains(control.to_string() + "x").not())
+            .stdout(contains("(cd ").not())
+            .stdout(contains("설치한 프로젝트 폴더에서 실행하세요"));
+    }
+}
+
+#[test]
+fn a_current_plugin_is_reported_without_a_warning() {
+    report(&listing(json!([plugin("0.68.1", "user")])))
+        .stdout(contains("문제없습니다"))
+        .stdout(contains(UPDATE).not());
+}
+
+#[test]
+fn an_absent_plugin_is_reported_as_not_installed() {
+    report(&listing(json!([])))
+        .stdout(contains("설치되어 있지 않습니다"))
+        .stdout(contains(UPDATE).not());
+}
+
+#[test]
+fn an_old_plugin_at_the_end_of_a_large_list_is_found() {
+    let mut plugins: Vec<Value> = (0..5000)
+        .map(|n| json!({"id": format!("other-{n}@somewhere"), "version": "1.0.0"}))
+        .collect();
+    plugins.push(plugin("0.68.0", "user"));
+    let list = json!(plugins);
+    assert!(list.to_string().len() > 200_000);
+    report(&listing(list)).stdout(contains("0.68.0 (scope: user)"));
+}
+
+#[test]
+fn a_missing_claude_is_unverified() {
+    assert_unverified(
+        &FakeClaude::absent(),
+        "PATH 에서 `claude` 를 찾지 못했습니다",
+    );
+}
+
+#[test]
+fn a_failing_claude_is_unverified() {
+    assert_unverified(
+        &FakeClaude::script("echo secret-detail >&2\nexit 7"),
+        "종료 코드 7",
+    );
+}
+
+#[test]
+fn unknown_output_is_unverified() {
+    assert_unverified(
+        &FakeClaude::printing("No plugins installed."),
+        "출력을 해석할 수 없습니다",
+    );
+}
+
+#[test]
+fn an_unreadable_version_is_shown_with_control_characters_escaped() {
+    let fake = listing(json!([plugin("\u{1b}[31mlatest", "user")]));
+    assert_unverified(&fake, "latest");
+    report(&fake).stdout(contains("\u{1b}").not());
+}
+
+#[test]
+fn a_hanging_claude_is_unverified_after_five_seconds() {
+    let started = Instant::now();
+    assert_unverified(&FakeClaude::script("exec /bin/sleep 60"), "5초");
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_secs(5), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
+}
+
+#[test]
+fn unknown_arguments_are_a_usage_error() {
+    for argument in ["--json", "extra"] {
+        FakeClaude::absent()
+            .atelier()
+            .args(["status", argument])
+            .assert()
+            .code(2)
+            .stdout("");
+    }
+}
+
+#[test]
+fn help_lists_the_command() {
+    FakeClaude::absent()
+        .atelier()
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(contains("  status "));
+}
