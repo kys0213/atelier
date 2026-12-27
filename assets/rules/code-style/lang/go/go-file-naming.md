@@ -9,7 +9,7 @@ paths:
 
 > 원작: [Google Go Style Guide](https://google.github.io/styleguide/go/) (Google, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)). 한국어로 옮기면서 요약하고 재구성했어요. 원작의 코드 예시는 [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)이에요.
 
-역할별 지침은 파일 이름으로 주입된다 — 그 이름의 파일을 Read 할 때만 로드되고 Write 로는 로드되지 않는다. 그래서 역할 코드는 아래 이름의 파일에 두고, 새 역할 파일을 만들기 전에 같은 역할의 기존 파일을 Read 한다.
+역할별 지침은 파일 이름으로 주입된다 — 그 이름의 파일을 Read·Edit·Write 로 다루거나 Bash 로 그 파일 하나를 읽을 때 로드된다 (Claude Code 2.1.293 이상). 그래서 역할 코드는 아래 이름의 파일에 둔다. 새 역할 파일은 지침을 보고 나서 쓰도록, 만들기 전에 같은 역할의 기존 파일을 Read 한다.
 
 | 역할 | 파일 이름 | 어디서나 지킬 핵심 |
 |---|---|---|
