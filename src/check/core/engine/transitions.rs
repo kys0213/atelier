@@ -1,7 +1,8 @@
 use super::exit::{AllRead, Exit};
 use super::ledger::{
-    Baseline, Content, DoneRun, Fail, Item, Ledger, OpenRun, Scope, ScopeId, State,
+    Baseline, Content, DoneRun, Fail, Item, Ledger, OpenRun, RecordedClass, Scope, ScopeId, State,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
@@ -53,7 +54,8 @@ pub struct Found {
     pub truncated: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Class {
     /// Stays until someone fixes it.
     Fix,
@@ -144,7 +146,8 @@ impl Ledger {
         }
     }
 
-    /// Merges what a round read. A ticket scope without an outcome counts as failed.
+    /// Merges what a round read. A ticket scope counts as failed without an
+    /// outcome, and when the round read it in vain and a later failure stays.
     pub fn commit(
         &mut self,
         ticket: &Ticket,
@@ -156,36 +159,40 @@ impl Ledger {
         let (mut added, mut failed) = (0, 0);
         for before in &ticket.scopes {
             let outcome = outcomes.remove(&before.id);
-            if !matches!(outcome, Some(Outcome::Complete(_))) {
-                failed += 1;
-            }
-            let scope = self.scopes.known.get_mut(&before.id);
-            let current =
-                scope.filter(|scope| ticket.gen > scope.gen && before.baseline == scope.baseline);
+            let read = matches!(outcome, Some(Outcome::Complete(_)));
+            let mut scope = self.scopes.known.get_mut(&before.id);
+            let current = scope
+                .as_mut()
+                .filter(|scope| ticket.gen > scope.gen && before.baseline == scope.baseline);
             if let (Some(scope), Some(outcome)) = (current, outcome) {
                 if !matches!(outcome, Outcome::NotTried(_)) {
                     scope.gen = ticket.gen;
                 }
                 added += scope.apply(outcome, now);
             }
+            if !read || scope.is_some_and(|scope| scope.fail.is_some()) {
+                failed += 1;
+            }
         }
 
         let pending = self.count(|state| *state == State::Pending);
-        let verdict = match all_read {
+        let verdict = match all_read.filter(|_| failed == 0) {
             _ if pending > 0 => Verdict::Pending,
             Some(proof) => Verdict::Quiet(proof),
             None => Verdict::Failed,
         };
         self.runs.unclaimed = match verdict {
-            Verdict::Pending => self.runs.unclaimed + 1,
+            Verdict::Pending => self.runs.unclaimed.saturating_add(1),
             Verdict::Quiet(_) | Verdict::Failed => 0,
         };
         self.runs.open.remove(&ticket.gen);
         let done = self.runs.done.get_or_insert_with(DoneRun::default);
-        done.gen = ticket.gen;
-        done.at = ticket.at;
-        done.end = now;
-        done.exit = Exit::of_round(&verdict).code();
+        if ticket.gen > done.gen {
+            done.gen = ticket.gen;
+            done.at = ticket.at;
+            done.end = now;
+            done.exit = Exit::of_round(&verdict).code();
+        }
         Ok(CommitReport {
             verdict,
             added,
@@ -254,13 +261,15 @@ impl Scope {
     fn record_failure(&mut self, failure: Failure, now: u64) {
         let fail = self.fail.get_or_insert_with(|| Fail {
             code: failure.code.clone(),
+            class: RecordedClass::Known(failure.class),
             since: now,
             count: 0,
             extra: Map::new(),
         });
-        fail.count += 1;
+        fail.count = fail.count.saturating_add(1);
         if failure.class == Class::Fix {
             fail.code = failure.code;
+            fail.class = RecordedClass::Known(failure.class);
         }
     }
 
