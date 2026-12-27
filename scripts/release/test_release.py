@@ -233,6 +233,12 @@ class PlanPush(ReleaseTest):
         self.passes(*self.push(self.first, merged))
         self.assertEqual(self.outputs["sha"], merged)
 
+    def test_a_tag_named_main_does_not_hide_a_revert(self):
+        merged = self.set_version("1.0.0")
+        self.set_version("0.68.1")
+        self.git("push", "-q", "origin", f"{merged}:refs/tags/main")
+        self.fails("1.0.0 was reverted", *self.push(self.first, merged))
+
     def test_fails_when_main_cannot_be_read(self):
         merged = self.set_version("1.0.0")
         self.lose_the_remote()
@@ -706,6 +712,16 @@ class LinkMap(ReleaseTest):
                 for entry in ((f".text.{name}", 0x71, file, name), (f".text.{name}", 0x71, file), (".text", 0x71, file, name)):
                     with self.subTest(entry):
                         self.fails(name, *self.check(self.link_map(*self.NEEDED, entry)))
+
+    def test_rejects_a_map_without_the_path_of_the_output(self):
+        text = self.link_map(*self.NEEDED)
+        self.fails("cannot read link.map", *self.check(text.replace(f"OUTPUT({self.output} elf64-x86-64)\n", "")))
+
+    def test_reads_a_map_with_bytes_that_are_not_utf_8(self):
+        command = self.check(self.link_map(*self.NEEDED, (".text.name", 0x10, "/work/NAME.o")))
+        path = self.repo / "link.map"
+        path.write_bytes(path.read_bytes().replace(b"NAME", b"\xff\xfe"))
+        self.passes(*command)
 
     def test_rejects_other_code_of_compiler_builtins(self):
         for entry in (
