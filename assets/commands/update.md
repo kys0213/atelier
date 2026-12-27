@@ -1,14 +1,14 @@
 ---
-description: atelier CLI 와 설치한 모듈의 복사형 산출물을 활성 플러그인 버전으로 동기화합니다 (모듈 신규 설치·hook 등록은 /atelier:setup 담당)
+description: atelier CLI, 설치한 모듈의 복사형 산출물, 이미 등록한 guard hook 을 활성 플러그인 버전으로 동기화합니다 (모듈 신규 설치·새 hook 등록은 /atelier:setup 담당)
 argument-hint: ""
 allowed-tools: ["Bash", "AskUserQuestion"]
 ---
 
 # atelier update
 
-설치된 atelier CLI 와 setup 이 복사한 산출물을 활성 플러그인 버전으로 동기화합니다. 이미 설치한 모듈을 새 버전과 같게 맞춥니다. 기존 파일을 갱신하고, **정책 룰을 설치했다면 새 버전이 추가한 정책 룰도 설치합니다**. setup 에서 고르지 않은 모듈은 설치하지 않으니, 모듈 설치·hook 등록이 필요하면 `/atelier:setup` 을 사용하세요.
+설치된 atelier CLI 와 setup 이 복사한 산출물을 활성 플러그인 버전으로 동기화합니다. 이미 설치한 모듈을 새 버전과 같게 맞춥니다. 기존 파일을 갱신하고, **정책 룰을 설치했다면 새 버전이 추가한 정책 룰도 설치합니다**. 이미 등록한 guard hook 은 동의를 받아 새 형식으로 바꿉니다. setup 에서 고르지 않은 모듈은 설치하지 않으니, 모듈 설치·새 hook 등록이 필요하면 `/atelier:setup` 을 사용하세요.
 
-룰 복사본 덮어쓰기 확인(Step 3·4)을 제외하면 사용자 선택이 필요 없으므로 질문 없이 바로 실행합니다. 질문이 불가능한 자동화·headless 경로에서는 rules 덮어쓰기를 **건너뛰기(기본값)** 로 처리하고 보고만 남깁니다 — 나머지 단계는 그대로 동작합니다.
+룰 복사본 덮어쓰기(Step 3·4)와 guard 등록 변경(Step 5)을 제외하면 사용자 선택이 필요 없으므로 질문 없이 바로 실행합니다. 질문이 불가능한 자동화·headless 경로에서는 rules 덮어쓰기와 guard 등록 변경을 **건너뛰기(기본값)** 로 처리하고 보고만 남깁니다 — 나머지 단계는 그대로 동작합니다.
 
 ## 실행
 
@@ -93,6 +93,26 @@ atelier code-style check --plugin-root "${CLAUDE_PLUGIN_ROOT}" --project-dir "${
   ```
 - 판정·갱신 규칙은 `/atelier:code-style` 이 단일 출처입니다.
 
+### Step 5 — guard hook 등록 갱신 (등록한 경우만)
+
+이미 있는 guard 등록을 새 형식으로 바꿀 것이 있는지 봅니다. 새로 등록하지 않습니다. 개인 설정과 현재 프로젝트만 보고, 다른 프로젝트는 점검하지 않습니다:
+
+```bash
+atelier git setup guard --project-dir "${CLAUDE_PROJECT_DIR:-.}" --scope user --existing-only --dry-run
+```
+
+```bash
+atelier git setup guard --project-dir "${CLAUDE_PROJECT_DIR:-.}" --scope project --existing-only --dry-run
+```
+
+- 둘 다 `changes` 가 비어 있으면 묻지 않습니다. `leftAsIs` 가 있으면 직접 고친 등록이라 바꾸지 않았다고 알립니다.
+- `changes` 가 있으면 **반드시 AskUserQuestion 으로 확인한 뒤에만** 바꿉니다. 범위마다 `before` 와 `after` 를 보여 주고, 무엇이 달라지는지 함께 알립니다:
+  - **개인 설정**: atelier 를 실행하지 못하면(미설치 포함) 편집과 Bash 가 막힙니다.
+  - **프로젝트 설정**: CLI 가 없으면 경고하고 진행합니다. 설치됐는데 고장 났으면 막힙니다. 이 파일을 커밋하면 팀원에게도 적용됩니다.
+  - 막혔을 때 푸는 방법과 한계는 `/atelier:setup` 의 "Guard 가 실행되지 않을 때" 가 단일 출처입니다.
+- 선택지: `[바꾸기]` `[건너뛰기 (지금 등록 유지)]`. 질문할 수 없는 컨텍스트에서는 묻지 않고 건너뜁니다.
+- **바꾸기**를 고른 범위만 같은 명령에서 `--dry-run` 을 빼고 실행합니다.
+
 ## 결과 보고
 
 Step 1 출력을 근거로 다음 중 하나를 보고합니다:
@@ -109,12 +129,16 @@ Step 2·3 결과를 산출물별로 이어서 보고합니다:
 - 건너뜀 (사용자 선택) → 커스터마이즈를 유지했음을 알립니다
 - `NOT_INSTALLED` → 해당 모듈이 설치되지 않았음을 알립니다 (문제가 아니며, 필요 시 `/atelier:setup` 안내)
 
+Step 5 에서 guard 등록을 바꿨으면 설정 파일 경로와 `changes[].before` 전체를 알립니다. 되돌릴 때 필요한 값이고, 방법은 `/atelier:setup` 의 "되돌리기" 에 있습니다. 건너뛰었으면 옛 등록을 유지했다고 알립니다.
+
 ## 에러 처리
 
 - **Rust 툴체인 부재** (`ERROR: Rust toolchain not found.`) → https://rustup.rs/ 에서 설치 후 재실행하도록 안내하고 종료합니다. 다른 작업으로 대체하지 않습니다.
 - **빌드 실패** → cargo 에러 원문을 보여주고 종료합니다. 설정 파일을 고치려 들지 않습니다.
 - **`atelier drift check` exit 2** (`Error: ...`) → 플러그인 원본 누락 또는 인자 오류입니다. Step 1 결과는 그대로 보고하고, 드리프트 점검은 실패했음을 stderr 원문과 함께 알립니다.
 - **`atelier drift sync` exit 2** (`Error: ...`) → 설치하지 않은 대상, 마커 손상, 또는 인코딩 거부(CRLF·비 UTF-8 파일은 byte 보존이 불가능해 쓰지 않음)입니다. 직접 파일을 고치려 들지 말고 stderr 원문과 함께 `/atelier:setup` 재실행을 안내합니다.
+
+- **`atelier git setup guard` exit 1** (`Error: ...`) → 설치한 CLI 를 실행하지 못하거나 settings.json 을 읽거나 쓸 수 없는 것입니다. 설정은 바뀌지 않습니다. 앞 Step 의 결과는 그대로 보고하고 stderr 원문을 함께 알립니다. settings.json 을 직접 고치려 들지 않습니다.
 
 ## Output Examples
 
@@ -166,3 +190,7 @@ installed: /Users/me/.claude/rules/atelier/doc-dependency.md
 **정책 룰 드리프트 → 사용자가 건너뛰기 선택:**
 
 → 보고 예: "정책 룰 `spec-writing.md` 가 플러그인 원본과 다르지만, 선택에 따라 커스터마이즈를 유지했습니다. 이후에도 갱신하지 않으려면 그대로 두시면 됩니다."
+
+**guard 등록 갱신 → 사용자가 바꾸기 선택:**
+
+→ 보고 예: "개인 설정의 Write/Edit guard 등록을 새 형식으로 바꿨습니다 (`~/.claude/settings.json`). 전에는 `atelier git guard write --opaque-exec ask`, timeout 9 였습니다. 이제 atelier 를 실행하지 못하면 편집이 막힙니다."

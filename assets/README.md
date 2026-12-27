@@ -79,6 +79,14 @@ atelier status                            # 새 CLI 를 덮어쓸 수 있는 옛
 *.atelier.tmp
 ```
 
+저장하지 못했을 때 stderr 가 아래 이름으로 시작하면 설정은 바뀌지 않은 것이니 **다시 실행하면 됩니다**. 스크립트는 이 두 이름으로
+다시 시도할지 정할 수 있습니다. 그 밖의 오류는 메시지에 나온 원인을 고친 뒤 실행하세요.
+
+| 이름 | 뜻 |
+|---|---|
+| `오류[lock_busy]` | 다른 atelier 명령이 설정을 저장하고 있어서 기다리다 끝냄 |
+| `오류[file_changed]` | 읽은 뒤 저장하기 전에 다른 프로그램이 설정 파일을 바꾸거나 지웠거나, 링크가 다른 파일을 가리키게 됨 |
+
 `drift` 는 `/atelier:update`·`/atelier:setup` 명세가 호출하는 결정적 도구입니다.
 `check` 는 CLAUDE.md `[coding-style]` 블록과 `~/.claude/rules/atelier/` 룰 복사본을 플러그인 원본과
 비교해 `<check>=<STATUS>` 라인으로 보고하고 (exit 0 무드리프트 / 1 드리프트 / 2 오류),
@@ -138,6 +146,10 @@ orchestrator 규약 일부를 집행합니다. model 미지정만 **차단**하�
 판정은 전부 CLI(`atelier orchestrator spawn-check` / `atelier orchestrator compact-note`)가
 하고, 모듈은 이벤트 ↔ CLI JSON 어댑터입니다(`.claude/rules/tool-layer-boundary.md`). CLI 바이너리가
 없거나 호출이 실패하면 모듈은 차단도 경고도 하지 않고 그대로 통과시킵니다(fail-open).
+
+모듈은 `scripts/run-atelier.sh` 를 거쳐 CLI 를 부릅니다. 이 스크립트는 `PATH` 의 절대 경로 항목에서만
+`atelier` 를 찾으므로, `PATH` 에 `.` 이나 빈 항목이 있어도 작업 폴더에 있는 같은 이름의 파일을 실행하지
+않습니다. 절대 경로 항목이 없으면 실행하지 않고 통과시킵니다.
 
 - **모드가 꺼진 세션**(`--safe-mode`, `disableAllHooks`, v2.1.287 미만)에서는 모듈이 로드되지 않고
   기존 classic hook(`hooks.json` 의 `hooks`)만 그대로 동작합니다 — 이 기능이 없어도 세션은 정상입니다.

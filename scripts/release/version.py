@@ -4,11 +4,11 @@ import argparse
 import os
 import subprocess
 import sys
-import tomllib
 from dataclasses import dataclass
 
 from common import (
-    Version, git, list_all, list_releases, plain, published, releases_of, run_script, say, version_of_tag, write_output,
+    Version, cargo_version, check_not_reverted, git, list_all, list_releases, plain, published, read_toml, releases_of,
+    remote_main, run_script, say, version_of_tag, write_output,
 )
 
 VERSION_FILES = {"Cargo.toml", "Cargo.lock"}
@@ -33,17 +33,6 @@ class PullRequest:
 
 def holds(*args):
     return subprocess.run(["git", *args], stderr=subprocess.DEVNULL).returncode == 0
-
-
-def read_toml(commit, file):
-    try:
-        return tomllib.loads(git("show", f"{commit}:{file}"))
-    except tomllib.TOMLDecodeError as error:
-        sys.exit(f"cannot read {file} at {commit}: {error}")
-
-
-def cargo_version(commit):
-    return read_toml(commit, "Cargo.toml")["package"]["version"]
 
 
 def raises_version(before, commit):
@@ -119,7 +108,7 @@ def check_tag(version, commit):
         sys.exit(f"{version.tag} already exists at {tagged}, not at {commit}")
 
 
-def plan(version, commit, repo):
+def plan(version, commit, main, repo):
     if cargo_version(commit) != version.text:
         sys.exit(f"Cargo.toml at {commit} has {cargo_version(commit)}, not {version.text}")
     if tagged_commit(version) is None:
@@ -129,6 +118,7 @@ def plan(version, commit, repo):
     if releases_of(published(list_releases(repo)), version):
         no_release(f"{version.tag} is already published")
         return
+    check_not_reverted(version, commit, main)
     if not holds("cat-file", "-e", f"{commit}:install.sh"):
         sys.exit(f"install.sh is not in {commit}: a release needs it, so no tag was made")
     write_output("release", "true")
@@ -152,7 +142,7 @@ def plan_push(before, commit, repo):
         return
     version = Version.parse(cargo_version(commit))
     check_tag(version, commit)
-    plan(version, commit, repo)
+    plan(version, commit, remote_main(), repo)
 
 
 def merged_release(version, repo):
@@ -166,10 +156,11 @@ def merged_release(version, repo):
     return max(merged, key=lambda pull: pull["merged_at"])["merge_commit_sha"]
 
 
-def plan_dispatch(text, ref, main, repo):
+def plan_dispatch(text, ref, repo):
     if ref != "refs/heads/main":
         sys.exit(f"run this workflow on main, not on {ref}")
     version = Version.parse(text)
+    main = remote_main()
     commit = merged_release(version, repo)
     check_tag(version, commit)
     if tagged_commit(version) is None and cargo_version(main) != version.text:
@@ -178,7 +169,7 @@ def plan_dispatch(text, ref, main, repo):
         sys.exit(f"{commit} is not on main")
     if not raises_version(f"{commit}^1", commit):
         sys.exit(f"{commit} did not raise the version, so {version.text} is not released")
-    plan(version, commit, repo)
+    plan(version, commit, main, repo)
 
 
 def main():
@@ -189,11 +180,11 @@ def main():
     pull_request.add_argument("--head", required=True)
     push = commands.add_parser("push")
     push.add_argument("--before", required=True)
+    push.add_argument("--sha", required=True)
     dispatch = commands.add_parser("dispatch")
     dispatch.add_argument("--version", required=True)
     dispatch.add_argument("--ref", required=True)
     for command in (push, dispatch):
-        command.add_argument("--sha", required=True)
         command.add_argument("--repo", required=True)
     args = parser.parse_args()
     if args.command == "pull-request":
@@ -201,7 +192,7 @@ def main():
     elif args.command == "push":
         plan_push(args.before, args.sha, args.repo)
     else:
-        plan_dispatch(args.version, args.ref, args.sha, args.repo)
+        plan_dispatch(args.version, args.ref, args.repo)
 
 
 if __name__ == "__main__":
