@@ -14,6 +14,7 @@ use crate::git::types::{
     InvalidTimeout, OnFailure, OtherSettings,
 };
 use serde_json::{json, Value};
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 const HOOK_TYPE: &str = "PreToolUse";
@@ -41,6 +42,10 @@ pub struct GuardSetupInput {
     /// and add none.
     pub existing_only: bool,
     pub dry_run: bool,
+    /// The environment variable `HOME`.
+    pub home: Option<OsString>,
+    /// The environment variable `CLAUDE_CONFIG_DIR`.
+    pub claude_config_dir: Option<OsString>,
 }
 
 pub fn run(deps: &GuardSetupDeps, input: &GuardSetupInput) -> CmdResult<GuardSetupOutput> {
@@ -60,6 +65,10 @@ fn set_up(deps: &GuardSetupDeps, input: &GuardSetupInput) -> Result<GuardSetupOu
         ));
     }
 
+    let settings_path = match input.scope {
+        HookScope::User => user_settings(input)?,
+        HookScope::Project => settings_path(&input.project_dir),
+    };
     if input.scope == HookScope::Project && !input.existing_only {
         refuse_below_the_top(Path::new(&input.project_dir))?;
     }
@@ -77,20 +86,13 @@ fn set_up(deps: &GuardSetupDeps, input: &GuardSetupInput) -> Result<GuardSetupOu
         (None, HookScope::User) => Pin::Remove,
     };
 
-    let settings_dir = input.scope.settings_dir(&input.project_dir)?;
-    let settings_path = settings_path(&settings_dir);
     let mut invalid_timeouts = Vec::new();
-    let outcome = deps.hook.edit(&settings_dir, input.dry_run, |settings| {
+    let outcome = deps.hook.edit(&settings_path, input.dry_run, |settings| {
         let outcome = rewrite(settings, input, &pin)?;
         invalid_timeouts = invalid_timeouts_in(&settings_path, settings);
         Ok(outcome)
     })?;
-    let elsewhere = elsewhere(
-        deps.hook,
-        &input.project_dir,
-        &settings_path,
-        &mut invalid_timeouts,
-    );
+    let elsewhere = elsewhere(deps.hook, input, &settings_path, &mut invalid_timeouts);
 
     let removed = outcome
         .changes
@@ -402,40 +404,90 @@ fn matches_every_tool_of(wide: Option<&str>, narrow: Option<&str>) -> bool {
                 .all(|tool| wide.split('|').any(|other| other == tool)))
 }
 
-/// The guards not in the current form in the other files Claude Code reads for
-/// this user and project. Adds the invalid timeouts of all guards in them.
+/// Where the settings of the user are unless `CLAUDE_CONFIG_DIR` is set.
+fn usual_user_settings(input: &GuardSetupInput) -> Result<String, String> {
+    let home = input.home.as_deref().and_then(OsStr::to_str);
+    home.map(settings_path)
+        .ok_or_else(|| "환경 변수 HOME 이 없거나 UTF-8 이 아닙니다".to_string())
+}
+
+/// The settings file Claude Code reads for the user.
+fn user_settings(input: &GuardSetupInput) -> Result<String, String> {
+    let folder = input.claude_config_dir.as_deref();
+    let Some(folder) = folder.filter(|folder| !folder.is_empty()) else {
+        return usual_user_settings(input);
+    };
+    match folder.to_str() {
+        Some(folder) if Path::new(folder).is_absolute() => {
+            let file = Path::new(folder).join("settings.json");
+            Ok(file.to_string_lossy().into())
+        }
+        _ => Err(format!(
+            "환경 변수 CLAUDE_CONFIG_DIR 가 UTF-8 로 적은 절대 경로가 아니라서 개인 설정의 위치를 정할 수 없습니다: {}\n\
+             상대 경로는 실행한 위치에 따라 다른 폴더를 가리키고, 따옴표 안의 `~` 는 홈 폴더로 바뀌지 않습니다. 절대 경로로 정하고 다시 실행하세요.",
+            folder.to_string_lossy()
+        )),
+    }
+}
+
+/// Whether both lead to one file, also through links.
+fn is_same_file(one: &str, other: &str) -> bool {
+    let real = |path: &str| std::fs::canonicalize(path).ok();
+    Path::new(one) == Path::new(other) || real(one).is_some_and(|one| real(other) == Some(one))
+}
+
+/// The other files Claude Code reads for this user and project, with their
+/// guards that are not in the current form. Then the usual file of the user,
+/// with all its guards, when `CLAUDE_CONFIG_DIR` leads away from it. Adds the
+/// invalid timeouts of all guards in them.
 fn elsewhere(
     hook: &HookCommand,
-    project_dir: &str,
+    input: &GuardSetupInput,
     written: &str,
     invalid_timeouts: &mut Vec<InvalidTimeout>,
 ) -> Vec<OtherSettings> {
-    let mut paths: Vec<String> = [HookScope::User, HookScope::Project]
-        .iter()
-        .filter_map(|scope| scope.settings_dir(project_dir).ok())
-        .map(|dir| settings_path(&dir))
-        .collect();
-    paths.push(format!("{project_dir}/.claude/settings.local.json"));
-    paths.dedup();
-    paths
-        .into_iter()
-        .filter(|path| path != written)
-        .filter_map(|settings_path| {
-            let (commands, error) = match hook.read_file(&settings_path) {
-                Ok(settings) => {
-                    let settings = settings?;
-                    invalid_timeouts.extend(invalid_timeouts_in(&settings_path, &settings));
-                    (old_guards(&settings), None)
-                }
-                Err(e) => (Vec::new(), Some(e)),
-            };
-            (error.is_some() || !commands.is_empty()).then_some(OtherSettings {
-                settings_path,
+    let project = |name| format!("{}/.claude/{name}", input.project_dir);
+    let files = [
+        (user_settings(input), true),
+        (Ok(project("settings.json")), true),
+        (Ok(project("settings.local.json")), true),
+        (usual_user_settings(input), false),
+    ];
+    let mut seen = vec![written.to_string()];
+    let mut found = Vec::new();
+    for (path, is_read) in files {
+        let path = match path {
+            Ok(path) => path,
+            Err(error) => {
+                found.push(OtherSettings {
+                    settings_path: "$CLAUDE_CONFIG_DIR/settings.json".to_string(),
+                    commands: Vec::new(),
+                    error: Some(error),
+                });
+                continue;
+            }
+        };
+        if seen.iter().any(|seen| is_same_file(seen, &path)) {
+            continue;
+        }
+        let (commands, error) = match hook.read_file(&path) {
+            Ok(Some(settings)) => {
+                invalid_timeouts.extend(invalid_timeouts_in(&path, &settings));
+                (guards_to_tell(&settings, is_read), None)
+            }
+            Ok(None) => (Vec::new(), None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        if error.is_some() || !commands.is_empty() {
+            found.push(OtherSettings {
+                settings_path: path.clone(),
                 commands,
                 error,
-            })
-        })
-        .collect()
+            });
+        }
+        seen.push(path);
+    }
+    found
 }
 
 fn invalid_timeouts_in(settings_path: &str, settings: &Value) -> Vec<InvalidTimeout> {
@@ -459,11 +511,12 @@ fn invalid_timeouts_in(settings_path: &str, settings: &Value) -> Vec<InvalidTime
         .collect()
 }
 
-fn old_guards(settings: &Value) -> Vec<String> {
+/// `is_read` is whether Claude Code reads the file they are in.
+fn guards_to_tell(settings: &Value, is_read: bool) -> Vec<String> {
     let (found, foreign) = find_guards(settings);
     found
         .iter()
-        .filter(|entry| entry.guard.command.form == Form::OnPath)
+        .filter(|entry| !is_read || entry.guard.command.form != Form::Installed)
         .filter_map(|entry| command_of(&entry.guard.hook))
         .map(str::to_string)
         .chain(foreign.into_iter().map(|entry| entry.command))

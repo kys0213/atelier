@@ -82,7 +82,8 @@ pub enum SetupCommand {
         /// or in none
         #[arg(long = "project-dir")]
         project_dir: String,
-        /// Settings file to write: `user` (`$HOME/.claude`) or `project`
+        /// Settings file to write: `user` (in `$CLAUDE_CONFIG_DIR`, or in
+        /// `$HOME/.claude` when that is not set) or `project`
         #[arg(long = "scope", value_enum)]
         scope: HookScope,
         /// Only rewrite the registrations that are there: add none, detect nothing
@@ -291,6 +292,8 @@ pub fn run(cli: Cli) -> i32 {
                     scope,
                     existing_only,
                     dry_run,
+                    home: std::env::var_os("HOME"),
+                    claude_config_dir: std::env::var_os("CLAUDE_CONFIG_DIR"),
                 };
                 output(commands::guard_setup::run(&deps, &input))
             }

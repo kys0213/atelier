@@ -298,15 +298,6 @@ pub enum HookScope {
 }
 
 impl HookScope {
-    /// The folder whose `.claude/settings.json` belongs to this scope.
-    pub fn settings_dir(&self, project_dir: &str) -> Result<String, String> {
-        match self {
-            HookScope::User => std::env::var("HOME")
-                .map_err(|_| "HOME is not set — cannot resolve the user scope".to_string()),
-            HookScope::Project => Ok(project_dir.to_string()),
-        }
-    }
-
     /// A user-scope pin would force one repository's default branch on every project.
     pub fn pins_default_branch(&self) -> bool {
         matches!(self, HookScope::Project)
@@ -355,7 +346,9 @@ pub struct InvalidTimeout {
     pub timeout: Value,
 }
 
-/// Another settings file with guards that are not in the current form.
+/// Another settings file with guards that are not in the current form, or with
+/// any guards when it is one Claude Code does not read because of
+/// `CLAUDE_CONFIG_DIR`.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct OtherSettings {

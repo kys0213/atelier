@@ -67,6 +67,13 @@ impl Machine {
         machine
     }
 
+    fn with(name: &str, value: impl AsRef<Path>) -> Self {
+        let mut machine = Self::new();
+        let value = value.as_ref().to_str().unwrap().to_string();
+        machine.env.push((name.to_string(), value));
+        machine
+    }
+
     fn at(&self, rel: &str) -> PathBuf {
         self.root.join(rel)
     }
@@ -239,4 +246,105 @@ fn below_the_top_an_update_and_the_user_scope_still_work() {
     let user = machine.setup("repo/sub", &USER);
     assert_eq!(user.code, 0, "{}", user.stderr);
     assert_eq!(machine.commands("home/.claude/settings.json").len(), 2);
+}
+
+// ---- CLAUDE_CONFIG_DIR ----
+
+#[test]
+fn the_user_scope_follows_an_absolute_config_folder() {
+    for ending in ["", "/"] {
+        let mut machine = Machine::new();
+        let folder = format!("{}{ending}", machine.at("my config").display());
+        machine.env.push(("CLAUDE_CONFIG_DIR".into(), folder));
+        let settings = machine.at("my config/settings.json");
+
+        let planned = machine.setup("repo", &and(USER, &["--dry-run"]));
+        assert_eq!(planned.json()["settingsPath"], settings.to_str().unwrap());
+        assert!(!machine.at("my config").exists());
+
+        let done = machine.setup("repo", &USER);
+        assert_eq!(done.json()["settingsPath"], settings.to_str().unwrap());
+        assert_eq!(machine.commands("my config/settings.json").len(), 2);
+        let written = std::fs::read(&settings).unwrap();
+        assert_eq!(machine.setup("repo", &USER).json()["changes"], json!([]));
+        assert_eq!(std::fs::read(&settings).unwrap(), written);
+        assert!(!machine.at("home/.claude").exists());
+        assert!(!machine.at("repo/.claude").exists());
+    }
+}
+
+#[test]
+fn an_empty_config_folder_means_the_usual_one() {
+    let machine = Machine::with("CLAUDE_CONFIG_DIR", "");
+    let done = machine.setup("repo", &USER);
+    let settings = machine.at("home/.claude/settings.json");
+    assert_eq!(done.json()["settingsPath"], settings.to_str().unwrap());
+    assert_eq!(machine.commands("home/.claude/settings.json").len(), 2);
+}
+
+#[test]
+fn a_relative_config_folder_is_refused_for_the_user_scope_only() {
+    for value in ["config", "./config", "~/config"] {
+        let machine = Machine::with("CLAUDE_CONFIG_DIR", value);
+        let before = machine.snapshot();
+        for more in [&[][..], &["--dry-run"], &["--existing-only"]] {
+            machine
+                .setup("repo", &and(USER, more))
+                .assert_refused(&["CLAUDE_CONFIG_DIR", value]);
+        }
+        assert_eq!(machine.snapshot(), before);
+
+        let project = machine.setup("repo", &PROJECT);
+        assert_eq!(project.code, 0, "{}", project.stderr);
+        let elsewhere = &project.json()["elsewhere"];
+        let error = elsewhere[0]["error"].as_str().unwrap();
+        assert!(error.contains("CLAUDE_CONFIG_DIR"), "{elsewhere}");
+    }
+}
+
+#[test]
+fn guards_left_in_the_usual_folder_are_told_and_kept() {
+    let machine = Machine::new();
+    assert_eq!(machine.setup("repo", &USER).code, 0);
+    let left = std::fs::read(machine.at("home/.claude/settings.json")).unwrap();
+    let commands = machine.commands("home/.claude/settings.json");
+
+    let mut moved = machine;
+    let config = moved.at("config").display().to_string();
+    moved.env.push(("CLAUDE_CONFIG_DIR".into(), config));
+    for scope in [USER, PROJECT] {
+        for more in [&["--dry-run"][..], &["--existing-only"], &[]] {
+            let out = moved.setup("repo", &and(scope, more)).json();
+            let usual = moved.at("home/.claude/settings.json");
+            assert_eq!(
+                out["elsewhere"],
+                json!([{ "settingsPath": usual, "commands": commands }]),
+                "{scope:?} {more:?}"
+            );
+        }
+    }
+    let kept = std::fs::read(moved.at("home/.claude/settings.json")).unwrap();
+    assert_eq!(kept, left);
+}
+
+#[test]
+fn the_usual_folder_under_another_name_is_not_another_file() {
+    for link in ["config", "home/.claude"] {
+        let machine = Machine::with("CLAUDE_CONFIG_DIR", "");
+        let real = machine.at(if link == "config" {
+            "home/.claude"
+        } else {
+            "config"
+        });
+        std::fs::create_dir_all(&real).unwrap();
+        symlink(&real, machine.at(link)).unwrap();
+        let mut machine = machine;
+        machine.env[0].1 = machine.at("config").display().to_string();
+        assert_eq!(machine.setup("repo", &USER).code, 0);
+        let again = machine.setup("repo", &USER).json();
+        assert_eq!(
+            (&again["changes"], &again["elsewhere"]),
+            (&json!([]), &json!([]))
+        );
+    }
 }

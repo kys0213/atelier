@@ -9,6 +9,8 @@ use git_mocks::{MockFs, MockGit, MockGitHub, MockInstalledCli, MockWarmer, Recor
 use serde_json::{json, Value};
 use std::rc::Rc;
 
+const HOME: &str = "/tmp/guard-setup-home";
+const USER_SETTINGS: &str = "/tmp/guard-setup-home/.claude/settings.json";
 const PROJECT_DIR: &str = "/tmp/guard-setup-project";
 const PROJECT_SETTINGS: &str = "/tmp/guard-setup-project/.claude/settings.json";
 const LOCAL_SETTINGS: &str = "/tmp/guard-setup-project/.claude/settings.local.json";
@@ -53,6 +55,8 @@ fn try_setup(fs: &MockFs, s: Scenario) -> CmdResult<GuardSetupOutput> {
         scope: s.scope,
         existing_only: s.existing_only,
         dry_run: s.dry_run,
+        home: Some(HOME.into()),
+        claude_config_dir: None,
     };
     run(&deps, &input)
 }
@@ -96,10 +100,6 @@ fn gh_returning(raw: &'static str) -> MockGitHub {
         default_branch: Box::new(move || Some(raw.to_string())),
         ..Default::default()
     }
-}
-
-fn user_settings() -> String {
-    format!("{}/.claude/settings.json", std::env::var("HOME").unwrap())
 }
 
 fn hook(command: &str) -> Value {
@@ -318,7 +318,7 @@ fn a_pin_follows_detection_and_survives_its_failure() {
 fn user_scope_drops_a_pin_and_an_update_keeps_it() {
     let command = format!("atelier git guard write {ARGS} --default-branch main");
     for (existing_only, pinned) in [(false, false), (true, true)] {
-        let fs = with_groups(&user_settings(), &[group("Write|Edit", &[hook(&command)])]);
+        let fs = with_groups(USER_SETTINGS, &[group("Write|Edit", &[hook(&command)])]);
         let out = setup(
             &fs,
             Scenario {
@@ -520,7 +520,7 @@ fn a_guard_in_another_spelling_that_protects_as_much_is_not_registered_twice() {
                 &[json!({ "type": "command", "command": commit, "timeout": 600 })],
             ),
         ];
-        let fs = with_groups(&user_settings(), &old);
+        let fs = with_groups(USER_SETTINGS, &old);
         let out = setup(&fs, user_scope());
         assert_eq!(out.left_as_is, [write.as_str(), &commit]);
         assert_eq!((fs.write_count(), out.changes.len()), (0, 0), "{write}");
@@ -587,16 +587,13 @@ fn a_guard_in_another_spelling_that_protects_less_does_not_replace_the_own_one()
             with("write", json!({ "timeout": "900" })),
         ),
     ] {
-        let fs = with_groups(
-            &user_settings(),
-            &[group(matcher, std::slice::from_ref(&old))],
-        );
+        let fs = with_groups(USER_SETTINGS, &[group(matcher, std::slice::from_ref(&old))]);
         let out = setup(&fs, user_scope());
         assert_eq!(out.commands.len(), 2, "{case}");
         let own = format!("atelier git guard {target} {ARGS}");
         assert!(calls(&out.commands).contains(&&*own), "{case}");
         assert_eq!(out.left_as_is, [old["command"].as_str().unwrap()], "{case}");
-        let kept = groups(&fs, &user_settings());
+        let kept = groups(&fs, USER_SETTINGS);
         assert!(kept.iter().any(|group| group["hooks"][0] == old), "{case}");
 
         let again = setup(&fs, user_scope());
@@ -874,7 +871,7 @@ fn old_registrations_in_other_files_are_listed_and_kept() {
     let groups = [group("Bash", &[hook(old), hook(wrapped), hook("mine.sh")])];
     let fs = with_groups(LOCAL_SETTINGS, &groups);
     let user = json!({ "hooks": { "PreToolUse": groups } }).to_string();
-    fs.set(&user_settings(), &user);
+    fs.set(USER_SETTINGS, &user);
 
     let out = setup(&fs, Scenario::default());
 
@@ -887,11 +884,11 @@ fn old_registrations_in_other_files_are_listed_and_kept() {
     assert_eq!(
         listed,
         [
-            (user_settings(), commands.clone()),
+            (USER_SETTINGS.to_string(), commands.clone()),
             (LOCAL_SETTINGS.to_string(), commands),
         ]
     );
-    assert_eq!(fs.get(&user_settings()), Some(user));
+    assert_eq!(fs.get(USER_SETTINGS), Some(user));
     assert_eq!(fs.write_count(), 1);
 }
 
@@ -978,11 +975,11 @@ fn a_timeout_above_zero_or_of_another_hook_is_not_reported() {
 fn a_refused_timeout_in_another_file_is_reported_with_that_file() {
     let fs = MockFs::new();
     setup(&fs, user_scope());
-    let mut user: Value = serde_json::from_str(&fs.get(&user_settings()).unwrap()).unwrap();
+    let mut user: Value = serde_json::from_str(&fs.get(USER_SETTINGS).unwrap()).unwrap();
     let changed = &mut user["hooks"]["PreToolUse"][0]["hooks"][0];
     changed["timeout"] = json!(0);
     let command = changed["command"].clone();
-    fs.set(&user_settings(), &user.to_string());
+    fs.set(USER_SETTINGS, &user.to_string());
     let wrapped = "nice atelier git guard commit";
     let local = [group("Bash", &[with_timeout(wrapped, &json!(-1))])];
     fs.set(
@@ -995,11 +992,11 @@ fn a_refused_timeout_in_another_file_is_reported_with_that_file() {
     assert_eq!(
         invalid_timeouts(&out),
         json!([
-            { "settingsPath": user_settings(), "command": command, "timeout": 0 },
+            { "settingsPath": USER_SETTINGS.to_string(), "command": command, "timeout": 0 },
             { "settingsPath": LOCAL_SETTINGS, "command": wrapped, "timeout": -1 },
         ])
     );
     let listed: Vec<_> = out.elsewhere.iter().map(|f| &f.settings_path).collect();
     assert_eq!(listed, [LOCAL_SETTINGS]);
-    assert_eq!(fs.get(&user_settings()), Some(user.to_string()));
+    assert_eq!(fs.get(USER_SETTINGS), Some(user.to_string()));
 }

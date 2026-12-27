@@ -87,6 +87,7 @@ atelier git hook list [hookType] [--project-dir=<p>]
 > `--on-failure` 는 준 때만 `onFailure` 로 기록한다. hook 이 실패하거나 시간을 넘겼을 때 Claude Code 가 할 일이고, 2.1.295 부터 적용된다.
 > command 에 따옴표나 `$` 가 있으면 `"$(cat <<'EOF' … EOF)"` 형태의 heredoc 으로 넘긴다.
 > `hooks` 가 객체가 아니거나, settings.json 이 깨진 링크이거나 읽기 전용이면 바꾸지 않고 오류로 끝난다.
+> 이 세 명령은 `<project-dir>/.claude/settings.json` 만 본다. `CLAUDE_CONFIG_DIR` 을 따르지 않으므로, 그 폴더의 `settings.json` 은 편집기로 고친다.
 
 ## 4. Guard hook 설치 (`setup guard`)
 
@@ -115,12 +116,13 @@ Write/Edit·Commit guard 2종의 감지·마이그레이션·등록을 한 번�
 - **등록되는 명령**: `"$HOME"/.local/bin/atelier git guard <대상> …` 뒤에 실패 처리를 붙이고 `"onFailure": "block"` 을 함께 기록한다. POSIX sh 에서 동작한다. `user` 는 atelier 를 실행하지 못하면 막는다. `project` 는 CLI 가 없으면 경고(`systemMessage`)하고 통과하고, 설치됐는데 실패하면 막는다.
 - `--existing-only` 는 3만 한다. 1·2 를 건너뛰고 있던 `--default-branch` 값을 유지한다.
 - 다른 명령으로 감싸거나 셸 연산자를 더한 등록은 바꾸지 않고 `leftAsIs` 로 알린다. `"$HOME/.local/bin/atelier" git guard write` 처럼 경로 전체를 따옴표로 감싸거나 공백이 더 있는 등록도 같다. 이렇게 표기만 다른 단순한 호출이면, 3 의 기준으로 기본 등록을 덮을 때만 같은 guard 를 새로 등록하지 않는다. matcher 가 좁거나, `if`·`async` 가 있거나, 인자나 `timeout` 이 보호를 약하게 하면 기본 등록을 더한다.
-- 다른 scope 의 settings.json 과 프로젝트의 settings.local.json 은 바꾸지 않고, guard 가 있으면 `elsewhere` 로 알린다.
+- 다른 scope 의 settings.json 과 프로젝트의 settings.local.json 은 바꾸지 않고, guard 가 있으면 `elsewhere` 로 알린다. `CLAUDE_CONFIG_DIR` 이 다른 폴더를 가리키면 `$HOME/.claude/settings.json` 에 남은 guard 도 형식과 관계없이 모두 알린다. 이 파일은 그 변수 없이 연 Claude Code 만 읽는다.
 
 - `--scope user` 는 `--default-branch` 를 박지 않고, 있던 값도 지운다 — 전역 pin 하나가 모든 프로젝트에 한 repo 의 기본
   브랜치를 강요하기 때문(#810). 1단계 warm-up 이 런타임 감지로 대체한다. pin 이 필요하면 `--scope project`.
 - `--project-dir` 는 **보호 대상 repo** 다 (warm-up·감지의 앵커). settings.json 경로는 scope 가 정한다:
-  `user` → `$HOME/.claude/settings.json`, `project` → `<project-dir>/.claude/settings.json`.
+  `user` → `$CLAUDE_CONFIG_DIR/settings.json`, `project` → `<project-dir>/.claude/settings.json`. `CLAUDE_CONFIG_DIR` 이 없거나 비었으면 `user` 는
+  `$HOME/.claude/settings.json` 이고, 절대 경로가 아니면 아무것도 바꾸지 않고 exit 1 로 끝난다.
 - settings.json 에는 `--project-dir "${CLAUDE_PROJECT_DIR:-.}"` 가 **리터럴로** 기록된다 (hook 실행 시점 expand).
 - `--dry-run` 은 계획(등록될 command, 제거될 항목)만 출력하고 파일을 쓰지 않는다.
 - 재실행은 멱등이다.
@@ -157,7 +159,7 @@ Write/Edit·Commit guard 2종의 감지·마이그레이션·등록을 한 번�
 | `removed` | 전에 있었고 실행 뒤에는 없는 명령 |
 | `changes` | 바뀐 hook 항목 전체. 새로 등록하면 `before` 가, 중복을 지우면 `after` 가 `null` |
 | `leftAsIs` | 알아볼 수 없어서 그대로 둔 guard 명령 |
-| `elsewhere` | 다른 설정 파일의 guard. 읽지 못한 파일은 `error` 가 붙는다 |
+| `elsewhere` | 다른 설정 파일의 guard. 새 형식의 등록은 빼고, `CLAUDE_CONFIG_DIR` 때문에 Claude Code 가 읽지 않는 `$HOME/.claude/settings.json` 은 모두 넣는다. 읽지 못한 파일은 `error` 가 붙는다 |
 | `invalidTimeouts` | `timeout` 이 0 이하이거나 숫자가 아닌 guard. 이 파일의 실행 뒤 상태와 다른 설정 파일을 모두 본다. 고치지 않고 알리며 exit 0 이다. Claude Code 2.1.358 은 이런 hook 이 하나라도 있는 설정 파일을 통째로 적용하지 않는다 |
 | `originHeadWarmed` | `--existing-only` 면 `null` |
 
