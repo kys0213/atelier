@@ -340,13 +340,18 @@ pub struct GuardChange {
     pub after: Option<Value>,
 }
 
-/// A guard whose `timeout` is not a number above 0. Claude Code applies nothing
-/// in a settings file with one, the other hooks included.
+/// A hook whose `timeout` is not a number above 0. Claude Code applies nothing
+/// in a settings file with one in `PreToolUse` or `PermissionRequest`. For the
+/// other events it skips that hook alone.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct InvalidTimeout {
     pub settings_path: String,
-    pub command: String,
+    /// For stderr.
+    #[serde(skip)]
+    pub event: &'static str,
+    /// `None` for a hook that runs no command.
+    pub command: Option<String>,
     pub timeout: Value,
 }
 

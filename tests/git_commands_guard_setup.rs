@@ -951,13 +951,41 @@ fn a_guard_with_a_timeout_that_is_not_above_zero_is_reported_and_kept() {
 }
 
 #[test]
-fn a_timeout_above_zero_or_of_another_hook_is_not_reported() {
+fn every_hook_whose_timeout_drops_the_file_is_reported() {
+    let of = |events: &[(&str, Value)]| {
+        let hooks: serde_json::Map<String, Value> = events
+            .iter()
+            .map(|(event, hook)| (event.to_string(), json!([{ "hooks": [hook] }])))
+            .collect();
+        let fs = MockFs::new();
+        fs.set(PROJECT_SETTINGS, &json!({ "hooks": hooks }).to_string());
+        let out = update(&fs);
+        assert!(out.changes.is_empty());
+        invalid_timeouts(&out)
+    };
+    let bad = with_timeout("mine.sh", &json!(0));
+    let prompt = json!({ "type": "prompt", "prompt": "ok?", "timeout": -1 });
+    let entry = |command: Value, timeout: i32| json!({ "settingsPath": PROJECT_SETTINGS, "command": command, "timeout": timeout });
+    assert_eq!(
+        of(&[
+            ("PermissionRequest", bad.clone()),
+            ("PreToolUse", prompt.clone())
+        ]),
+        json!([entry(Value::Null, -1), entry(json!("mine.sh"), 0)])
+    );
+    for event in ["PostToolUse", "SessionStart", "Stop", "UserPromptSubmit"] {
+        assert_eq!(of(&[(event, bad.clone())]), json!([]), "{event}");
+    }
+}
+
+#[test]
+fn a_timeout_above_zero_is_not_reported() {
     let own = format!("atelier git guard write {ARGS}");
     let hooks = [
         hook(&own),
         with_timeout(&own, &json!(0.5)),
         with_timeout(&own, &json!(9)),
-        with_timeout("mine.sh", &json!(0)),
+        hook("mine.sh"),
     ];
     let fs = with_groups(PROJECT_SETTINGS, &[group("Write|Edit", &hooks)]);
     assert_eq!(invalid_timeouts(&update(&fs)), json!([]));

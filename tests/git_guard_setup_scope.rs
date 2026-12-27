@@ -532,3 +532,37 @@ fn looking_for_a_stale_branch_changes_nothing_in_the_repository() {
         assert_eq!(machine.snapshot(), before);
     }
 }
+
+// ---- settings Claude Code refuses ----
+
+const REFUSED: &str = r#"{"hooks":{
+  "PreToolUse":[{"hooks":[{"type":"command","command":"mine.sh","timeout":0}]}],
+  "PermissionRequest":[{"hooks":[{"type":"http","url":"http://127.0.0.1:9/","timeout":-5}]}]
+}}"#;
+
+#[test]
+fn a_file_dropped_for_its_timeouts_is_told_in_one_line() {
+    let machine = Machine::new();
+    let files = ["repo/.claude/settings.json", "home/.claude/settings.json"];
+    for file in files {
+        std::fs::create_dir_all(machine.at(file).parent().unwrap()).unwrap();
+        std::fs::write(machine.at(file), REFUSED).unwrap();
+    }
+    for more in [&[][..], &["--existing-only"], &["--dry-run"]] {
+        let out = machine.setup("repo", &and(PROJECT, more));
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert_eq!(out.json()["invalidTimeouts"].as_array().unwrap().len(), 4);
+        for file in files {
+            let path = machine.at(file).display().to_string();
+            let told: Vec<&str> = out
+                .stderr
+                .lines()
+                .filter(|line| line.starts_with("경고") && line.contains(&path))
+                .collect();
+            assert_eq!(told.len(), 1, "{}", out.stderr);
+            for part in ["PreToolUse: 0", "PermissionRequest: -5"] {
+                assert!(told[0].contains(part), "{}", told[0]);
+            }
+        }
+    }
+}

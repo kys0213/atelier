@@ -90,14 +90,15 @@ fn set_up(deps: &GuardSetupDeps, input: &GuardSetupInput) -> Result<GuardSetupOu
         None if !adds_with_branch && !outcome.fixed_branches.is_empty() => detect_branch(deps),
         detected => detected.clone(),
     };
-    let warnings = current.map_or_else(Vec::new, |current| {
-        stale_branch_warnings(
+    let mut warnings = invalid_timeout_warnings(&invalid_timeouts);
+    if let Some(current) = current {
+        warnings.extend(stale_branch_warnings(
             &outcome.fixed_branches,
             &current,
             input.scope,
             &settings_path,
-        )
-    });
+        ));
+    }
 
     let removed = outcome
         .changes
@@ -476,7 +477,7 @@ fn is_same_file(one: &str, other: &str) -> bool {
 /// The other files Claude Code reads for this user and project, with their
 /// guards that are not in the current form. Then the usual file of the user,
 /// with all its guards, when `CLAUDE_CONFIG_DIR` leads away from it. Adds the
-/// invalid timeouts of all guards in them.
+/// invalid timeouts in them.
 fn elsewhere(
     hook: &HookCommand,
     input: &GuardSetupInput,
@@ -528,22 +529,45 @@ fn elsewhere(
 }
 
 fn invalid_timeouts_in(settings_path: &str, settings: &Value) -> Vec<InvalidTimeout> {
-    let groups = settings["hooks"][HOOK_TYPE].as_array();
-    let hooks = groups
+    let hooks = [HOOK_TYPE, "PermissionRequest"]
         .into_iter()
-        .flatten()
-        .filter_map(|group| group["hooks"].as_array());
+        .flat_map(|event| {
+            let groups = settings["hooks"][event].as_array();
+            groups
+                .into_iter()
+                .flatten()
+                .filter_map(|group| group["hooks"].as_array())
+                .flatten()
+                .map(move |hook| (event, hook))
+        });
     hooks
-        .flatten()
-        .filter_map(|hook| {
-            let command = command_of(hook).filter(|command| mentions_guard(command))?;
+        .filter_map(|(event, hook)| {
             let timeout = hook.get("timeout")?;
             let is_valid = timeout.as_f64().is_some_and(|seconds| seconds > 0.0);
             (!is_valid).then(|| InvalidTimeout {
                 settings_path: settings_path.to_string(),
-                command: command.to_string(),
+                event,
+                command: command_of(hook).map(str::to_string),
                 timeout: timeout.clone(),
             })
+        })
+        .collect()
+}
+
+/// One for each file.
+fn invalid_timeout_warnings(invalid_timeouts: &[InvalidTimeout]) -> Vec<String> {
+    invalid_timeouts
+        .chunk_by(|one, next| one.settings_path == next.settings_path)
+        .map(|of_file| {
+            let found: Vec<String> = of_file
+                .iter()
+                .map(|hook| format!("{}: {}", hook.event, hook.timeout))
+                .collect();
+            format!(
+                "Claude Code 는 {} 전체를 적용하지 않으므로 이 파일의 guard 가 모두 동작하지 않습니다. hook 의 timeout 이 0보다 큰 숫자가 아닙니다({}). 고치지 않았습니다. 편집기로 그 timeout 을 지우거나 0보다 큰 숫자로 바꾸세요.",
+                of_file[0].settings_path,
+                found.join(", ")
+            )
         })
         .collect()
 }
