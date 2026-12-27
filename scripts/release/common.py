@@ -95,7 +95,10 @@ def release_notes(version, commit):
     mode = git("ls-tree", commit, "--", file).partition(" ")[0]
     if mode not in ("", "100644", "100755"):
         sys.exit(f"{file} is not a regular file at {commit}: replace it on main first, before the version pull request")
-    notes = git("cat-file", "blob", f"{commit}:{file}") if mode else ""
+    try:
+        notes = git("cat-file", "blob", f"{commit}:{file}") if mode else ""
+    except UnicodeDecodeError:
+        sys.exit(f"{file} is not UTF-8 at {commit}: save it as UTF-8 on main first, before the version pull request")
     if not notes.strip():
         sys.exit(f"{file} is missing or empty at {commit}: merge it into main first, before the version pull request")
     size = len(notes.encode())

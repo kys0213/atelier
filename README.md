@@ -117,7 +117,7 @@ python3 scripts/release/test_release.py
 
 배포할 때만 `release/<버전>` 브랜치를 만들어요. 그 PR 을 main 에 병합하면 배포되고, 버전이 그대로이거나 낮아지는 병합은 배포하지 않아요. 태그와 릴리즈를 손으로 만들지 않아요.
 
-1. `release-notes/<버전>.md` 를 먼저 main 에 병합해요. 모든 버전에 필요하고, 버전 PR 에는 넣을 수 없어요. 없거나, 비었거나, 일반 파일이 아니거나, 너무 길면 `version` 검사가 실패해요. 쓰는 방법은 아래 "릴리즈 노트"에 있어요.
+1. `release-notes/<버전>.md` 를 먼저 main 에 병합해요. 모든 버전에 필요하고, 버전 PR 에는 넣을 수 없어요. 없거나, 비었거나, 일반 파일이 아니거나, UTF-8 이 아니거나, 너무 길면 `version` 검사가 실패해요. 쓰는 방법은 아래 "릴리즈 노트"에 있어요.
 2. 이 저장소의 최신 main 에서 `release/<버전>` 브랜치를 만들어요. fork 의 브랜치는 버전을 바꿀 수 없어요.
 3. `Cargo.toml` 의 `version` 을 올리고 `cargo update --workspace` 로 `Cargo.lock` 을 맞춰요. 버전은 `X.Y.Z` 나 `X.Y.Z-rc.N` 이고, 이미 있는 모든 `v*` 태그보다 높아야 해요.
 4. 이 두 파일만 바꾼 PR 을 `chore(release): <버전>` 타이틀로 main 에 열어요. 브랜치, 타이틀, `Cargo.toml` 의 버전이 모두 같아야 해요.

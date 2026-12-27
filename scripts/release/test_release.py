@@ -341,6 +341,11 @@ class PlanPush(ReleaseTest):
         self.assertIn("100755 blob", self.git("ls-tree", merged, "--", "release-notes/1.0.0.md"))
         self.passes(*self.push(self.first, merged))
 
+    def test_stops_before_the_tag_when_the_notes_are_not_utf_8(self):
+        (self.repo / "release-notes/1.0.0.md").write_bytes("노트".encode("cp949"))
+        merged = self.set_version("1.0.0")
+        self.fails("release-notes/1.0.0.md is not UTF-8", *self.push(self.first, merged))
+
     def test_stops_before_the_tag_when_the_notes_are_too_long(self):
         korean, rest = divmod(MAX_NOTES, len("가".encode()))
         longest = "가" * korean + "a" * rest
