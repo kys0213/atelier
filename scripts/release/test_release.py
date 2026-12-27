@@ -723,6 +723,7 @@ class LinkMap(ReleaseTest):
             ("__udivmodti4", ".text", 0x71, libgcc, "__udivmodti4"),
             ("__divmodti4", ".text", 0x71, libgcc, "__divmodti4"),
             ("__udivti3", ".text.my__udivti3_helper", 0x71, self.OBJECT),
+            ("u128_div_rem", ".text", 0xE7, self.OBJECT, "<u64 as foo::Int>::u128_div_rem"),
         ):
             with self.subTest(entry):
                 self.fails(name, *self.check(self.link_map(*self.NEEDED, entry)))
