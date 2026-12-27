@@ -2,10 +2,12 @@ mod fake_command;
 
 use atelier::ade::core::texts::{is_marked, texts, Difference};
 use atelier::config::core::key::Job;
+use atelier::shared::exec;
 use atelier::sources::orca::Precheck;
 use fake_command::add_command;
 use std::fs;
 use std::process::Command;
+use std::time::Duration;
 use tempfile::TempDir;
 
 /// The exit code and stdout of a shell with the environment of an automation.
@@ -13,9 +15,9 @@ fn shell(home: &TempDir, line: &str) -> (i32, String) {
     let mut shell = Command::new("/bin/sh");
     shell.args(["-c", line]).env_clear();
     shell.env("HOME", home.path()).env("PATH", "/usr/bin:/bin");
-    let ended = shell.output().unwrap();
+    let ended = exec::run(&mut shell, home.path(), Duration::from_secs(60)).unwrap();
     let stdout = String::from_utf8(ended.stdout).unwrap();
-    (ended.status.code().unwrap(), stdout)
+    (ended.code.unwrap(), stdout)
 }
 
 fn home_with_program(body: &str) -> TempDir {

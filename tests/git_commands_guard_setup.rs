@@ -495,6 +495,147 @@ fn a_guard_wrapped_in_another_command_is_reported_and_kept() {
     assert_eq!(out.commands.len(), 2);
 }
 
+const QUOTED: &str = r#""$HOME/.local/bin/atelier" git guard"#;
+
+#[test]
+fn a_guard_in_another_spelling_that_protects_as_much_is_not_registered_twice() {
+    for (write, commit) in [
+        (
+            format!("{QUOTED} write {ARGS}"),
+            format!("{QUOTED} commit {ARGS}"),
+        ),
+        (
+            format!("'/home/me/.local/bin/atelier' git guard write {ARGS} --opaque-exec allow"),
+            format!("atelier  git guard commit {ARGS} --opaque-exec block"),
+        ),
+        (
+            format!("\"$HOME\"/.local/bin/atelier git guard write {ARGS}"),
+            format!("~/.local/bin/atelier git\tguard commit --protected-branches a {ARGS}"),
+        ),
+    ] {
+        let old = [
+            json!({ "hooks": [hook(&write)] }),
+            group(
+                "Bash|Read",
+                &[json!({ "type": "command", "command": commit, "timeout": 600 })],
+            ),
+        ];
+        let fs = with_groups(&user_settings(), &old);
+        let out = setup(&fs, user_scope());
+        assert_eq!(out.left_as_is, [write.as_str(), &commit]);
+        assert_eq!((fs.write_count(), out.changes.len()), (0, 0), "{write}");
+        assert!(out.commands.is_empty());
+    }
+}
+
+#[test]
+fn a_guard_in_another_spelling_that_protects_less_does_not_replace_the_own_one() {
+    let with = |target: &str, extra: Value| {
+        let mut hook = hook(&format!("{QUOTED} {target} {ARGS}"));
+        hook.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        hook
+    };
+    let args = |target: &str, args: &str| hook(&format!("{QUOTED} {target} {args}"));
+    let pinned = format!("{ARGS} --default-branch trunk");
+    let allowing = format!("{ARGS} --opaque-exec allow");
+    for (case, target, matcher, old) in [
+        ("one tool", "write", "Write", with("write", json!({}))),
+        ("another tool", "write", "Read", with("write", json!({}))),
+        ("allow", "commit", "Bash", args("commit", &allowing)),
+        (
+            "if",
+            "write",
+            "Write|Edit",
+            with("write", json!({ "if": "Edit(src/**)" })),
+        ),
+        (
+            "async",
+            "write",
+            "Write|Edit",
+            with("write", json!({ "async": true })),
+        ),
+        (
+            "another folder",
+            "write",
+            "Write|Edit",
+            args("write", "--project-dir /other"),
+        ),
+        (
+            "the current folder",
+            "write",
+            "Write|Edit",
+            args("write", ""),
+        ),
+        (
+            "another branch",
+            "write",
+            "Write|Edit",
+            args("write", &pinned),
+        ),
+        (
+            "a short timeout",
+            "write",
+            "Write|Edit",
+            with("write", json!({ "timeout": 599 })),
+        ),
+        (
+            "no number",
+            "write",
+            "Write|Edit",
+            with("write", json!({ "timeout": "900" })),
+        ),
+    ] {
+        let fs = with_groups(
+            &user_settings(),
+            &[group(matcher, std::slice::from_ref(&old))],
+        );
+        let out = setup(&fs, user_scope());
+        assert_eq!(out.commands.len(), 2, "{case}");
+        let own = format!("atelier git guard {target} {ARGS}");
+        assert!(calls(&out.commands).contains(&&*own), "{case}");
+        assert_eq!(out.left_as_is, [old["command"].as_str().unwrap()], "{case}");
+        let kept = groups(&fs, &user_settings());
+        assert!(kept.iter().any(|group| group["hooks"][0] == old), "{case}");
+
+        let again = setup(&fs, user_scope());
+        assert_eq!(again.commands, out.commands, "{case}");
+        assert_eq!(again.left_as_is, out.left_as_is, "{case}");
+        assert_eq!((fs.write_count(), again.changes.len()), (1, 0), "{case}");
+    }
+}
+
+#[test]
+fn a_guard_whose_result_is_not_passed_on_does_not_count_as_registered() {
+    for command in [
+        r#""$HOME/.local/bin/atelier"  git guard write || true"#,
+        r#""$HOME/.local/bin/atelier" git guard write 2>/dev/null; true"#,
+        "/opt/bin/atelier git guard write",
+        "'$HOME/.local/bin/atelier' git guard write",
+        "atelier git guard write --default-branch $(id)",
+        r#"echo "atelier  git guard write""#,
+    ] {
+        let fs = with_groups(PROJECT_SETTINGS, &[group("Write|Edit", &[hook(command)])]);
+        let out = setup(&fs, Scenario::default());
+        assert_eq!(out.left_as_is, [command]);
+        assert_eq!(out.commands.len(), 2, "{command}");
+    }
+    let program = json!({ "type": "command", "command": "atelier  git guard write", "args": [] });
+    let fs = with_groups(PROJECT_SETTINGS, &[group("Write|Edit", &[program])]);
+    assert_eq!(setup(&fs, Scenario::default()).commands.len(), 2);
+}
+
+#[test]
+fn a_hook_with_args_is_not_rewritten() {
+    let program = json!({ "type": "command", "command": "atelier git guard write", "args": [] });
+    let groups = [group("Write|Edit", &[program])];
+    let fs = with_groups(PROJECT_SETTINGS, &groups);
+    let out = update(&fs);
+    assert_eq!(out.left_as_is, ["atelier git guard write"]);
+    assert_eq!((fs.write_count(), out.commands.len()), (0, 0));
+}
+
 #[test]
 fn a_command_of_one_scope_found_in_the_other_is_rewritten() {
     let user = setup(&MockFs::new(), user_scope());
@@ -536,7 +677,7 @@ fn what_an_older_setup_appended_is_dropped() {
                     wide,
                     &[json!({
                         "type": "command",
-                        "timeout": 9,
+                        "timeout": 900,
                         "command": format!("atelier git guard write {ARGS} --default-branch main --opaque-exec ask"),
                     })],
                 ),
@@ -572,7 +713,7 @@ fn what_an_older_setup_appended_is_dropped() {
         let left = groups(&fs, PROJECT_SETTINGS);
         assert_eq!(left.len(), 2);
         assert_eq!(left[0]["matcher"], wide);
-        assert_eq!(left[0]["hooks"][0]["timeout"], 9);
+        assert_eq!(left[0]["hooks"][0]["timeout"], 900);
     }
 }
 
@@ -620,6 +761,92 @@ fn a_registration_that_covers_more_or_was_changed_is_not_dropped() {
         let out = update(&with_groups(PROJECT_SETTINGS, &groups));
         assert_eq!(out.commands.len(), 2, "{case}");
         assert!(out.changes.iter().all(|c| c.after.is_some()), "{case}");
+    }
+}
+
+#[test]
+fn a_registration_is_dropped_only_for_one_that_protects_as_much() {
+    let pinned = "--default-branch main";
+    for (target, kept, dropped, is_dropped) in [
+        ("commit", "--opaque-exec allow", "", false),
+        ("commit", "--opaque-exec=allow", "", false),
+        ("commit", "--opaque-exec ask", "", false),
+        ("commit", "--opaque-exec 'block'", "", false),
+        ("commit", "--opaque-exec block", "", true),
+        ("commit", "--opaque-exec=block", "", true),
+        ("write", "--opaque-exec allow", "", true),
+        ("commit", "--protected-branches release", "", true),
+        ("commit", "--create-branch-script 'git switch -c'", "", true),
+        ("write", pinned, pinned, true),
+        ("write", "--default-branch=main", pinned, true),
+        ("write", "--default-branch trunk", "", false),
+        ("write", "", pinned, false),
+        ("write", "--unknown x", "", false),
+        (
+            "write",
+            "--opaque-exec block --opaque-exec block",
+            "",
+            false,
+        ),
+        ("write", "--opaque-exec", "", false),
+        ("write", "stray", "", false),
+    ] {
+        let matcher = if target == "write" {
+            "Write|Edit"
+        } else {
+            "Bash"
+        };
+        let registered =
+            |args: &str| hook(format!("atelier git guard {target} {ARGS} {args}").trim_end());
+        let hooks = [registered(kept), registered(dropped)];
+        for hooks in [hooks.clone(), [hooks[1].clone(), hooks[0].clone()]] {
+            let out = update(&with_groups(PROJECT_SETTINGS, &[group(matcher, &hooks)]));
+            let left = if is_dropped { 1 } else { 2 };
+            assert_eq!(out.commands.len(), left, "{target} {kept:?} {dropped:?}");
+        }
+    }
+}
+
+#[test]
+fn a_registration_is_not_dropped_for_one_that_gives_up_earlier() {
+    let own = format!("atelier git guard write {ARGS}");
+    for (timeout, left) in [
+        (json!(9), 2),
+        (json!(599), 2),
+        (json!(0), 2),
+        (json!("900"), 2),
+        (json!(null), 2),
+        (json!(600), 1),
+        (json!(600.5), 1),
+        (json!(900), 1),
+    ] {
+        let changed = json!({ "type": "command", "command": own, "timeout": timeout });
+        for hooks in [[changed.clone(), hook(&own)], [hook(&own), changed.clone()]] {
+            let fs = with_groups(PROJECT_SETTINGS, &[group("Write|Edit", &hooks)]);
+            assert_eq!(update(&fs).commands.len(), left, "{timeout}");
+        }
+    }
+    let pr = "atelier git guard pr";
+    let own = json!({ "type": "command", "command": pr, "timeout": 10 });
+    for (timeout, left) in [(5, 2), (10, 1), (20, 1)] {
+        let hooks = [
+            json!({ "type": "command", "command": pr, "timeout": timeout, "statusMessage": "x" }),
+            own.clone(),
+        ];
+        let fs = with_groups(PROJECT_SETTINGS, &[group("Bash", &hooks)]);
+        assert_eq!(update(&fs).commands.len(), left, "pr {timeout}");
+    }
+}
+
+#[test]
+fn a_registration_for_another_folder_covers_nothing() {
+    for (kept, commands) in [("--project-dir /other", 2), ("", 2), (ARGS, 1)] {
+        let hooks = [
+            hook(&format!("atelier git guard write {kept} --opaque-exec ask")),
+            hook(&format!("atelier git guard write {ARGS}")),
+        ];
+        let fs = with_groups(PROJECT_SETTINGS, &[group("Write|Edit", &hooks)]);
+        assert_eq!(update(&fs).commands.len(), commands, "{kept}");
     }
 }
 
@@ -683,4 +910,96 @@ fn another_file_that_cannot_be_read_is_reported() {
     assert_eq!(out.elsewhere[0].settings_path, LOCAL_SETTINGS);
     assert!(out.elsewhere[0].error.is_some());
     assert_eq!(out.commands.len(), 2);
+}
+
+// ---- timeouts Claude Code refuses ----
+
+fn with_timeout(command: &str, timeout: &Value) -> Value {
+    json!({ "type": "command", "command": command, "timeout": timeout })
+}
+
+fn invalid_timeouts(out: &GuardSetupOutput) -> Value {
+    serde_json::to_value(out).unwrap()["invalidTimeouts"].clone()
+}
+
+#[test]
+fn a_guard_with_a_timeout_that_is_not_above_zero_is_reported_and_kept() {
+    let narrowed = format!("atelier git guard write {ARGS}");
+    let wrapped = "nice atelier git guard commit";
+    for timeout in [json!(0), json!(0.0), json!(-5), json!("900"), json!(null)] {
+        for (existing_only, dry_run) in [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let hooks = [with_timeout(&narrowed, &timeout), hook(&narrowed)];
+            let fs = with_groups(
+                PROJECT_SETTINGS,
+                &[
+                    group("Write|Edit", &hooks),
+                    group("Bash", &[with_timeout(wrapped, &timeout)]),
+                ],
+            );
+            let scenario = || Scenario {
+                existing_only,
+                dry_run,
+                ..Default::default()
+            };
+            let out = setup(&fs, scenario());
+            let entry = |command: &str| json!({ "settingsPath": PROJECT_SETTINGS, "command": command, "timeout": timeout });
+            assert_eq!(
+                invalid_timeouts(&out),
+                json!([entry(&out.commands[0]), entry(wrapped)]),
+                "{timeout} {existing_only} {dry_run}"
+            );
+            assert_eq!(out.left_as_is, [wrapped]);
+            let kept = groups(&fs, PROJECT_SETTINGS);
+            assert_eq!(kept[0]["hooks"][0]["timeout"], timeout);
+            assert_eq!(kept[1]["hooks"][0], with_timeout(wrapped, &timeout));
+            assert_eq!(
+                invalid_timeouts(&setup(&fs, scenario())),
+                invalid_timeouts(&out)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_timeout_above_zero_or_of_another_hook_is_not_reported() {
+    let own = format!("atelier git guard write {ARGS}");
+    let hooks = [
+        hook(&own),
+        with_timeout(&own, &json!(0.5)),
+        with_timeout(&own, &json!(9)),
+        with_timeout("mine.sh", &json!(0)),
+    ];
+    let fs = with_groups(PROJECT_SETTINGS, &[group("Write|Edit", &hooks)]);
+    assert_eq!(invalid_timeouts(&update(&fs)), json!([]));
+}
+
+#[test]
+fn a_refused_timeout_in_another_file_is_reported_with_that_file() {
+    let fs = MockFs::new();
+    setup(&fs, user_scope());
+    let mut user: Value = serde_json::from_str(&fs.get(&user_settings()).unwrap()).unwrap();
+    let changed = &mut user["hooks"]["PreToolUse"][0]["hooks"][0];
+    changed["timeout"] = json!(0);
+    let command = changed["command"].clone();
+    fs.set(&user_settings(), &user.to_string());
+    let wrapped = "nice atelier git guard commit";
+    let local = [group("Bash", &[with_timeout(wrapped, &json!(-1))])];
+    fs.set(
+        LOCAL_SETTINGS,
+        &json!({ "hooks": { "PreToolUse": local } }).to_string(),
+    );
+
+    let out = setup(&fs, Scenario::default());
+
+    assert_eq!(
+        invalid_timeouts(&out),
+        json!([
+            { "settingsPath": user_settings(), "command": command, "timeout": 0 },
+            { "settingsPath": LOCAL_SETTINGS, "command": wrapped, "timeout": -1 },
+        ])
+    );
+    let listed: Vec<_> = out.elsewhere.iter().map(|f| &f.settings_path).collect();
+    assert_eq!(listed, [LOCAL_SETTINGS]);
+    assert_eq!(fs.get(&user_settings()), Some(user.to_string()));
 }

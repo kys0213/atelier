@@ -6,7 +6,7 @@ use super::ledger::{Ledger, State};
 pub struct Condition {
     /// Rounds that started and did not end.
     pub open: Vec<OpenRound>,
-    /// The latest round that ended; 0 before the first.
+    /// The latest `run` that ended; 0 before the first.
     pub last_ended: u64,
     /// Rounds in a row that left work waiting without anyone taking it.
     pub unclaimed: u64,
@@ -24,8 +24,6 @@ pub struct OpenRound {
 impl Ledger {
     pub fn condition(&self) -> Condition {
         let open = self.runs.open.iter();
-        let done = self.runs.done.iter().map(|done| done.gen);
-        let applied = self.scopes.known.values().map(|scope| scope.gen);
         let items = self.scopes.known.values().flat_map(|s| s.items.values());
         let pending = items.filter(|item| item.state == State::Pending);
         Condition {
@@ -35,8 +33,7 @@ impl Ledger {
                     at: run.at,
                 })
                 .collect(),
-            // A round that ends late overwrites `done` with its older number.
-            last_ended: done.chain(applied).max().unwrap_or(0),
+            last_ended: self.runs.done.as_ref().map_or(0, |done| done.gen),
             unclaimed: self.runs.unclaimed,
             oldest_pending: pending.map(|item| item.first).min(),
             failing: self.failing(),

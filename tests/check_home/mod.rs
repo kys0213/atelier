@@ -205,5 +205,6 @@ pub fn issue(repo: &str, number: u64) -> Value {
         "author": {"login": "Octocat"},
         "labels": [{"name": "LABEL \u{1b}"}],
         "createdAt": "2026-12-27T09:30:00Z",
+        "state": "OPEN",
     })
 }
