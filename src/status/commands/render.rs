@@ -3,8 +3,6 @@ use crate::status::core::old_plugin::{
     InstalledPlugin, OldPluginStatus, UnverifiedReason, MINIMUM_VERSION, PLUGIN_ID,
 };
 
-const NEW_CLI_VERSION: &str = "1.0.0";
-
 pub fn render(status: &OldPluginStatus) -> String {
     let body = match status {
         OldPluginStatus::NotInstalled => "  설치되어 있지 않습니다.\n".to_string(),
@@ -15,7 +13,7 @@ pub fn render(status: &OldPluginStatus) -> String {
         OldPluginStatus::Unverified(reason) => format!(
             "  확인하지 못했습니다: {}.\n  \
              옛 플러그인이 없다는 뜻이 아닙니다. 플러그인을 쓰고 있다면 {MINIMUM_VERSION} 이상으로 \
-             갱신한 뒤 atelier {NEW_CLI_VERSION} 을 설치하세요.\n",
+             갱신한 뒤 최신 atelier 를 설치하세요.\n",
             describe(reason)
         ),
     };
@@ -63,10 +61,10 @@ fn render_outdated(plugins: &[InstalledPlugin]) -> String {
     for command in &commands_without_folder {
         out.push_str(&format!("       {command}\n"));
     }
-    out.push_str(&format!(
-        "  2. 갱신한 뒤 atelier {NEW_CLI_VERSION} 을 설치하세요.\n  \
-         3. `atelier status` 로 다시 확인하세요.\n"
-    ));
+    out.push_str(
+        "  2. 갱신한 뒤 최신 atelier 를 설치하세요.\n  \
+         3. `atelier status` 로 다시 확인하세요.\n",
+    );
     out
 }
 

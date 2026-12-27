@@ -55,7 +55,7 @@ fn an_old_plugin_is_reported_with_the_way_out_in_order() {
         .clone();
     let text = String::from_utf8(output).unwrap();
     let update = text.find(&format!("{UPDATE} user\n")).unwrap();
-    let install = text.find("atelier 1.0.0").unwrap();
+    let install = text.find("최신 atelier 를 설치하세요").unwrap();
     assert!(update < install);
 }
 
