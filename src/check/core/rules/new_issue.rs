@@ -1,7 +1,7 @@
 use super::{item_key, CheckRule, ScanContext, Seen};
 use crate::check::core::engine::{Class, Failure, Found, Scan};
 use crate::config::core::checks::Rule;
-use crate::sources::gh::{Gh, GhError, Issue, NEWEST};
+use crate::sources::gh::{Gh, Issue, NEWEST};
 use serde_json::{json, Map, Value};
 
 /// Open issues numbered above the one that was the latest at the baseline.
@@ -45,11 +45,9 @@ impl CheckRule for NewIssue {
     fn baseline(&self, unit: &str, context: &ScanContext) -> Result<Seen, Failure> {
         let newest = self.gh.newest_issues(unit, context.deadline)?;
         let floor = newest.first().map_or(0, |issue| issue.number);
-        let too_many = newest.len() == NEWEST && newest.iter().all(|issue| issue.open);
         Ok(Seen {
             memo: Some(json!({"floor": floor.to_string()})),
             amount: Some(amount_open(&newest, floor)),
-            obstacle: too_many.then(|| GhError::TooManyIssues.into()),
         })
     }
 
@@ -91,7 +89,7 @@ fn amount_open(newest: &[Issue], floor: u64) -> String {
     let marked = newest.iter().filter(|issue| issue.number <= floor);
     let open = marked.filter(|issue| issue.open).count();
     let among = if newest.len() == NEWEST {
-        "최근 1,001건 가운데 "
+        "최근 1,000건 가운데 "
     } else {
         ""
     };

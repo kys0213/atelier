@@ -305,10 +305,9 @@ fn a_baseline_tells_how_many_open_issues_it_marked() {
         (mixed(0), "(기준 번호 0, 열린 이슈 0건)"),
         (mixed(9), "(기준 번호 9, 열린 이슈 0건)"),
         (mixed(999), "(기준 번호 999, 열린 이슈 99건)"),
-        (mixed(1000), "(기준 번호 1000, 열린 이슈 100건)"),
         (
-            mixed(1001),
-            "(기준 번호 1001, 최근 1,001건 가운데 열린 이슈 100건)",
+            mixed(1000),
+            "(기준 번호 1000, 최근 1,000건 가운데 열린 이슈 100건)",
         ),
     ] {
         let home = Home::with_config(json!({"schema": 1, "repos": [APP]}));
@@ -317,30 +316,6 @@ fn a_baseline_tells_how_many_open_issues_it_marked() {
         assert_eq!(baseline.code, 0);
         assert!(baseline.stdout.contains(told), "{}", baseline.stdout);
         assert_eq!(home.calls().len(), 1);
-    }
-}
-
-#[test]
-fn a_baseline_warns_of_too_many_open_issues_only_when_it_is_sure() {
-    let open = |count| -> Vec<_> { (1..=count).rev().map(|n| issue(APP, n)).collect() };
-    let mut one_closed = open(1001);
-    one_closed[500]["state"] = "CLOSED".into();
-    for (listed, sure) in [(open(1000), false), (one_closed, false), (open(1001), true)] {
-        let home = Home::with_config(json!({"schema": 1, "repos": [APP]}));
-        home.lists(APP, "all", &listed);
-        let baseline = home.run(&["baseline", "intake"]);
-        assert_eq!(baseline.code, 0);
-        assert!(baseline.stdout.contains("표시했습니다"));
-        let warning =
-            "경고: new.issue example-org/app: 다음 `run`부터 실패합니다 (too_many_issues): ";
-        let warned = baseline
-            .stderr
-            .lines()
-            .find(|line| line.starts_with(warning));
-        assert_eq!(warned.is_some(), sure, "{}", baseline.stderr);
-        assert!(warned.is_none_or(|line| line.contains("| grep -vixF 'example-org/app')`")));
-        assert_eq!(home.calls().len(), 1);
-        assert_ne!(home.scope(APP)["baseline"], Value::Null);
     }
 }
 

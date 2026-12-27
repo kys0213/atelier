@@ -129,14 +129,6 @@ impl Session<'_> {
         output.say(&format!("실패: {} ({code}): {hint}", unit.label));
     }
 
-    fn warn_of_failure(&self, unit: &Unit, code: &str, output: &mut Output) {
-        let hint = hint(code, self.checks.job, unit.scope.unit());
-        output.say(&format!(
-            "경고: {}: 다음 `run`부터 실패합니다 ({code}): {hint}",
-            unit.label
-        ));
-    }
-
     fn tell_failures(&self, failures: &[UnitFailure], output: &mut Output) {
         for unit in self.units() {
             if let Some(code) = code_of(failures, &unit) {
@@ -230,9 +222,6 @@ fn baseline(session: &Session, output: &mut Output) -> Exit {
         let amount = marked.amount.iter().map(|amount| format!(", {amount}"));
         let amount: String = amount.collect();
         output.answer(&format!("{}: {done} ({seen}{amount})\n", unit.label));
-        if let Some(obstacle) = &marked.obstacle {
-            session.warn_of_failure(&unit, &obstacle.code, output);
-        }
     }
     exit
 }

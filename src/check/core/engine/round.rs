@@ -37,13 +37,12 @@ pub struct Round<T = CommitReport> {
 }
 
 /// What a baseline did for a unit. The memo is the one in the ledger now, and
-/// `amount` and `obstacle` are there when this baseline marked something.
+/// `amount` is there when this baseline marked something.
 #[derive(Debug)]
 pub struct MarkedUnit {
     pub scope: ScopeId,
     pub result: Result<(BaselineMark, Option<Value>), Failure>,
     pub amount: Option<String>,
-    pub obstacle: Option<Failure>,
 }
 
 /// What a round would leave behind.
@@ -118,7 +117,7 @@ impl Runner<'_> {
             |ticket| self.read_baselines(ticket),
             |ledger, ticket, read, now| {
                 let mark = |(scope, read)| {
-                    let (mut amount, mut obstacle) = (None, None);
+                    let mut amount = None;
                     let result = match read {
                         BaselineRead::AlreadyMarked(memo) => {
                             Ok((BaselineMark::AlreadyMarked, memo))
@@ -126,9 +125,7 @@ impl Runner<'_> {
                         BaselineRead::Failed(failure) => Err(failure),
                         BaselineRead::Read(seen) => {
                             let mark = ledger.mark_baseline(ticket, &scope, seen.memo, now)?;
-                            if mark == BaselineMark::Marked {
-                                (amount, obstacle) = (seen.amount, seen.obstacle);
-                            }
+                            amount = seen.amount.filter(|_| mark == BaselineMark::Marked);
                             Ok((mark, ledger.memo(&scope).cloned()))
                         }
                     };
@@ -136,7 +133,6 @@ impl Runner<'_> {
                         scope,
                         result,
                         amount,
-                        obstacle,
                     })
                 };
                 let marked = read.into_iter().map(mark).collect::<Result<_, _>>()?;
