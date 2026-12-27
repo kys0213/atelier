@@ -1,0 +1,82 @@
+mod status_fake_claude;
+
+use atelier::status::core::claude_cli::{ClaudeCli, ListError, PluginList};
+use status_fake_claude::FakeClaude;
+use std::time::{Duration, Instant};
+
+const AMPLE: Duration = Duration::from_secs(30);
+const SHORT: Duration = Duration::from_millis(300);
+
+fn read(fake: &FakeClaude, timeout: Duration) -> Result<Vec<u8>, ListError> {
+    ClaudeCli::new(fake.program(), timeout).read()
+}
+
+fn assert_times_out_promptly(body: &str) {
+    let fake = FakeClaude::script(body);
+    let started = Instant::now();
+    assert_eq!(read(&fake, SHORT), Err(ListError::TimedOut(SHORT)));
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn asks_for_the_plugin_list_as_json() {
+    let fake = FakeClaude::script("printf '%s|' \"$@\"");
+    assert_eq!(read(&fake, AMPLE), Ok(b"plugin|list|--json|".to_vec()));
+}
+
+#[test]
+fn stdin_is_empty_and_a_flood_on_stderr_does_not_block() {
+    let fake = FakeClaude::script("/bin/cat\n/usr/bin/head -c 1000000 /dev/zero >&2\nprintf done");
+    assert_eq!(read(&fake, AMPLE), Ok(b"done".to_vec()));
+}
+
+#[test]
+fn output_larger_than_a_pipe_buffer_is_read_whole() {
+    let output = "x".repeat(1_000_000);
+    assert_eq!(
+        read(&FakeClaude::printing(&output), AMPLE),
+        Ok(output.into_bytes())
+    );
+}
+
+#[test]
+fn a_missing_program_is_not_found() {
+    assert_eq!(
+        read(&FakeClaude::absent(), AMPLE),
+        Err(ListError::ClaudeNotFound)
+    );
+}
+
+#[test]
+fn a_program_that_cannot_be_executed_is_an_io_error() {
+    let fake = FakeClaude::absent();
+    std::fs::write(fake.program(), "").unwrap();
+    assert!(matches!(read(&fake, AMPLE), Err(ListError::Io(_))));
+}
+
+#[test]
+fn a_failing_program_reports_its_exit_code_not_its_output() {
+    let fake = FakeClaude::script("printf '[]'\nexit 3");
+    assert_eq!(read(&fake, AMPLE), Err(ListError::Failed(Some(3))));
+}
+
+#[test]
+fn a_program_ended_by_a_signal_has_no_exit_code() {
+    let fake = FakeClaude::script("kill -9 $$");
+    assert_eq!(read(&fake, AMPLE), Err(ListError::Failed(None)));
+}
+
+#[test]
+fn a_hanging_program_times_out() {
+    assert_times_out_promptly("exec /bin/sleep 60");
+}
+
+#[test]
+fn a_program_that_closes_stdout_and_hangs_times_out() {
+    assert_times_out_promptly("printf '[]'\nexec >&-\nexec /bin/sleep 60");
+}
+
+#[test]
+fn a_grandchild_holding_the_pipe_does_not_outlast_the_timeout() {
+    assert_times_out_promptly("/bin/sleep 20 &\nprintf '[]'");
+}
