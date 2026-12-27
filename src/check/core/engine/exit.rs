@@ -36,11 +36,16 @@ impl Exit {
         self.0
     }
 
+    pub fn is_failure(self) -> bool {
+        self.0 > 1
+    }
+
     /// The end of a command whose answer did not reach its reader.
     pub fn without_answer(self) -> Exit {
-        match self.0 {
-            0 | 1 => Exit::FAILED,
-            _ => self,
+        if self.is_failure() {
+            self
+        } else {
+            Exit::FAILED
         }
     }
 }
