@@ -95,6 +95,8 @@ pub struct World {
     calls: Calls,
     pub automations: RefCell<Vec<Automation>>,
     pub bots: RefCell<Vec<Bot>>,
+    /// Of every automation.
+    pub runs: RefCell<Vec<Run>>,
     pub running: Cell<bool>,
     pub login: RefCell<Result<String, GhError>>,
     /// Changes what is stored when an automation is created or edited.
@@ -129,6 +131,7 @@ impl World {
             home: TempDir::new().unwrap(),
             calls: Calls::default(),
             automations: RefCell::default(),
+            runs: RefCell::default(),
             bots: RefCell::new(vec![bot(1, "assistant")]),
             running: Cell::new(true),
             login: RefCell::new(Ok("octocat".to_string())),
@@ -317,8 +320,9 @@ impl Orca for World {
         self.calls.orca(name.clone(), act)
     }
 
-    fn runs(&self, _: &str) -> Result<Vec<Run>, OrcaError> {
-        panic!("an install does not read runs")
+    fn runs(&self, id: &str) -> Result<Vec<Run>, OrcaError> {
+        let read = || self.runs.borrow().clone();
+        self.calls.orca(format!("read runs {id}"), read)
     }
 }
 

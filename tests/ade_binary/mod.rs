@@ -54,15 +54,19 @@ impl Ade {
         config["paths"]["orca"].as_str().map(str::to_string)
     }
 
-    /// Fails instead of starting a program that could find the real Orca.
     pub fn command(&self, args: &[&str]) -> Command {
+        self.atelier(&[&["ade"], args].concat())
+    }
+
+    /// Fails instead of starting a program that could find the real Orca.
+    pub fn atelier(&self, args: &[&str]) -> Command {
         let inside = |path: &Path| path.starts_with(self.at(""));
         match self.configured_orca() {
             Some(path) => assert!(inside(Path::new(&path)), "{path}"),
             None => assert!(self.at("bin/orca").is_file(), "no fake orca"),
         }
         let mut command = Command::new(env!("CARGO_BIN_EXE_atelier"));
-        command.arg("ade").args(args).env_clear();
+        command.args(args).env_clear();
         command.env("HOME", self.at("")).current_dir(self.at(""));
         let path = format!("{}:/usr/bin:/bin", self.at("bin").display());
         command.env("PATH", path);
@@ -143,6 +147,10 @@ pub fn answer() {
             let automations = world.automations.borrow();
             json!({"automations": automations.iter().map(to_json).collect::<Vec<_>>()})
         }
+        ["automations", "runs", "--id", _, "--limit", "100", "--json"] => json!({"runs": [
+            {"status": "completed", "startedAt": 1},
+            {"status": "skipped_precheck", "startedAt": null},
+        ]}),
         ["automations", "create", ..] => {
             assert!(args.contains(&"--disabled"));
             let new = NewAutomation {

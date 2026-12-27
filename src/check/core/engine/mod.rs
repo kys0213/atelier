@@ -8,7 +8,7 @@ mod ledger;
 mod round;
 mod transitions;
 
-pub use condition::{Condition, OpenRound};
+pub use condition::{Condition, LastCheck, OpenRound};
 pub use exit::{AllRead, Exit};
 pub use handout::{Acked, Due, DueItem, FailingUnit};
 pub use ledger::{AckResult, Ledger, ScopeId};
