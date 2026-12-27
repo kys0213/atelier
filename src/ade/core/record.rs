@@ -32,6 +32,10 @@ pub struct Registration {
     /// Digests under the names of their fields. One that is missing or in
     /// another form is equal to none.
     written: Map<String, Value>,
+    /// Digests of texts that were sent, when nothing shows what became of them.
+    replacing: Map<String, Value>,
+    /// When it was about to be turned on, unless the end of that is known.
+    arming_at: Option<u64>,
     armed_at: Option<u64>,
 }
 
@@ -42,6 +46,10 @@ struct RawEntry {
     id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     written: Option<Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    replacing: Map<String, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    arming_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     armed_at: Option<u64>,
     #[serde(flatten)]
@@ -52,12 +60,17 @@ impl TryFrom<RawEntry> for Entry {
     type Error = &'static str;
 
     fn try_from(raw: RawEntry) -> Result<Self, Self::Error> {
-        let registration = match (raw.id, raw.written, raw.armed_at) {
-            (None, None, None) => None,
-            (Some(id), written, armed_at) if !id.is_empty() => Some(Registration {
+        let times = (raw.arming_at, raw.armed_at);
+        let registration = match raw.id {
+            None if raw.written.is_none() && raw.replacing.is_empty() && times == (None, None) => {
+                None
+            }
+            Some(id) if !id.is_empty() => Some(Registration {
                 id,
-                written: written.unwrap_or_default(),
-                armed_at,
+                written: raw.written.unwrap_or_default(),
+                replacing: raw.replacing,
+                arming_at: raw.arming_at,
+                armed_at: raw.armed_at,
             }),
             _ => return Err("a registration without an ID"),
         };
@@ -75,12 +88,16 @@ impl From<Entry> for RawEntry {
             claimed_at: entry.claimed_at,
             id: None,
             written: None,
+            replacing: Map::new(),
+            arming_at: None,
             armed_at: None,
             extra: entry.extra,
         };
         if let Some(registration) = entry.registration {
             raw.id = Some(registration.id);
             raw.written = Some(registration.written);
+            raw.replacing = registration.replacing;
+            raw.arming_at = registration.arming_at;
             raw.armed_at = registration.armed_at;
         }
         raw
@@ -162,6 +179,8 @@ impl Entry {
         let mut registration = Registration {
             id: stored.id.clone(),
             written: Map::new(),
+            replacing: Map::new(),
+            arming_at: None,
             armed_at: None,
         };
         for field in Field::ALL {
@@ -180,13 +199,40 @@ impl Registration {
         self.armed_at.is_some()
     }
 
+    /// Whether it may have been turned on without a record of it.
+    pub fn is_arming(&self) -> bool {
+        self.arming_at.is_some() && !self.is_armed()
+    }
+
+    /// Before it is turned on.
+    pub fn begin_arming(&mut self, at: u64) {
+        self.arming_at = Some(at);
+    }
+
     pub fn arm(&mut self, at: u64) {
+        self.arming_at = None;
         self.armed_at = Some(at);
     }
 
     /// Lets a later install arm it again.
     pub fn disarm(&mut self) {
+        self.arming_at = None;
         self.armed_at = None;
+    }
+
+    pub fn is_replacing(&self, field: Field) -> bool {
+        self.replacing.contains_key(field.name())
+    }
+
+    /// Before `sent` is written.
+    pub fn begin_replacing(&mut self, field: Field, sent: &Automation) {
+        let digest = Value::String(field.digest(sent));
+        self.replacing.insert(field.name().to_string(), digest);
+    }
+
+    /// What is stored now is not from the text that was being written.
+    pub fn end_replacing(&mut self, field: Field) {
+        self.replacing.shift_remove(field.name());
     }
 
     /// Only for a field that this program has just written: recording one that
@@ -194,17 +240,20 @@ impl Registration {
     pub fn record(&mut self, field: Field, stored: &Automation) {
         let digest = Value::String(field.digest(stored));
         self.written.insert(field.name().to_string(), digest);
+        self.end_replacing(field);
     }
 
-    /// The fields that no longer hold what was recorded.
+    /// The fields that no longer hold what this program wrote.
     pub fn changed(&self, stored: &Automation) -> Vec<Field> {
         let fields = Field::ALL.into_iter();
         fields.filter(|field| !self.holds(*field, stored)).collect()
     }
 
     pub fn holds(&self, field: Field, stored: &Automation) -> bool {
-        let written = self.written.get(field.name()).and_then(Value::as_str);
-        written == Some(&field.digest(stored))
+        let digest = field.digest(stored);
+        let ours = [&self.written, &self.replacing].into_iter();
+        ours.filter_map(|digests| digests.get(field.name())?.as_str())
+            .any(|own| own == digest)
     }
 }
 

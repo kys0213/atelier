@@ -147,7 +147,7 @@ fn a_claimed_automation_with_our_texts_is_adopted() {
         for (automation, next) in [
             (stored(job), Next::Arm),
             (line_ends, Next::Arm),
-            (on(stored(job)), Next::RecordArmed),
+            (on(stored(job)), Next::Try),
             (
                 changed(job, |a| a.bot.as_mut().unwrap().id = "far".to_string()),
                 Next::Hold(Hold::OtherBot),
@@ -251,7 +251,7 @@ fn only_an_automation_that_was_never_armed_is_armed() {
         let (off, on) = (stored(job), on(stored(job)));
         for (record, automation, next) in [
             (registered(job, &off), &off, Next::Arm),
-            (registered(job, &off), &on, Next::RecordArmed),
+            (registered(job, &off), &on, Next::Try),
             (armed(job, &off), &off, Next::LeaveOff),
             (armed(job, &off), &on, Next::LeaveOn),
         ] {
@@ -302,7 +302,7 @@ fn each_text_is_kept_recorded_replaced_or_left_on_its_own() {
                 let (off, on) = (now.clone(), on(now));
                 for (record, automation, next) in [
                     (registered(job, &written), &off, arming),
-                    (registered(job, &written), &on, Next::RecordArmed),
+                    (registered(job, &written), &on, Next::Try),
                     (armed(job, &written), &off, Next::LeaveOff),
                     (armed(job, &written), &on, Next::LeaveOn),
                 ] {
@@ -318,6 +318,58 @@ fn each_text_is_kept_recorded_replaced_or_left_on_its_own() {
                     assert_installs(job, record, &own, &expected);
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn a_text_that_was_being_written_is_old_new_or_unknown() {
+    for job in Job::ALL {
+        let mut record = armed(job, &older(job));
+        let sent = changed(job, |a| a.prompt = "from a version between".to_string());
+        let entry = record.entry_mut(job).unwrap();
+        let registration = entry.registration_mut().unwrap();
+        registration.begin_replacing(Field::Prompt, &sent);
+        for (prompt, step) in [
+            (older(job).prompt, TextStep::Replace),
+            (sent.prompt, TextStep::Replace),
+            (stored(job).prompt, TextStep::Record),
+            ("anything else".to_string(), TextStep::Unknown),
+        ] {
+            for enabled in [true, false] {
+                let own = [Automation {
+                    prompt: prompt.clone(),
+                    enabled,
+                    ..stored(job)
+                }];
+                let next = match (step, enabled) {
+                    (TextStep::Unknown, _) => Next::Hold(Hold::TextUnknown),
+                    (_, true) => Next::LeaveOn,
+                    (_, false) => Next::LeaveOff,
+                };
+                let expected = Install::Continue(Continue {
+                    automation: &own[0],
+                    adopted: false,
+                    prompt: step,
+                    precheck: TextStep::Record,
+                    next,
+                });
+                assert_installs(job, record.clone(), &own, &expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_automation_that_was_being_turned_on_is_not_turned_on_again() {
+    for job in Job::ALL {
+        let (off, on) = (stored(job), on(stored(job)));
+        let mut record = registered(job, &off);
+        let entry = record.entry_mut(job).unwrap();
+        entry.registration_mut().unwrap().begin_arming(AT);
+        for (automation, next) in [(&off, Next::LeaveCut), (&on, Next::Try)] {
+            let own = std::slice::from_ref(automation);
+            assert_installs(job, record.clone(), own, &keeps(automation, next));
         }
     }
 }
@@ -582,7 +634,7 @@ fn an_install_that_was_cut_goes_on_from_what_is_left() {
         // Cut after it was turned on.
         record.entry_mut(job).unwrap().register(&made[0]);
         let enabled = [on(stored(job))];
-        let expected = keeps(&enabled[0], Next::RecordArmed);
+        let expected = keeps(&enabled[0], Next::Try);
         assert_installs(job, record.clone(), &enabled, &expected);
 
         // Cut after a new text was stored.

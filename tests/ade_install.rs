@@ -2,7 +2,7 @@
 
 mod ade_support;
 
-use ade_support::orca::{bot, exited, Fault, Killed, World};
+use ade_support::orca::{bot, exited, Fault, Killed, Meanwhile, World};
 use ade_support::{unrelated, AT};
 use atelier::ade::commands::install::{run, Call, Mode, Options};
 use atelier::ade::commands::output::{Ask, Output};
@@ -17,6 +17,7 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
 const REPO: &str = "example-org/app";
+const OTHER: &str = "example-org/other";
 const INTAKE: Job = Job::Intake;
 const HEALTH: Job = Job::Health;
 
@@ -746,31 +747,54 @@ fn assert_one_each(world: &World) {
     }
 }
 
+/// Runs `act` until its end, or until the process is killed.
+fn until_killed(act: impl FnOnce() -> Said) -> Option<Said> {
+    match catch_unwind(AssertUnwindSafe(act)) {
+        Ok(said) => Some(said),
+        Err(cause) if cause.is::<Killed>() => None,
+        Err(cause) => resume_unwind(cause),
+    }
+}
+
 /// Runs an install in which each call in turn has `fault`, and then plain ones.
 fn after_each(prepare: fn() -> World, repos: &[&str], fault: Fault) {
     let whole = prepare();
     whole.fail(usize::MAX, fault);
     assert_eq!(apply(&whole, repos, None).code, 0);
     let calls = whole.calls();
-    assert!(calls >= 6, "{calls}");
-    for call in 1..=calls {
+    assert!(calls.len() >= 5, "{calls:?}");
+    for (at, call) in calls.iter().enumerate() {
         let world = prepare();
-        world.fail(call, fault);
-        let ended = catch_unwind(AssertUnwindSafe(|| apply(&world, repos, None)));
-        if let Err(cause) = ended {
-            if !cause.is::<Killed>() {
-                resume_unwind(cause);
-            }
-        }
+        world.fail(at + 1, fault);
+        until_killed(|| apply(&world, repos, None));
         assert_one_each(&world);
         world.recover();
         let said = apply(&world, repos, None);
         assert_says(&said, 0, &[]);
         assert_one_each(&world);
+        // Nothing tells this from an automation that the user turned off.
+        let not_done = [Fault::NotDone, Fault::KilledBefore].contains(&fault);
+        if call.starts_with("on ") && not_done {
+            assert_says(&said, 0, &["켜지 않았습니다", "--enabled"]);
+            let mut automations = world.automations.borrow_mut();
+            let off = automations.iter_mut().filter(|a| !a.enabled);
+            let turned_on: Vec<_> = off.map(|a| a.enabled = true).collect();
+            assert_eq!(turned_on.len(), 1);
+            drop(automations);
+            assert_says(&apply(&world, repos, None), 0, &[]);
+        }
         assert_eq!(enabled(&world).len(), 2, "{fault:?} at {call}");
-        assert!(enabled(&world).iter().all(|(_, on)| *on));
+        assert!(
+            enabled(&world).iter().all(|(_, on)| *on),
+            "{fault:?} {call}"
+        );
         for job in Job::ALL {
             assert_eq!(entry(&world, job)["armed_at"], json!(AT));
+        }
+        let ledger = world.json("state/intake.json");
+        for repo in [REPO].iter().chain(repos) {
+            let baseline = &ledger["scopes"]["new.issue"][*repo]["baseline"];
+            assert!(baseline.is_object(), "{repo}: {fault:?} at {call}");
         }
         world.changes();
         assert_says(&apply(&world, repos, None), 0, &["바꿀 것이 없습니다"]);
@@ -806,6 +830,46 @@ fn an_update_goes_on_wherever_it_was_cut() {
 }
 
 #[test]
+fn adding_a_repo_goes_on_wherever_it_was_cut() {
+    for fault in FAULTS {
+        after_each(ready, &[OTHER], fault);
+    }
+}
+
+/// Wherever an update is cut, the install after it leaves no distorted text on,
+/// also when the automation could not be turned off at first.
+#[test]
+fn a_distorted_text_is_off_after_the_next_install_wherever_it_was_cut() {
+    let distorting = || {
+        let world = ready();
+        outdate(&world);
+        world
+            .stores
+            .set(|a| a.precheck.as_mut().unwrap().command.push(';'));
+        world
+    };
+    let whole = distorting();
+    whole.fail(usize::MAX, Fault::NotDone);
+    assert_says(&apply(&whole, &[], None), 1, &["다르게 저장"]);
+    let calls = whole.calls();
+    assert!(calls.contains(&"off auto-1".to_string()), "{calls:?}");
+    for fault in FAULTS {
+        for (at, call) in calls.iter().enumerate() {
+            let world = distorting();
+            world.fail(at + 1, fault);
+            until_killed(|| apply(&world, &[], None));
+            world.recover();
+            assert_says(&apply(&world, &[], None), 1, &[]);
+            assert_eq!(
+                enabled(&world),
+                on([false, false]),
+                "{fault:?} at {at} {call}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_lost_answer_does_not_create_again_in_the_same_install() {
     let world = World::new();
     world.fail(5, Fault::NotDone);
@@ -830,4 +894,239 @@ fn an_automation_is_not_created_without_a_record_of_it() {
     let said = apply(&world, &[REPO], None);
     assert_says(&said, 1, &["실패: 설치 기록을 쓰지 못했습니다"]);
     assert_eq!(world.changes(), [""; 0]);
+}
+
+#[test]
+fn a_repo_without_a_baseline_gets_it_from_a_later_install() {
+    let world = ready();
+    world.change(INTAKE, |a| a.prompt.insert(0, 'x'));
+    *world.ends.borrow_mut() = Box::new(|_, _| exited(5));
+    assert_says(
+        &apply(&world, &[OTHER], None),
+        1,
+        &["check baseline intake"],
+    );
+    assert_says(&apply(&world, &[], None), 1, &["check baseline intake"]);
+    let marks = "지금 있는 이슈를 확인한 것으로 표시";
+    assert_says(&shown(&world, &[], None), 0, &[marks]);
+
+    *world.ends.borrow_mut() = Box::new(|_, _| exited(0));
+    world.changes();
+    assert_says(&apply(&world, &[], None), 0, &[marks]);
+    assert_eq!(world.changes(), ["baseline intake"]);
+    assert!(world.automations.borrow()[0].prompt.starts_with('x'));
+    assert_says(&apply(&world, &[], None), 0, &["바꿀 것이 없습니다"]);
+
+    // One that the rule cannot read does not count.
+    for memo in [json!(null), json!({"floor": "x"})] {
+        let mut ledger = world.json("state/intake.json");
+        ledger["scopes"]["new.issue"][REPO]["memo"] = memo;
+        world.write("state/intake.json", ledger);
+        world.changes();
+        assert_says(&apply(&world, &[], None), 0, &[marks]);
+        assert_eq!(world.changes(), ["baseline intake"]);
+    }
+}
+
+/// Both automations are on, and the record does not say so.
+fn untried() -> World {
+    let world = ready();
+    let mut record = world.json("install.json");
+    for job in Job::ALL {
+        let entry = record["jobs"][job.name()].as_object_mut().unwrap();
+        entry.remove("armed_at");
+    }
+    world.write("install.json", record);
+    world
+}
+
+#[test]
+fn an_automation_that_is_on_without_a_test_is_tested() {
+    let world = untried();
+    world.change(INTAKE, |a| a.prompt.insert(0, 'x'));
+    std::fs::remove_file(world.path("state/intake.json")).unwrap();
+    assert_says(&shown(&world, &[], None), 0, &["켜진 채로 시험"]);
+    *world.ends.borrow_mut() = Box::new(|action, _| match action {
+        Action::Baseline => exited(0),
+        Action::Run => exited(5),
+    });
+    for _ in 0..2 {
+        let said = apply(&world, &[], None);
+        assert_says(&said, 1, &["할 일:", "켜 둔 채", "atelier/intake: 켜짐"]);
+        assert_eq!(enabled(&world), on([true, true]));
+        for job in Job::ALL {
+            assert_eq!(entry(&world, job)["armed_at"], Value::Null);
+        }
+    }
+    *world.ends.borrow_mut() = Box::new(|_, _| exited(1));
+    std::fs::remove_file(world.path("state/intake.json")).unwrap();
+    world.changes();
+    assert_says(&apply(&world, &[], None), 1, &["할 일:", "켜 둔 채"]);
+    assert_eq!(world.changes(), ["baseline intake", "run health"]);
+
+    *world.ends.borrow_mut() = Box::new(|action, _| match action {
+        Action::Baseline => exited(0),
+        Action::Run => exited(1),
+    });
+    assert_says(&apply(&world, &[], None), 0, &["시험"]);
+    assert_eq!(world.changes(), ["baseline intake", "run intake"]);
+    assert_eq!(entry(&world, INTAKE)["armed_at"], AT);
+    assert!(world.automations.borrow()[0].prompt.starts_with('x'));
+}
+
+const EDITS: [Meanwhile; 3] = [
+    |world| world.change(INTAKE, |a| a.prompt.insert(0, 'x')),
+    |world| world.change(INTAKE, |a| a.precheck = None),
+    |world| world.change(INTAKE, |a| a.bot.as_mut().unwrap().id = "bot-2".to_string()),
+];
+
+#[test]
+fn an_automation_that_changes_during_its_test_is_not_turned_on() {
+    let turned_on: Meanwhile = |world| world.change(INTAKE, |a| a.enabled = true);
+    for meanwhile in EDITS.into_iter().chain([turned_on]) {
+        let world = World::new();
+        world.after.set(Some(("run intake", meanwhile)));
+        let said = apply(&world, &[REPO], None);
+        assert_says(&said, 1, &["실패:", "바뀌었습니다", "health: 켜짐"]);
+        let changes = world.changes();
+        assert!(!changes.contains(&"on auto-1".to_string()), "{changes:?}");
+        assert_eq!(entry(&world, INTAKE)["armed_at"], Value::Null);
+    }
+}
+
+#[test]
+fn an_automation_that_changes_while_it_is_turned_on_is_no_success() {
+    for meanwhile in EDITS {
+        let world = World::new();
+        world.after.set(Some(("on auto-1", meanwhile)));
+        let said = apply(&world, &[REPO], None);
+        assert_says(&said, 1, &["실패:", "바뀌었습니다", "intake: 켜짐"]);
+        assert_eq!(entry(&world, INTAKE)["armed_at"], Value::Null);
+        assert_eq!(said.out.matches("시험하고 켰습니다").count(), 1);
+    }
+}
+
+#[test]
+fn an_automation_that_changes_before_its_new_text_is_left_as_it_is() {
+    let edits: [Meanwhile; 3] = [
+        |world| world.change(HEALTH, |a| a.prompt.insert(0, 'x')),
+        |world| world.change(HEALTH, |a| a.enabled = false),
+        |world| world.automations.borrow_mut().retain(|a| a.id != "auto-2"),
+    ];
+    for meanwhile in edits {
+        let world = ready();
+        outdate(&world);
+        world.after.set(Some(("baseline intake", meanwhile)));
+        assert_says(&apply(&world, &[OTHER], None), 1, &["실패:"]);
+        assert_eq!(
+            world.changes(),
+            ["baseline intake", "edit auto-1 prompt+precheck"]
+        );
+    }
+}
+
+#[test]
+fn what_was_turned_off_after_an_unrecorded_start_stays_off() {
+    let world = World::new();
+    world.after.set(Some(("on auto-1", |world| {
+        std::fs::create_dir(world.path("install.json.atelier.tmp")).unwrap();
+    })));
+    assert_says(&apply(&world, &[REPO], None), 1, &["기록을 쓰지 못"]);
+    std::fs::remove_dir(world.path("install.json.atelier.tmp")).unwrap();
+    assert_eq!(entry(&world, INTAKE)["armed_at"], Value::Null);
+    world.change(INTAKE, |a| a.enabled = false);
+    world.changes();
+    let said = apply(&world, &[], None);
+    assert_says(&said, 0, &["--enabled", "atelier/intake: 꺼짐"]);
+    assert!(!world.changes().contains(&"on auto-1".to_string()));
+
+    world.change(INTAKE, |a| a.enabled = true);
+    assert_says(&apply(&world, &[], None), 0, &[]);
+    assert_eq!(entry(&world, INTAKE)["armed_at"], AT);
+}
+
+#[test]
+fn a_refused_start_is_tried_again() {
+    let world = World::new();
+    world.fail_on("on auto-1", Fault::Refused);
+    for _ in 0..2 {
+        assert_says(&apply(&world, &[REPO], None), 1, &["켜지 못했습니다"]);
+        assert_eq!(enabled(&world), on([false, true]));
+    }
+    world.recover();
+    assert_says(&apply(&world, &[], None), 0, &[]);
+    assert_eq!(enabled(&world), on([true, true]));
+}
+
+#[test]
+fn a_distorted_text_is_found_beside_one_that_was_not_replaced() {
+    let world = ready();
+    outdate(&world);
+    world.stores.set(|a| {
+        let mark = a.prompt.lines().last().unwrap().to_string();
+        a.prompt = format!("an older prompt\n{mark}");
+        a.precheck.as_mut().unwrap().command.push(';');
+    });
+    assert_says(&apply(&world, &[], None), 1, &["다르게 저장", "바꾸지 못"]);
+    assert_eq!(enabled(&world), on([false, false]));
+}
+
+#[test]
+fn a_text_that_no_install_knows_after_a_cut_is_turned_off_and_kept() {
+    let world = ready();
+    outdate(&world);
+    world
+        .stores
+        .set(|a| a.precheck.as_mut().unwrap().command.push(';'));
+    world.fail_on("edit auto-1 prompt+precheck", Fault::KilledAfter);
+    assert!(until_killed(|| apply(&world, &[], None)).is_none());
+    world.recover();
+    world.stores.set(|_| {});
+    let text = world.automations.borrow()[0].precheck.clone();
+    assert_says(&shown(&world, &[], None), 0, &["끔"]);
+
+    let said = apply(&world, &[], None);
+    let parts = [
+        "할 일:",
+        "직접 고쳤",
+        "orca automations edit 'auto-1' --enabled",
+    ];
+    assert_says(&said, 1, &parts);
+    assert_eq!(enabled(&world), on([false, true]));
+    assert_says(&apply(&world, &[], None), 1, &["할 일:", "직접 켜세요"]);
+    assert_eq!(world.automations.borrow()[0].precheck, text);
+
+    // It is the text of the user from now on.
+    world.change(INTAKE, |a| a.enabled = true);
+    assert_says(&apply(&world, &[], None), 0, &[]);
+    assert_eq!(enabled(&world), on([true, true]));
+    assert_eq!(world.automations.borrow()[0].precheck, text);
+}
+
+#[test]
+fn settings_that_change_stop_an_install_that_does_not_write_them() {
+    let world = ready();
+    outdate(&world);
+    let mut theirs = world.json("config.json");
+    theirs["account"] = json!("someone");
+    let before = || world.write("config.json", &theirs);
+    let mut answers = Answers {
+        given: vec!["y"],
+        before: &before,
+    };
+    let said = act(&world, options(Mode::Ask, &[], None), &mut answers);
+    assert_says(&said, 1, &["file_changed", "바꾸지 않았습니다"]);
+    assert_eq!(world.changes(), [""; 0]);
+}
+
+#[test]
+fn a_command_to_paste_never_holds_a_changed_name() {
+    let world = World::new();
+    *world.bots.borrow_mut() = vec![bot(1, "a\u{1b}b")];
+    world.fail_on("create atelier/intake", Fault::Refused);
+    let said = apply(&world, &[REPO], Some("a\u{1b}b"));
+    assert_says(&said, 1, &["할 일:", "a\\u{1b}b", "이름을 바꾸"]);
+    assert!(!said.out.contains("automations create"), "{}", said.out);
+    assert!(!said.out.contains("--bot"), "{}", said.out);
+    assert!(!said.out.contains('\u{1b}'));
 }

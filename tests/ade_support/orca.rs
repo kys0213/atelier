@@ -1,6 +1,6 @@
 //! Orca, the installed program and GitHub in memory.
 
-use atelier::ade::core::facts::{Files, RECORD_SCHEMA};
+use atelier::ade::core::facts::Files;
 use atelier::ade::core::outside::{Accounts, Action, End, Outside, Program};
 use atelier::config::core::key::Job;
 use atelier::shared::clock::Clock;
@@ -10,7 +10,7 @@ use atelier::sources::orca::{
     Automation, AutomationBot, Bot, ContentChange, NewAutomation, Orca, OrcaError, Precheck,
     Refusal, Run, Runtime,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::panic::panic_any;
 use std::path::PathBuf;
@@ -37,14 +37,17 @@ pub struct Killed;
 struct Calls {
     seen: RefCell<Vec<String>>,
     fault: Cell<Option<(usize, Fault)>>,
+    /// Fails every call with this name.
+    named: Cell<Option<(&'static str, Fault)>>,
 }
 
 impl Calls {
     fn count(&self, name: String) -> Option<Fault> {
+        let named = self.named.get().filter(|(own, _)| *own == name);
         let mut seen = self.seen.borrow_mut();
         seen.push(name);
-        let fault = self.fault.get();
-        fault.filter(|(at, _)| *at == seen.len()).map(|(_, f)| f)
+        let counted = self.fault.get().filter(|(at, _)| *at == seen.len());
+        named.map(|(_, f)| f).or(counted.map(|(_, f)| f))
     }
 
     fn orca<T>(&self, name: String, act: impl FnOnce() -> T) -> Result<T, OrcaError> {
@@ -68,6 +71,8 @@ impl Calls {
     }
 }
 
+pub type Meanwhile = fn(&World);
+
 pub struct World {
     pub home: TempDir,
     calls: Calls,
@@ -81,6 +86,8 @@ pub struct World {
     pub ends: RefCell<Box<dyn Fn(Action, Job) -> End>>,
     pub installed: Cell<bool>,
     pub now: Cell<u64>,
+    /// What somebody else does right after the call with this name.
+    pub after: Cell<Option<(&'static str, Meanwhile)>>,
     made: Cell<u32>,
 }
 
@@ -115,6 +122,7 @@ impl World {
             })),
             installed: Cell::new(true),
             now: Cell::new(super::AT),
+            after: Cell::new(None),
             made: Cell::new(0),
         }
     }
@@ -124,8 +132,35 @@ impl World {
         self.calls.fault.set(Some((call, fault)));
     }
 
+    pub fn fail_on(&self, name: &'static str, fault: Fault) {
+        self.calls.named.set(Some((name, fault)));
+    }
+
     pub fn recover(&self) {
         self.calls.fault.set(None);
+        self.calls.named.set(None);
+    }
+
+    fn end_of(&self, name: &str) {
+        if let Some((_, act)) = self.after.get().filter(|(own, _)| *own == name) {
+            self.after.set(None);
+            act(self);
+        }
+    }
+
+    /// The repos of the settings get a baseline in the ledger of the job.
+    fn mark_issues(&self, job: Job) {
+        let repos = self.json("config.json")["repos"].clone();
+        let repos = repos.as_array().cloned().unwrap_or_default();
+        let marked = json!({"gen": 1, "baseline": {"at": super::AT}, "memo": {"floor": "7"}});
+        let marked = repos.iter().map(|repo| {
+            let repo = repo.as_str().unwrap().to_ascii_lowercase();
+            (repo, marked.clone())
+        });
+        let scopes = json!({"new.issue": Value::Object(marked.collect())});
+        std::fs::create_dir_all(self.path("state")).unwrap();
+        let ledger = json!({"schema": 1, "scopes": scopes});
+        self.write(&format!("state/{}.json", job.name()), ledger);
     }
 
     /// The calls since the last time, without the ones that only read.
@@ -134,16 +169,12 @@ impl World {
         seen.filter(|call| !call.starts_with("read ")).collect()
     }
 
-    pub fn calls(&self) -> usize {
-        self.calls.seen.borrow().len()
+    pub fn calls(&self) -> Vec<String> {
+        self.calls.seen.borrow().clone()
     }
 
     pub fn files(&self) -> Files {
-        let home = AtelierHome::new(Some(self.home.path().into())).unwrap();
-        Files {
-            config: home.document("config.json", 1),
-            record: home.document("install.json", RECORD_SCHEMA),
-        }
+        Files::of(&AtelierHome::new(Some(self.home.path().into())).unwrap())
     }
 
     pub fn outside(&self) -> Outside<'_> {
@@ -252,8 +283,12 @@ impl Orca for World {
 
     fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), OrcaError> {
         let state = if enabled { "on" } else { "off" };
-        let act = || self.edit(id, |automation| automation.enabled = enabled);
-        self.calls.orca(format!("{state} {id}"), act)
+        let name = format!("{state} {id}");
+        let act = || {
+            self.edit(id, |automation| automation.enabled = enabled);
+            self.end_of(&name);
+        };
+        self.calls.orca(name.clone(), act)
     }
 
     fn remove(&self, id: &str) -> Result<(), OrcaError> {
@@ -279,10 +314,26 @@ impl Program for World {
 
     fn check(&self, action: Action, job: Job) -> End {
         let name = format!("{} {}", action.name(), job.name());
-        match self.calls.count(name) {
-            None => self.ends.borrow()(action, job),
-            Some(Fault::KilledBefore | Fault::KilledAfter) => panic_any(Killed),
-            Some(_) => End::TimedOut,
+        let act = || {
+            let end = self.ends.borrow()(action, job);
+            if action == Action::Baseline && end == exited(0) {
+                self.mark_issues(job);
+            }
+            self.end_of(&name);
+            end
+        };
+        match self.calls.count(name.clone()) {
+            None => act(),
+            Some(Fault::Refused | Fault::NotDone) => End::TimedOut,
+            Some(Fault::AnswerLost) => {
+                act();
+                End::TimedOut
+            }
+            Some(Fault::KilledBefore) => panic_any(Killed),
+            Some(Fault::KilledAfter) => {
+                act();
+                panic_any(Killed)
+            }
         }
     }
 }

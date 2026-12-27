@@ -1,16 +1,30 @@
 use super::outside::Outside;
 use super::plan::RecordFile;
+use crate::check::core::engine::Ledger;
+use crate::check::core::rules::new_issue::has_baseline;
 use crate::config::core::draft::Draft;
-use crate::config::core::settings::Problem;
-use crate::shared::store::{Document, StoreError};
+use crate::config::core::key::{Job, Key};
+use crate::config::core::settings::{Problem, Settings, SCHEMA as CONFIG_SCHEMA};
+use crate::shared::store::{AtelierHome, Document, StoreError};
 use crate::sources::gh::GhError;
 use crate::sources::orca::{Automation, Bot, OrcaError, Runtime};
 
-pub const RECORD_SCHEMA: u64 = 1;
+const RECORD_SCHEMA: u64 = 1;
 
 pub struct Files {
     pub config: Document,
     pub record: Document,
+    ledgers: [(Job, Document); Job::ALL.len()],
+}
+
+impl Files {
+    pub fn of(home: &AtelierHome) -> Self {
+        Files {
+            config: home.document("config.json", CONFIG_SCHEMA),
+            record: home.document("install.json", RECORD_SCHEMA),
+            ledgers: Job::ALL.map(|job| (job, Ledger::file(home, job))),
+        }
+    }
 }
 
 /// What an install is planned from.
@@ -21,6 +35,8 @@ pub struct Facts {
     pub login: Result<String, GhError>,
     pub config: Draft,
     pub record: RecordFile,
+    /// The ones that can be read.
+    ledgers: Vec<(Job, Ledger)>,
 }
 
 /// Why nothing can be planned.
@@ -55,8 +71,21 @@ impl Facts {
             login: outside.accounts.login(),
             config,
             record,
+            ledgers: files.ledgers.iter().filter_map(read_ledger).collect(),
         })
     }
+
+    /// Whether a repo of the settings has no baseline for the job.
+    pub fn lacks_baseline(&self, job: Job, settings: &Settings) -> bool {
+        let ledger = self.ledgers.iter().find(|(own, _)| *own == job);
+        let marked = |repo: &String| ledger.is_some_and(|(_, it)| has_baseline(it, repo));
+        !settings.values(Key::Repos).iter().all(marked)
+    }
+}
+
+fn read_ledger((job, document): &(Job, Document)) -> Option<(Job, Ledger)> {
+    let read = document.read().ok()??;
+    Some((*job, Ledger::from_document(read, u64::MAX).ok()?))
 }
 
 fn read_record(document: &Document) -> Result<RecordFile, Unready> {

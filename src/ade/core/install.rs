@@ -12,7 +12,9 @@ use crate::config::core::draft::Draft;
 use crate::config::core::key::{Job, Key};
 use crate::config::core::settings::{Problem, Refusal, Settings};
 use crate::shared::store::{StoreError, LOCK_WAIT};
-use crate::sources::orca::{Automation, Bot, ContentChange, NewAutomation, OrcaError};
+use crate::sources::orca::{
+    Automation, Bot, ContentChange, NewAutomation, OrcaError, Precheck, PRECHECK_TIMEOUT_SECONDS,
+};
 use std::path::PathBuf;
 
 /// What the user said, and where the programs were found.
@@ -44,8 +46,8 @@ pub struct JobPlan<'a> {
     pub blocked: Option<Blocked>,
     other_bot: bool,
     reads_issues: bool,
-    /// Marks the issues of added repos for an automation that is not turned on
-    /// here, which would mark them too.
+    /// Marks the issues of repos without a baseline for an automation that is
+    /// not turned on here, which would mark them too.
     baseline: bool,
 }
 
@@ -144,8 +146,7 @@ impl<'a> Plan<'a> {
                 repos.push(repo);
             }
         }
-        let added_repos = repos.len() > had;
-        if added_repos {
+        if repos.len() > had {
             changes.push((Key::Repos, repos));
         }
         let account = facts.login.as_ref().ok().cloned();
@@ -179,10 +180,7 @@ impl<'a> Plan<'a> {
                     changes.push((Key::Bot(job), id));
                 }
             }
-            jobs.push(JobPlan {
-                baseline: added_repos && plan.reads_issues && !needs_bot(&plan.install),
-                ..plan
-            });
+            jobs.push(plan);
         }
         Ok(Plan {
             facts,
@@ -245,7 +243,10 @@ impl<'a> JobPlan<'a> {
             blocked,
             other_bot: requested.is_some_and(|bot| install.has_other_bot(&bot.id)),
             reads_issues,
-            baseline: false,
+            baseline: reads_issues
+                && !needs_bot
+                && !matches!(install, Install::Gone(_))
+                && facts.lacks_baseline(job, settings),
             install,
         }
     }
@@ -259,6 +260,11 @@ impl<'a> JobPlan<'a> {
         waits && !self.undecided && self.blocked.is_none()
     }
 
+    /// Whether an automation that is on is tested.
+    pub fn tries(&self) -> bool {
+        matches!(&self.install, Install::Continue(found) if found.next == Next::Try)
+    }
+
     /// Whether issues that are there now are marked as seen.
     pub fn marks_issues(&self) -> bool {
         self.baseline || self.arms() && self.reads_issues
@@ -269,14 +275,11 @@ impl<'a> JobPlan<'a> {
             Install::Create => true,
             Install::Continue(found) => {
                 let kept = |step| matches!(step, TextStep::Keep | TextStep::Edited);
-                found.adopted
-                    || !kept(found.prompt)
-                    || !kept(found.precheck)
-                    || found.next == Next::RecordArmed
+                found.adopted || !kept(found.prompt) || !kept(found.precheck)
             }
             Install::Gone(_) | Install::Stop(_) => false,
         };
-        found || self.arms() || self.marks_issues()
+        found || self.arms() || self.tries() || self.marks_issues()
     }
 
     pub fn standing(&self) -> JobReport {
@@ -294,6 +297,7 @@ impl<'a> JobPlan<'a> {
                 }
                 match found.next {
                     Next::LeaveOff => events.push(Event::LeftOff),
+                    Next::LeaveCut => events.push(Event::LeftCut(found.automation.id.clone())),
                     Next::Hold(Hold::TextEdited) => events.push(Event::HeldForText),
                     Next::Hold(Hold::OtherBot) if !self.undecided => {
                         events.push(Event::OtherBot { held: true });
@@ -362,9 +366,11 @@ impl Installer<'_> {
         if sorted(&now) != sorted(&plan.facts.automations) {
             return Err(Halted::Changed);
         }
+        let config = &self.files.config;
+        plan.config.check(config).map_err(Halted::Config)?;
         let mut unsynced = None;
         if plan.config.is_changed() {
-            let saved = plan.config.save(&self.files.config);
+            let saved = plan.config.save(config);
             unsynced = saved.map_err(Halted::Config)?.unsynced;
         }
         let jobs = plan.jobs.iter().map(|job| {
@@ -381,6 +387,12 @@ impl Installer<'_> {
             unsynced,
         })
     }
+}
+
+/// What this program compares again before it changes an automation.
+fn is_as(expected: &Automation, now: &Automation) -> bool {
+    let fields = [Field::Prompt, Field::Precheck, Field::Bot];
+    expected.enabled == now.enabled && fields.iter().all(|field| field.is_same(expected, now))
 }
 
 fn sorted(automations: &[Automation]) -> Vec<&Automation> {
@@ -400,12 +412,10 @@ struct Work<'a> {
 
 impl Work<'_> {
     fn run(&mut self) -> Result<(), Ended> {
-        if self.plan.baseline {
-            let _ = self.baseline();
-        }
+        let marked = !self.plan.baseline || self.baseline().is_ok();
         match (&self.plan.install, self.plan.bot) {
             (Install::Create, Some(bot)) => self.create(bot),
-            (Install::Continue(found), _) => self.go_on(found),
+            (Install::Continue(found), _) => self.go_on(found, marked),
             (Install::Create, None) | (Install::Gone(_) | Install::Stop(_), _) => Ok(()),
         }
     }
@@ -505,17 +515,16 @@ impl Work<'_> {
                 }
                 match hold {
                     Some(Hold::OtherBot) => self.end(Event::OtherBot { held: true }),
-                    Some(Hold::StoredDifferently | Hold::TextEdited) => {
-                        self.end(Event::StoredDifferently)
-                    }
-                    None if self.plan.arms() => self.arm(&automation.id),
+                    Some(_) => self.end(Event::StoredDifferently(automation.id.clone())),
+                    None if self.plan.arms() => self.arm(automation),
                     None => Ok(()),
                 }
             }
         }
     }
 
-    fn go_on(&mut self, found: &Continue) -> Result<(), Ended> {
+    /// `marked` is false when a baseline is still missing.
+    fn go_on(&mut self, found: &Continue, marked: bool) -> Result<(), Ended> {
         let automation = found.automation;
         if found.adopted {
             self.register(automation)?;
@@ -528,6 +537,10 @@ impl Work<'_> {
             let fields = steps.into_iter().filter(move |(_, step)| *step == wanted);
             fields.map(|(field, _)| field).collect::<Vec<_>>()
         };
+        let unknown = with(TextStep::Unknown);
+        if !unknown.is_empty() {
+            return self.give_up(automation, &unknown);
+        }
         let recorded = with(TextStep::Record);
         if !recorded.is_empty() {
             self.registered(|registration| {
@@ -536,69 +549,134 @@ impl Work<'_> {
                 }
             })?;
         }
-        self.replace(automation, &with(TextStep::Replace))?;
+        let automation = self.replace(automation, &with(TextStep::Replace))?;
         match found.next {
-            Next::RecordArmed => self.record_armed(),
-            Next::Arm if self.plan.arms() => self.arm(&automation.id),
+            Next::Try if marked && self.trial().is_ok() => {
+                self.tell(Event::Tried);
+                self.record_armed()
+            }
+            Next::Try => self.end(Event::LeftUntried),
+            Next::Arm if self.plan.arms() => self.arm(&automation),
             _ => Ok(()),
         }
     }
 
-    fn replace(&mut self, before: &Automation, fields: &[Field]) -> Result<(), Ended> {
+    /// The one with the ID of `expected` as it is now, if it is still as
+    /// expected.
+    fn reread(&mut self, expected: &Automation) -> Result<Automation, Ended> {
+        let listed = match self.installer.outside.orca.automations() {
+            Ok(listed) => listed,
+            Err(error) => return self.end(Event::NotReread(error)),
+        };
+        let now = self.find(listed, &expected.id)?;
+        self.report.enabled = Some(now.enabled);
+        if is_as(expected, &now) {
+            Ok(now)
+        } else {
+            self.end(Event::ChangedMeanwhile)
+        }
+    }
+
+    fn find(&mut self, listed: Vec<Automation>, id: &str) -> Result<Automation, Ended> {
+        let found = listed.into_iter().find(|now| now.id == id);
+        if let Some(found) = found {
+            return Ok(found);
+        }
+        self.report.enabled = None;
+        self.end(Event::Vanished(id.to_string()))
+    }
+
+    /// The text may be the user's own, so it stays, and only this once.
+    fn give_up(&mut self, planned: &Automation, unknown: &[Field]) -> Result<(), Ended> {
+        let was_on = self.reread(planned)?.enabled;
+        if was_on {
+            self.registered(Registration::disarm)?;
+            self.turn_off(&planned.id)?;
+        }
+        self.registered(|registration| {
+            for field in unknown {
+                registration.end_replacing(*field);
+            }
+        })?;
+        self.end(Event::TextUnexplained(planned.id.clone()))
+    }
+
+    /// Gives what is stored after that. Whether it is on, and its bot, are as
+    /// they were planned.
+    fn replace(&mut self, planned: &Automation, fields: &[Field]) -> Result<Automation, Ended> {
         let texts = texts(self.plan.job);
         let (prompt, precheck) = (texts.prompt, texts.precheck);
         let change = match fields {
-            [] => return Ok(()),
+            [] => return Ok(planned.clone()),
             [Field::Prompt] => ContentChange::Prompt(prompt),
             [Field::Precheck] => ContentChange::Precheck(precheck),
             _ => ContentChange::Both { prompt, precheck },
         };
-        let orca = self.installer.outside.orca;
-        let lost = match orca.set_content(&before.id, change) {
-            Err(error @ OrcaError::Refused(_)) => {
-                return self.end(Event::TextNotReplaced(Some(error)));
-            }
-            sent => sent.err(),
+        let before = self.reread(planned)?;
+        let sent = Automation {
+            prompt: prompt.to_string(),
+            precheck: Some(Precheck {
+                command: precheck.to_string(),
+                timeout_seconds: PRECHECK_TIMEOUT_SECONDS,
+            }),
+            ..before.clone()
         };
+        self.registered(|registration| {
+            for field in fields {
+                registration.begin_replacing(*field, &sent);
+            }
+        })?;
+        let orca = self.installer.outside.orca;
+        let lost = orca.set_content(&before.id, change).err();
         let listed = match orca.automations() {
             Ok(listed) => listed,
-            Err(error) => return self.end(Event::TextUnknown(error)),
+            Err(error) => return self.end(Event::TextUnknown(lost.unwrap_or(error))),
         };
-        let Some(now) = listed.iter().find(|now| now.id == before.id) else {
-            self.report.enabled = None;
-            return self.end(Event::Vanished(before.id.clone()));
-        };
+        let now = self.find(listed, &before.id)?;
         self.report.enabled = Some(now.enabled);
-        if fields.iter().any(|field| field.is_same(before, now)) {
-            return self.end(Event::TextNotReplaced(lost));
-        }
-        let difference = fields.iter().map(|field| match field {
+
+        let difference = |field: &Field| match field {
             Field::Prompt => texts.prompt_difference(&now.prompt),
             _ => texts.precheck_difference(now.precheck.as_ref()),
-        });
-        let difference = difference.max().unwrap_or(Difference::Same);
-        let distorted = difference == Difference::Changed;
-        let recorded = self.registered(|registration| {
-            for field in fields {
-                registration.record(*field, now);
-            }
-            if distorted && now.enabled {
-                registration.disarm();
-            }
-        });
+        };
+        let (kept, stored): (Vec<Field>, Vec<Field>) = fields
+            .iter()
+            .partition(|field| field.is_same(&before, &now));
+        let stored_as = stored.iter().map(difference).max();
+        let distorted = stored_as == Some(Difference::Changed);
+        // It may still be on its way.
+        let late = matches!(&lost, Some(error) if !matches!(error, OrcaError::Refused(_)));
+        if !kept.is_empty() {
+            self.tell(Event::TextNotReplaced(lost));
+        }
         if distorted {
-            self.tell(Event::StoredDifferently);
+            self.tell(Event::StoredDifferently(now.id.clone()));
             if now.enabled {
+                let recorded = self.registered(Registration::disarm);
                 self.turn_off(&now.id)?;
+                recorded?;
             }
+        }
+        self.registered(|registration| {
+            for field in &stored {
+                registration.record(*field, &now);
+            }
+            for field in kept.iter().filter(|_| !late) {
+                registration.end_replacing(*field);
+            }
+        })?;
+        if distorted || !kept.is_empty() {
             return Err(Ended);
         }
-        recorded?;
         self.tell(Event::TextReplaced);
-        if difference == Difference::Tolerated {
+        if stored_as == Some(Difference::Tolerated) {
             self.tell(Event::Tidied);
         }
-        Ok(())
+        Ok(Automation {
+            enabled: before.enabled,
+            bot: before.bot,
+            ..now
+        })
     }
 
     fn turn_off(&mut self, id: &str) -> Result<(), Ended> {
@@ -625,42 +703,52 @@ impl Work<'_> {
         }
     }
 
-    fn arm(&mut self, id: &str) -> Result<(), Ended> {
+    fn trial(&mut self) -> Result<(), Ended> {
+        let program = self.installer.outside.program;
+        match program.check(Action::Run, self.plan.job) {
+            End::Exited {
+                code: Some(0 | 1), ..
+            } => Ok(()),
+            end => self.end(Event::TrialFailed(end)),
+        }
+    }
+
+    fn arm(&mut self, stored: &Automation) -> Result<(), Ended> {
         if self.plan.reads_issues {
             self.baseline()?;
         }
+        self.trial()?;
+        let off = self.reread(stored)?;
         let outside = self.installer.outside;
-        match outside.program.check(Action::Run, self.plan.job) {
-            End::Exited {
-                code: Some(0 | 1), ..
-            } => {}
-            end => return self.end(Event::TrialFailed(end)),
-        }
-        let lost = match outside.orca.set_enabled(id, true) {
-            Err(error @ OrcaError::Refused(_)) => {
-                return self.end(Event::NotTurnedOn(Some(error)));
-            }
-            sent => sent.err(),
-        };
+        let at = outside.clock.now();
+        self.registered(|registration| registration.begin_arming(at))?;
+        let lost = outside.orca.set_enabled(&off.id, true).err();
         let listed = match outside.orca.automations() {
             Ok(listed) => listed,
             Err(error) => {
                 self.report.enabled = None;
-                return self.end(Event::TurnOnUnknown(error));
+                return self.end(Event::TurnOnUnknown(lost.unwrap_or(error)));
             }
         };
-        match listed.iter().find(|now| now.id == id) {
-            Some(now) if now.enabled => {
-                self.report.enabled = Some(true);
-                self.tell(Event::TurnedOn);
-                self.record_armed()
+        let now = self.find(listed, &off.id)?;
+        self.report.enabled = Some(now.enabled);
+        if !now.enabled {
+            let refused = matches!(lost, Some(OrcaError::Refused(_)));
+            self.tell(Event::NotTurnedOn(lost));
+            if refused {
+                self.registered(Registration::disarm)?;
             }
-            Some(_) => self.end(Event::NotTurnedOn(lost)),
-            None => {
-                self.report.enabled = None;
-                self.end(Event::Vanished(id.to_string()))
-            }
+            return Err(Ended);
         }
+        let on = Automation {
+            enabled: true,
+            ..off
+        };
+        if !is_as(&on, &now) {
+            return self.end(Event::ChangedMeanwhile);
+        }
+        self.tell(Event::TurnedOn);
+        self.record_armed()
     }
 
     fn record_armed(&mut self) -> Result<(), Ended> {

@@ -5,7 +5,7 @@ use crate::ade::core::facts::Facts;
 use crate::ade::core::install::{Answer, Approved, Choices, Installer, Plan};
 use crate::ade::core::report::JobReport;
 use crate::config::core::key::Key;
-use crate::shared::text::{escape_unprintable, shell_quote};
+use crate::shared::text::{is_unprintable, shell_quote};
 use crate::sources::orca::Bot;
 use std::path::PathBuf;
 
@@ -34,7 +34,10 @@ impl Options {
     pub fn command_line(&self) -> String {
         let mut line = "atelier ade plugin install --orca".to_string();
         if let Some(bot) = &self.bot {
-            line += &format!(" --bot {}", shell_quote(&escape_unprintable(bot)));
+            if bot.contains(is_unprintable) {
+                return "(보이지 않는 글자가 있는 인자는 보여 주지 않습니다. 같은 인자로 실행하세요)".to_string();
+            }
+            line += &format!(" --bot {}", shell_quote(bot));
         }
         for repo in &self.repos {
             line += &format!(" --repo {repo}");

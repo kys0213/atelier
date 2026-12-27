@@ -2,7 +2,7 @@ use crate::ade::core::bots::NotNamed;
 use crate::ade::core::facts::{Facts, Files, Unready};
 use crate::ade::core::install::{Halted, JobPlan, Plan, Unplannable};
 use crate::ade::core::outside::{End, INSTALLED};
-use crate::ade::core::plan::{Install, Next, Stop, TextStep};
+use crate::ade::core::plan::{Install, Stop, TextStep};
 use crate::ade::core::report::{Blocked, Event, JobReport, Kind};
 use crate::ade::core::texts::{texts, Texts};
 use crate::config::commands::cli::error_lines;
@@ -10,7 +10,7 @@ use crate::config::commands::ConfigError;
 use crate::config::core::key::Key;
 use crate::config::core::settings::Problem;
 use crate::shared::store::StoreError;
-use crate::shared::text::{escape_unprintable, shell_quote};
+use crate::shared::text::{escape_unprintable, is_unprintable, shell_quote};
 use crate::sources::gh::GhError;
 use crate::sources::orca::{Bot, OrcaError, Refusal, PRECHECK_TIMEOUT_SECONDS};
 
@@ -227,8 +227,11 @@ fn job_steps(plan: &JobPlan) -> Vec<&'static str> {
             if texts.contains(&TextStep::Replace) {
                 steps.push("새 글로 바꿈");
             }
-            if texts.contains(&TextStep::Record) || found.next == Next::RecordArmed {
+            if texts.contains(&TextStep::Record) {
                 steps.push("기록만 고침");
+            }
+            if texts.contains(&TextStep::Unknown) {
+                steps.push("새 글로 바꾸다 멈춘 글이 예상과 달라 끔");
             }
         }
         Install::Gone(_) | Install::Stop(_) => {}
@@ -238,6 +241,9 @@ fn job_steps(plan: &JobPlan) -> Vec<&'static str> {
     }
     if plan.arms() {
         steps.push("시험한 뒤에 켬");
+    }
+    if plan.tries() {
+        steps.push("켜진 채로 시험");
     }
     if plan.blocked.is_some() {
         steps.push("켜지 않고 둠");
@@ -299,6 +305,11 @@ fn event(event: &Event, report: &JobReport) -> String {
         Event::TurnedOn => "자동화와 비슷한 환경에서 시험하고 켰습니다".to_string(),
         Event::Tidied => "Orca가 줄바꿈이나 끝의 공백을 바꿔 저장했습니다. 뜻은 같습니다".to_string(),
         Event::TextEdited => "직접 고친 프롬프트나 사전 확인은 새 글로 바꾸지 않았습니다".to_string(),
+        Event::Tried => "켜진 자동화를 비슷한 환경에서 시험했습니다".to_string(),
+        Event::LeftCut(id) => format!(
+            "켜다가 멈췄거나 Orca에서 끈 것이라 켜지 않았습니다. {}",
+            turn_on(id)
+        ),
         Event::LeftOff => "Orca에서 끈 것이라 켜지 않았습니다".to_string(),
         Event::Gone(id) => format!(
             "Orca에서 지운 것이라 다시 만들지 않았습니다 (ID {}). 다시 만들려면 `atelier ade plugin uninstall --orca` 뒤에 `install`을 실행하세요",
@@ -316,6 +327,14 @@ fn event(event: &Event, report: &JobReport) -> String {
             "프롬프트나 사전 확인을 직접 고친 자동화라 켜지 않았습니다. 내용을 확인하고 Orca에서 직접 켜세요"
                 .to_string()
         }
+        Event::TextUnexplained(id) => format!(
+            "새 글로 바꾸다 멈춘 프롬프트나 사전 확인이 옛 글도 새 글도 아닙니다. Orca가 다르게 저장했거나 직접 고쳤을 수 있어 글은 그대로 두고 꺼 두었습니다. 내용을 확인하세요. {}",
+            turn_on(id)
+        ),
+        Event::LeftUntried => {
+            "시험을 마치지 못한 자동화를 켜 둔 채로 두었습니다. 위의 이유를 해결하거나 Orca에서 끄세요"
+                .to_string()
+        }
         Event::OtherBot { held: true } => {
             "자동화의 봇이 고른 봇과 달라서 켜지 않았습니다. Orca에서 봇을 바꾸세요".to_string()
         }
@@ -323,11 +342,19 @@ fn event(event: &Event, report: &JobReport) -> String {
             "등록된 봇이 --bot과 다릅니다. 봇은 바꾸지 않았으니 Orca에서 바꾸세요".to_string()
         }
         Event::CreateRefused { reason, bot } => {
-            format!(
-                "Orca가 자동화를 만들지 않았습니다{}. 봇의 대화에 아래 명령을 붙여 넣어 만드세요\n{}",
-                refusal(reason.as_ref()),
-                create_command(texts(report.job), bot)
-            )
+            let next = if bot.contains(is_unprintable) {
+                format!(
+                    "봇 이름에 보이지 않는 글자가 있어 대신 실행할 명령을 만들 수 없습니다. Orca에서 이름을 바꾸세요: {}",
+                    escape_unprintable(bot)
+                )
+            } else {
+                format!(
+                    "봇의 대화에 아래 명령을 붙여 넣어 만드세요\n{}",
+                    create_command(texts(report.job), bot)
+                )
+            };
+            let reason = refusal(reason.as_ref());
+            format!("Orca가 자동화를 만들지 않았습니다{reason}. {next}")
         }
         Event::NotCreated(error) => format!(
             "만든 자동화가 Orca의 목록에 없습니다{}",
@@ -346,15 +373,24 @@ fn event(event: &Event, report: &JobReport) -> String {
             "같은 표시의 자동화가 둘 이상입니다. Orca에서 하나만 남기세요: {}",
             listed(ids)
         ),
-        Event::StoredDifferently => {
-            "Orca가 프롬프트나 사전 확인을 다르게 저장해서 켜 두지 않습니다".to_string()
-        }
+        Event::StoredDifferently(id) => format!(
+            "Orca가 프롬프트나 사전 확인을 다르게 저장했거나 그 사이에 직접 고친 것이라 켜 두지 않습니다. 다시 실행하면 새 글로 바꿉니다. 지금 글을 쓰려면 내용을 확인하세요. {}",
+            turn_on(id)
+        ),
         Event::CreatedOn => "Orca가 새 자동화를 켜진 채로 만들었습니다. 시험하지 않은 것이라 껐습니다".to_string(),
         Event::TextNotReplaced(error) => {
             format!("새 글로 바꾸지 못했습니다{}", because(error.as_ref()))
         }
         Event::TextUnknown(error) => format!(
             "새 글로 바뀌었는지 확인하지 못했습니다: {}",
+            orca_error(error)
+        ),
+        Event::ChangedMeanwhile => {
+            "일하는 사이에 Orca에서 자동화의 글, 봇, 켜짐 가운데 하나가 바뀌었습니다. 바뀐 것을 덮어쓰지 않으려고 멈췄습니다"
+                .to_string()
+        }
+        Event::NotReread(error) => format!(
+            "바꾸기 전에 자동화를 다시 읽지 못해 그대로 두었습니다: {}",
             orca_error(error)
         ),
         Event::Vanished(id) => format!(
@@ -366,7 +402,7 @@ fn event(event: &Event, report: &JobReport) -> String {
             ended(end)
         ),
         Event::TrialFailed(end) => format!(
-            "시험이 실패해서 켜지 않았습니다 (`atelier check run {job}`){}",
+            "시험이 실패했습니다 (`atelier check run {job}`){}",
             ended(end)
         ),
         Event::NotTurnedOn(error) => format!("켜지 못했습니다{}", because(error.as_ref())),
@@ -374,14 +410,30 @@ fn event(event: &Event, report: &JobReport) -> String {
             format!("켜졌는지 확인하지 못했습니다: {}", orca_error(error))
         }
         Event::NotTurnedOff(id) => {
-            let id = escape_unprintable(id);
+            let command = edit_command(id, "--disabled");
             format!(
-                "자동화가 꺼졌는지 확인하지 못했습니다 (ID {id}). Orca에서 직접 끄거나 실행하세요: orca automations edit {} --disabled",
-                shell_quote(&id)
+                "자동화가 꺼졌는지 확인하지 못했습니다 (ID {}). Orca에서 직접 끄세요{command}",
+                escape_unprintable(id)
             )
         }
         Event::Unrecorded(line) => format!("설치 기록을 쓰지 못했습니다: {line}"),
     }
+}
+
+fn turn_on(id: &str) -> String {
+    format!(
+        "켜려면 Orca에서 직접 켜세요{}",
+        edit_command(id, "--enabled")
+    )
+}
+
+/// Nothing to paste when escaping would make it another ID.
+fn edit_command(id: &str, flag: &str) -> String {
+    if id.contains(is_unprintable) {
+        return String::new();
+    }
+    let id = shell_quote(id);
+    format!(". 명령으로는: orca automations edit {id} {flag}")
 }
 
 fn stopped(stop: &Stop) -> String {

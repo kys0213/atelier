@@ -36,6 +36,8 @@ pub enum Event {
     TextReplaced,
     Baselined,
     TurnedOn,
+    /// It was on already.
+    Tried,
 
     /// Orca stored a text with other blanks or line ends.
     Tidied,
@@ -43,6 +45,9 @@ pub enum Event {
     TextEdited,
     /// The user turned it off.
     LeftOff,
+    /// An install that was turning on the one with this ID was cut, or the user
+    /// turned it off.
+    LeftCut(String),
     /// The user removed the automation with this ID.
     Gone(String),
 
@@ -50,6 +55,11 @@ pub enum Event {
     Blocked(Blocked),
     /// The user changed a text before it was armed.
     HeldForText,
+    /// A text of the one with this ID is from Orca or from the user, and the
+    /// automation is off.
+    TextUnexplained(String),
+    /// It is on, but its test did not end well.
+    LeftUntried,
     /// It belongs to another bot than the chosen one. `held` keeps it off.
     OtherBot {
         held: bool,
@@ -66,12 +76,17 @@ pub enum Event {
     CreateUnknown(OrcaError),
     MarkLost(Vec<String>),
     SeveralCreated(Vec<String>),
-    StoredDifferently,
+    /// Holds the ID.
+    StoredDifferently(String),
     /// It was sent as disabled.
     CreatedOn,
     TextNotReplaced(Option<OrcaError>),
     /// The list could not be read after a text was replaced.
     TextUnknown(OrcaError),
+    /// It is not as it was when the plan was made, or right before.
+    ChangedMeanwhile,
+    /// The list could not be read again before a change.
+    NotReread(OrcaError),
     Vanished(String),
     BaselineFailed(End),
     TrialFailed(End),
@@ -87,21 +102,33 @@ pub enum Event {
 impl Event {
     pub fn kind(&self) -> Kind {
         match self {
-            Event::Created | Event::TextReplaced | Event::Baselined | Event::TurnedOn => Kind::Done,
-            Event::Tidied | Event::TextEdited | Event::LeftOff | Event::Gone(_) => Kind::Notice,
+            Event::Created
+            | Event::TextReplaced
+            | Event::Baselined
+            | Event::TurnedOn
+            | Event::Tried => Kind::Done,
+            Event::Tidied
+            | Event::TextEdited
+            | Event::LeftOff
+            | Event::LeftCut(_)
+            | Event::Gone(_) => Kind::Notice,
             Event::Stopped(_)
             | Event::Blocked(_)
             | Event::HeldForText
+            | Event::TextUnexplained(_)
+            | Event::LeftUntried
             | Event::OtherBot { .. }
             | Event::CreateRefused { .. } => Kind::Todo,
             Event::NotCreated(_)
             | Event::CreateUnknown(_)
             | Event::MarkLost(_)
             | Event::SeveralCreated(_)
-            | Event::StoredDifferently
+            | Event::StoredDifferently(_)
             | Event::CreatedOn
             | Event::TextNotReplaced(_)
             | Event::TextUnknown(_)
+            | Event::ChangedMeanwhile
+            | Event::NotReread(_)
             | Event::Vanished(_)
             | Event::BaselineFailed(_)
             | Event::TrialFailed(_)

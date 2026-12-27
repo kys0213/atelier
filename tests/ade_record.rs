@@ -48,6 +48,39 @@ fn a_registration_is_saved_in_the_documented_form() {
 }
 
 #[test]
+fn work_that_has_begun_is_saved_until_its_end_is_known() {
+    let mut record = registered(Job::Intake, &automation());
+    let before = saved(record.clone());
+    let sent = Automation {
+        prompt: "a new prompt".to_string(),
+        ..automation()
+    };
+    let entry = record.entry_mut(Job::Intake).unwrap();
+    let registration = entry.registration_mut().unwrap();
+    registration.begin_replacing(Field::Prompt, &sent);
+    registration.begin_arming(AT);
+    assert!(registration.is_replacing(Field::Prompt) && registration.is_arming());
+    // Either text is from this program.
+    assert_eq!(registration.changed(&automation()), []);
+    assert_eq!(registration.changed(&sent), []);
+
+    let during = saved(record.clone());
+    let digest = &saved(registered(Job::Intake, &sent))["jobs"]["intake"]["written"]["prompt"];
+    let entry = &during["jobs"]["intake"];
+    assert_eq!(entry["replacing"], json!({"prompt": digest}));
+    assert_eq!(entry["arming_at"], AT);
+    let read = InstallRecord::from_document(document(during)).unwrap();
+    assert_eq!(read, record);
+
+    let entry = record.entry_mut(Job::Intake).unwrap();
+    let registration = entry.registration_mut().unwrap();
+    registration.end_replacing(Field::Prompt);
+    registration.disarm();
+    assert_eq!(registration.changed(&sent), [Field::Prompt]);
+    assert_eq!(saved(record), before);
+}
+
+#[test]
 fn what_an_automation_lacks_is_recorded_as_null() {
     let bare = Automation {
         precheck: None,
@@ -201,6 +234,9 @@ fn a_record_in_another_form_is_not_read() {
         json!({"intake": {"claimed_at": 1, "id": ""}}),
         json!({"intake": {"claimed_at": 1, "armed_at": 2}}),
         json!({"intake": {"claimed_at": 1, "written": {}}}),
+        json!({"intake": {"claimed_at": 1, "arming_at": 2}}),
+        json!({"intake": {"claimed_at": 1, "replacing": {"prompt": "x"}}}),
+        json!({"intake": {"claimed_at": 1, "id": "auto-1", "replacing": 3}}),
         json!({"intake": {"claimed_at": 1, "id": "auto-1", "written": 3}}),
         json!({"intake": {"claimed_at": 1, "id": "auto-1", "armed_at": -1}}),
     ] {
