@@ -1,4 +1,5 @@
 """Tests for third-party-licenses.py."""
+import contextlib
 import importlib.util
 import re
 import shutil
@@ -96,6 +97,33 @@ class LibraryNotices(unittest.TestCase):
 
 
 class ToolchainComponents(unittest.TestCase):
+    @contextlib.contextmanager
+    def musl_copy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            copy = Path(folder, "LICENSES")
+            shutil.copytree(licenses.ROOT / "LICENSES", copy)
+            yield copy, next(copy.glob("rust-*/musl-*"))
+
+    def assert_rejected(self, copy, message):
+        with self.assertRaisesRegex(SystemExit, message):
+            list(licenses.toolchain_components(licenses.pinned_toolchain(), copy))
+
+    def test_rejects_a_changed_text(self):
+        with self.musl_copy() as (copy, musl):
+            text = (musl / "COPYRIGHT").read_bytes()
+            (musl / "COPYRIGHT").write_bytes(text + b"\n")
+            self.assert_rejected(copy, r"musl-\S+/COPYRIGHT is not the text recorded from https://musl\.libc\.org/")
+
+    def test_rejects_an_unrecorded_file(self):
+        with self.musl_copy() as (copy, musl):
+            (musl / "EXTRA").write_text("text", encoding="utf-8")
+            self.assert_rejected(copy, r"not in components\.json: EXTRA")
+
+    def test_rejects_a_recorded_file_that_is_missing(self):
+        with self.musl_copy() as (copy, musl):
+            (musl / "COPYRIGHT").unlink()
+            self.assert_rejected(copy, r"missing: COPYRIGHT")
+
     def test_covers_the_pinned_toolchain(self):
         names = {component["name"] for component, _ in licenses.toolchain_components(licenses.pinned_toolchain())}
         self.assertLessEqual({"musl", "libunwind", "compiler-rt"}, names)
@@ -112,12 +140,10 @@ class ToolchainComponents(unittest.TestCase):
                 list(licenses.toolchain_components("1.0.0", Path(folder)))
 
     def test_ignores_files_that_finder_leaves_behind(self):
-        with tempfile.TemporaryDirectory() as folder:
-            copy = Path(folder, "LICENSES")
-            shutil.copytree(licenses.ROOT / "LICENSES", copy)
+        with self.musl_copy() as (copy, musl):
             version = licenses.pinned_toolchain()
             expected = list(licenses.toolchain_components(version, copy))
-            for place in (copy / f"rust-{version}", *(copy / f"rust-{version}").glob("musl-*")):
+            for place in (musl.parent, musl):
                 (place / ".DS_Store").write_bytes(b"\x00\xff")
             self.assertEqual(list(licenses.toolchain_components(version, copy)), expected)
 

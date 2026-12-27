@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Generate THIRD-PARTY-LICENSES.md from Cargo.lock and the pinned toolchain, or verify it with --check."""
+import hashlib
 import html
 import json
 import re
@@ -118,6 +119,13 @@ def license_ids(text):
     return sorted({name for e in expressions for name in re.split(r"[()\s]+|\b(?:AND|OR|WITH)\b", e) if name})
 
 
+def recorded_text(path, source, sha256):
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != sha256:
+        sys.exit(f"{path} is not the text recorded from {source}")
+    return normalized(data.decode("utf-8"))
+
+
 def toolchain_components(version, licenses=ROOT / "LICENSES"):
     """Read the parts of the toolchain that COPYRIGHT-library.html leaves out."""
     folder = licenses / f"rust-{version}"
@@ -133,9 +141,13 @@ def toolchain_components(version, licenses=ROOT / "LICENSES"):
         sys.exit(f"components.json and the notices in {folder} differ: {', '.join(sorted(listed ^ present))}")
     for component in components:
         home = folder / f"{component['name']}-{component['version']}"
-        files = sorted(f for f in home.rglob("*") if f.is_file() and f.name != ".DS_Store")
-        texts = [(f.relative_to(home).as_posix(), normalized(f.read_text(encoding="utf-8"))) for f in files]
-        yield component, texts
+        recorded = component["files"]
+        present = {f.relative_to(home).as_posix() for f in home.rglob("*") if f.is_file() and f.name != ".DS_Store"}
+        if present - recorded.keys():
+            sys.exit(f"{home} has files that are not in components.json: {', '.join(sorted(present - recorded.keys()))}")
+        if recorded.keys() - present:
+            sys.exit(f"{home} has files missing: {', '.join(sorted(recorded.keys() - present))}")
+        yield component, [(file, recorded_text(home / file, **recorded[file])) for file in sorted(recorded)]
 
 
 def render():
