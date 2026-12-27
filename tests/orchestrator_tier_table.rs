@@ -2,7 +2,7 @@ use atelier::orchestrator::core::tier::Tier;
 
 const SKILL_MD: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../skills/orchestrator/SKILL.md"
+    "/assets/skills/orchestrator/SKILL.md"
 );
 const DRIFT: &str = "SKILL.md 표 1 과 CLI tier 사다리가 어긋났다";
 

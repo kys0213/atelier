@@ -1,5 +1,5 @@
 //! The commands the Claude Code function hooks module
-//! (`plugins/atelier/hooks/register.ts`) calls as an adapter: it moves
+//! (`assets/hooks/register.ts`) calls as an adapter: it moves
 //! `agent.spawn`/`tool.call`/`session.compact` event facts into these
 //! commands' stdin and moves the JSON result back into the event's
 //! `deny`/`context`/`instructions`.

@@ -1,7 +1,7 @@
 # atelier
 
 > Epic 1 (consolidation, [#765](https://github.com/kys0213/kys-claude-plugin/issues/765)) + Epic 2 (skill extraction, [#766](https://github.com/kys0213/kys-claude-plugin/issues/766)) 완료.
-> 설계 히스토리(plan — 시점 기록): [`plans/atelier/`](../../plans/atelier/) · 상위 epic: [#738](https://github.com/kys0213/kys-claude-plugin/issues/738)
+> 설계 히스토리(plan — 시점 기록): [`plans/atelier/`](../plans/atelier/) · 상위 epic: [#738](https://github.com/kys0213/kys-claude-plugin/issues/738)
 
 **atelier**(공방)는 개발 워크플로우를 처음부터 끝까지 책임지는 단일 큐레이션 plugin입니다.
 설계 합의 → spec 작성 → 구현 → 리뷰 → PR 머지까지의 전체 흐름을 하나의 책임 경계 안에서 제공합니다.
@@ -12,14 +12,14 @@
 
 | 기존 plugin | 제거 시점 버전 | atelier 내 위치 |
 |---|---|---|
-| `git-utils` | 2.4.2 | `skills/git/`(+references), `cli/` (Rust 포팅) |
+| `git-utils` | 2.4.2 | `skills/git/`(+references), 저장소 루트의 crate (Rust 포팅) |
 | `github-autopilot` | 0.30.1 | **제거됨** — 에이전트 스웜이 클로드만으로 동작하게 되어 GitHub 이슈 구동 autopilot 루프를 걷어내고, 자율 개발은 `skills/orchestrator/`(기본 자율 주행)가 담당 |
 | `spec-kit` | 0.7.1 | `skills/spec-write/`, `templates/spec/` |
 | `workflow-guide` | 0.6.0 | `skills/agent-design-principles/` — 컨벤션 scaffold·리뷰 흐름(`workflow` skill·agent 4종)과 설계 원칙 룰 설치는 제거 |
 | `coding-style` | 0.3.0 | `templates/claude-md/` — `/simplify` 제안 hook 은 제거하고, 단순화 검토는 orchestrator 검토 게이트의 단순화 관점이 맡음 |
 | `orchestrator` | 0.2.0 | `skills/orchestrator/`(+references) |
 
-흡수된 6개 plugin은 저장소에서 **제거되었습니다** — git history만 참조 가능하며, 후속 개발은 atelier에서만 진행합니다. `autodev`, `develop-workflow`도 함께 제거되었습니다. 마이그레이션 이력은 [`plans/atelier/03-migration.md`](../../plans/atelier/03-migration.md)를 참조하세요.
+흡수된 6개 plugin은 저장소에서 **제거되었습니다** — git history만 참조 가능하며, 후속 개발은 atelier에서만 진행합니다. `autodev`, `develop-workflow`도 함께 제거되었습니다. 마이그레이션 이력은 [`plans/atelier/03-migration.md`](../plans/atelier/03-migration.md)를 참조하세요.
 
 ## 슬래시 표면 (관심사 단위)
 
@@ -59,7 +59,7 @@ capability 슬래시(commit-and-pr, prioritize-issues, hook-config, scaffold-con
 
 ## CLI
 
-atelier는 단일 Rust crate(`cli/`)로 빌드되며, 바이너리 `atelier` 하나가 subcommand로 라우팅합니다.
+atelier는 단일 Rust crate(저장소 루트)로 빌드되며, 바이너리 `atelier` 하나가 subcommand로 라우팅합니다.
 
 ```
 atelier drift <check|sync>                # setup 이 복사한 산출물의 드리프트 판정/갱신 (shell 스크립트 → Rust 포팅)
