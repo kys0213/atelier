@@ -133,9 +133,9 @@ Step 2·3 결과를 산출물별로 이어서 보고합니다:
 
 Step 5 에서 guard 등록을 바꿨으면 설정 파일 경로와 `changes[].before` 전체를 알립니다. 되돌릴 때 필요한 값이고, 방법은 `/atelier:setup` 의 "되돌리기" 에 있습니다. 건너뛰었으면 옛 등록을 유지했다고 알립니다.
 
-Step 1 에서 0.68.1 이하의 CLI 를 갱신했고 Step 5 의 `commands`·`leftAsIs`·`elsewhere` 가운데 하나라도 비어 있지 않으면, 등록을 바꾸지 않았어도 다음을 알립니다:
+Step 5 의 `commands`·`leftAsIs`·`elsewhere` 가운데 하나라도 비어 있지 않으면, 등록을 바꾸지 않았어도 다음을 알립니다:
 
-- 옛 방식으로 등록한 guard 에도 새 CLI 의 동작이 적용됩니다. git 을 실행하지 못하거나 git 이 저장소를 읽지 못하면 편집, Bash 의 파일 수정, `gh pr create` 가 막힙니다. 소유자가 다른 폴더도 여기에 듭니다. git 이 2.22 보다 낮으면 편집과 Bash 의 파일 수정이 막힙니다. 전에는 모두 통과했습니다.
+- 1.0.0-rc.1 부터 guard 는 git 문제로 브랜치를 확인하지 못하면 막습니다. 옛 방식으로 등록한 guard 도 같습니다. git 을 실행하지 못하거나 git 이 저장소를 읽지 못하면 편집, Bash 의 파일 수정, `gh pr create` 가 막힙니다. 소유자가 다른 폴더도 여기에 듭니다. git 이 2.22 보다 낮으면 편집과 Bash 의 파일 수정이 막힙니다. 0.68.1 이하에서는 모두 통과했습니다.
 - 막히면 차단 메시지에 원인과 푸는 방법이 나옵니다.
 - 끄려면 편집기로 `~/.claude/settings.json` 과 그 저장소의 `.claude/settings.json`·`.claude/settings.local.json` 을 열어 `hooks.PreToolUse` 에서 `atelier git guard` 나 `atelier git pr-guard` 가 든 항목을 지웁니다.
 
