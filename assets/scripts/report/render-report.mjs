@@ -48,13 +48,20 @@ function parseCli(argv) {
   }
 }
 
+// execFileSync 는 env 의 PATH 에서 명령을 찾는다. 상대 경로와 빈 항목은 현재 폴더의 파일을 실행하게 한다.
+function envWithAbsolutePath() {
+  const entries = (process.env.PATH ?? '').split(path.delimiter).filter((entry) => path.isAbsolute(entry))
+  if (!entries.length) throw new Error('PATH has no absolute entry')
+  return { ...process.env, PATH: entries.join(path.delimiter) }
+}
+
 async function loadPlaywright() {
   try {
     return await import('playwright')
   } catch {
     // ESM import 는 전역 node_modules 를 보지 않는다 — npm 전역 설치본을 직접 찾는다.
     try {
-      const globalRoot = execFileSync('npm', ['root', '-g'], { encoding: 'utf8' }).trim()
+      const globalRoot = execFileSync('npm', ['root', '-g'], { encoding: 'utf8', env: envWithAbsolutePath() }).trim()
       return createRequire(path.join(globalRoot, 'noop.js'))('playwright')
     } catch {
       throw new Stop(EXIT.UNVERIFIED, 'playwright 를 찾지 못했어요. `npm i -g playwright` 후 다시 실행해요.')
