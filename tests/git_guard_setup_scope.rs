@@ -429,34 +429,23 @@ fn only_a_new_project_registration_gets_the_detected_branch() {
         .all(|command| !command.contains("--default-branch")));
 }
 
+fn warnings(out: &Outcome) -> Vec<&str> {
+    let lines = out.stderr.lines();
+    lines.filter(|line| line.starts_with("경고")).collect()
+}
+
 #[test]
-fn no_warning_without_a_branch_left_unprotected() {
-    let write = |args: &str| format!("atelier git guard write {OWN_ARGS} {args}");
-    for (forge, command) in [
-        (Some("trunk"), pinned("trunk")),
-        (Some("trunk"), pinned("'trunk'")),
-        (Some("trunk"), write("--default-branch=trunk")),
-        (Some("trunk"), write("--opaque-exec ask")),
-        (Some("trunk"), pinned("''")),
-        (Some("trunk"), pinned("\"$BRANCH\"")),
-        (Some("develop"), pinned("old")),
-        (
-            Some("trunk"),
-            write("--default-branch old --protected-branches=stage,trunk"),
-        ),
-        (
-            Some("trunk"),
-            "atelier git guard write --project-dir /other --default-branch old".into(),
-        ),
-        (
-            Some("trunk"),
-            format!("atelier git guard pr {OWN_ARGS} --default-branch old"),
-        ),
+fn a_guard_without_a_fixed_branch_for_other_repositories_gives_no_warning() {
+    let write = |args: &str| format!("atelier git guard write {args}");
+    for command in [
+        write(&format!("{OWN_ARGS} --opaque-exec ask")),
+        pinned("''"),
+        pinned("\"$BRANCH\""),
+        write("--project-dir /other --default-branch old"),
+        format!("atelier git guard pr {OWN_ARGS} --default-branch old"),
     ] {
         let machine = Machine::new();
-        if let Some(branch) = forge {
-            machine.forge_says(branch);
-        }
+        machine.forge_says("trunk");
         for (scope, file) in [
             (PROJECT, "repo/.claude/settings.json"),
             (USER, "home/.claude/settings.json"),
@@ -471,12 +460,72 @@ fn no_warning_without_a_branch_left_unprotected() {
 }
 
 #[test]
-fn nothing_is_said_when_no_branch_is_detected() {
+fn a_fixed_branch_that_fits_this_repository_is_told_in_the_user_scope_only() {
+    for (forge, command, fixed) in [
+        ("trunk", pinned("trunk"), "`trunk`"),
+        ("trunk", pinned("'trunk'"), "`trunk`"),
+        ("develop", pinned("old"), "`old`"),
+        (
+            "trunk",
+            format!("{} --protected-branches=stage,trunk", pinned("old")),
+            "`old`",
+        ),
+    ] {
+        let machine = Machine::new();
+        machine.forge_says(forge);
+        let project = "repo/.claude/settings.json";
+        let user = "home/.claude/settings.json";
+        for more in [&["--dry-run"][..], &["--existing-only"], &[]] {
+            machine.register(project, &[&command]);
+            let out = machine.setup("repo", &and(PROJECT, more));
+            assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{command}");
+            std::fs::remove_file(machine.at(project)).unwrap();
+
+            machine.register(user, &[&command, &command.replace("write", "commit")]);
+            let out = machine.setup("repo", &and(USER, more));
+            assert_eq!(out.code, 0, "{}", out.stderr);
+            let [told] = warnings(&out)[..] else {
+                panic!("one warning: {}", out.stderr);
+            };
+            let place = machine.at(user).display().to_string();
+            for part in [fixed, "다른 저장소", "보호하지 않습니다", "지우면", &place]
+            {
+                assert!(told.contains(part), "no {part:?} in {told}");
+            }
+            assert!(machine.commands(user)[0].contains("--default-branch"));
+        }
+    }
+}
+
+#[test]
+fn a_fixed_branch_of_the_user_is_told_when_no_branch_is_detected() {
     let machine = Machine::new();
     for project in ["plain", "repo"] {
+        let settings = format!("{project}/.claude/settings.json");
+        machine.register(&settings, &[&pinned("old")]);
         machine.register("home/.claude/settings.json", &[&pinned("old")]);
-        let out = machine.setup(project, &and(USER, &["--existing-only"]));
-        assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{project}");
+        let of_project = machine.setup(project, &and(PROJECT, &["--existing-only"]));
+        assert_eq!((of_project.code, of_project.stderr.as_str()), (0, ""));
+        let of_user = machine.setup(project, &and(USER, &["--existing-only"]));
+        assert_eq!((of_user.code, warnings(&of_user).len()), (0, 1));
+        assert!(of_user.stderr.contains("`old`"), "{}", of_user.stderr);
+    }
+}
+
+#[test]
+fn a_fixed_branch_is_told_once_with_both_names_when_one_guard_misses_the_default() {
+    let machine = Machine::new();
+    machine.forge_says("trunk");
+    let covered = format!("{} --protected-branches trunk", pinned("old"));
+    let missing = pinned("old").replace("write", "commit");
+    for commands in [[&covered, &missing], [&missing, &covered]] {
+        let commands = commands.map(String::as_str);
+        machine.register("home/.claude/settings.json", &commands);
+        let out = machine.setup("repo", &and(USER, &["--existing-only"]));
+        let [told] = warnings(&out)[..] else {
+            panic!("one warning: {}", out.stderr);
+        };
+        assert!(told.contains("`old`") && told.contains("`trunk`"), "{told}");
     }
 }
 

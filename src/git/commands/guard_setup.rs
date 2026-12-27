@@ -14,7 +14,7 @@ use crate::git::types::{
     InvalidTimeout, OnFailure, OtherSettings,
 };
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
@@ -91,14 +91,12 @@ fn set_up(deps: &GuardSetupDeps, input: &GuardSetupInput) -> Result<GuardSetupOu
         detected => detected.clone(),
     };
     let mut warnings = invalid_timeout_warnings(&invalid_timeouts);
-    if let Some(current) = current {
-        warnings.extend(stale_branch_warnings(
-            &outcome.fixed_branches,
-            &current,
-            input.scope,
-            &settings_path,
-        ));
-    }
+    warnings.extend(fixed_branch_warnings(
+        &outcome.fixed_branches,
+        current.as_ref(),
+        input.scope,
+        &settings_path,
+    ));
 
     let removed = outcome
         .changes
@@ -152,31 +150,40 @@ fn detect_branch(deps: &GuardSetupDeps) -> Option<DetectedBranch> {
     })
 }
 
-/// One for each branch that guards protect as the default while `current`, the
-/// default of this repository, is left without protection by them.
-fn stale_branch_warnings(
+/// One for each branch that guards protect as the default while they leave the
+/// default of a repository without protection: of this one, or of any other that
+/// the settings of the user apply to.
+fn fixed_branch_warnings(
     fixed_branches: &[(String, GuardCommand)],
-    current: &DetectedBranch,
+    current: Option<&DetectedBranch>,
     scope: HookScope,
     settings_path: &str,
 ) -> Vec<String> {
-    let current = current.as_str();
-    let stale: BTreeSet<&str> = fixed_branches
-        .iter()
-        .filter(|(fixed, command)| !command.protects_beside(fixed, current))
-        .map(|(fixed, _)| fixed.as_str())
-        .collect();
-    let advice = match scope {
-        HookScope::User => "개인 설정은 여러 저장소에 쓰입니다. 편집기로 이 파일의 hooks.PreToolUse 에서 `--default-branch` 와 그 값을 지우면 저장소마다 기본 브랜치를 찾습니다.".to_string(),
-        HookScope::Project => format!(
-            "감지한 이름이 맞으면 편집기로 이 파일의 hooks.PreToolUse 에서 `--default-branch` 의 값을 `{current}` 로 바꾸세요."
-        ),
-    };
-    stale
+    let mut missed: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+    for (fixed, command) in fixed_branches {
+        let here = current
+            .map(DetectedBranch::as_str)
+            .filter(|current| !command.protects_beside(fixed, current));
+        if here.is_some() || scope == HookScope::User {
+            let missed_here = missed.entry(fixed).or_default();
+            *missed_here = missed_here.or(here);
+        }
+    }
+    missed
         .into_iter()
-        .map(|fixed| {
+        .map(|(fixed, here)| {
+            let effect = match here {
+                Some(current) => format!("이 저장소에서 감지한 기본 브랜치는 `{current}` 이고, 이 등록은 `{current}` 를 보호하지 않습니다."),
+                None => "기본 브랜치의 이름이 다른 저장소에서는 그 기본 브랜치를 보호하지 않습니다.".to_string(),
+            };
+            let advice = match (scope, here) {
+                (HookScope::Project, Some(current)) => format!(
+                    "감지한 이름이 맞으면 편집기로 이 파일의 hooks.PreToolUse 에서 `--default-branch` 의 값을 `{current}` 로 바꾸세요."
+                ),
+                _ => "개인 설정은 여러 저장소에 쓰입니다. 편집기로 이 파일의 hooks.PreToolUse 에서 `--default-branch` 와 그 값을 지우면 저장소마다 기본 브랜치를 찾습니다.".to_string(),
+            };
             format!(
-                "{settings_path} 의 guard 등록은 기본 브랜치를 `{}` 로 정해 두었습니다. 이 저장소에서 감지한 기본 브랜치는 `{current}` 이고, 이 등록은 `{current}` 를 보호하지 않습니다. 등록의 값은 바꾸지 않았습니다. {advice}",
+                "{settings_path} 의 guard 등록은 기본 브랜치를 `{}` 로 정해 두었습니다. {effect} 등록의 값은 바꾸지 않았습니다. {advice}",
                 fixed.escape_debug()
             )
         })

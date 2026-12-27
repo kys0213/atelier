@@ -86,7 +86,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/ensure-binary.sh"
    - `leftAsIs` — 직접 감싸거나 고친 등록이라 바꾸지 않은 명령. atelier 를 실행하지 못할 때 막지 않을 수 있습니다. 새 형식을 원하면 이 등록을 지우고(Step 5 의 비활성화) 다시 실행합니다
    - `elsewhere` — 다른 설정 파일에 있는 guard. 바꾸지 않았고, 같은 도구 호출에서 함께 실행됩니다. 예외로 `CLAUDE_CONFIG_DIR` 이 다른 폴더를 가리킬 때의 `~/.claude/settings.json` 은 이 변수 없이 연 Claude Code 에서만 실행됩니다. 남아 있는 등록을 알리고, 더 쓰지 않으면 편집기로 지우도록 안내합니다. `error` 가 있으면 읽지 못한 파일입니다
    - `invalidTimeouts` — `PreToolUse` 와 `PermissionRequest` 에서 `timeout` 이 0 이하이거나 숫자가 아닌 hook. guard 가 아닌 hook 도 넣습니다. **Claude Code 가 `settingsPath` 의 파일 전체를 적용하지 않아서 그 파일의 guard 가 모두 동작하지 않습니다**(2.1.358 에서 확인). 권한 규칙과 다른 hook 도 같습니다. `command` 가 `null` 이면 명령을 실행하지 않는 종류(`prompt`, `http` 등)의 hook 입니다. 고치지 않았으므로, 사용자가 그 항목의 `timeout` 을 지우거나 0보다 큰 숫자로 바꾸도록 안내합니다
-   - stderr 의 `경고:` — 종료 코드는 0 입니다. 바꾸지 않은 문제이므로 경고에 나온 고치는 방법을 그대로 알립니다. 두 가지입니다: `invalidTimeouts` 와 같은 내용(파일마다 한 줄, 한 번만 알립니다), 그리고 등록에 적힌 `--default-branch` 가 이 저장소에서 감지한 기본 브랜치와 달라서 그 등록이 지금 기본 브랜치를 보호하지 않는다는 것
+   - stderr 의 `경고:` — 종료 코드는 0 입니다. 바꾸지 않은 문제이므로 경고에 나온 고치는 방법을 그대로 알립니다. 두 가지입니다: `invalidTimeouts` 와 같은 내용(파일마다 한 줄, 한 번만 알립니다), 그리고 등록에 적힌 `--default-branch` 가 이 저장소에서 감지한 기본 브랜치와 달라서 그 등록이 지금 기본 브랜치를 보호하지 않는다는 것. 개인 설정의 `--default-branch` 는 감지한 이름과 같아도 언제나 나옵니다. 이름이 다른 저장소의 기본 브랜치를 보호하지 않기 때문입니다
    - atelier 를 실행하지 못할 때의 동작과 끄는 방법 (§Guard 가 실행되지 않을 때)
 
    > 서브커맨드의 수행 순서·플래그 의미(warm-up·감지·마이그레이션·등록, `--scope`, `--dry-run`, 멱등성)는
@@ -226,7 +226,7 @@ alias git-utils='atelier git'
 - **Claude Code 2.1.295 미만은 시간 초과를 막지 못합니다.** `onFailure` 설정을 모르기 때문입니다. 다른 실패는 막습니다.
 - **다른 프로젝트의 옛 등록은 그대로입니다.** 현재 프로젝트와 개인 설정만 봅니다. 프로젝트마다 `/atelier:update` 를 실행합니다.
 - **하위 폴더에서 Claude Code 를 여는 사용자는 프로젝트 설정에 새로 등록할 수 없습니다.** Claude Code 는 프로젝트 설정을 연 폴더의 `.claude/settings.json` 에서 읽으므로, 저장소의 최상위에 등록한 guard 는 하위 폴더에서 연 세션에 적용되지 않습니다. 개인 설정에 등록합니다.
-- **이미 등록한 `--default-branch` 는 바꾸지 않습니다.** 사용자가 정한 값과 atelier 가 넣은 값을 명령만 보고 구분할 수 없기 때문입니다. 저장소의 기본 브랜치 이름이 바뀌면 옛 값이 남아 새 기본 브랜치를 보호하지 않습니다. `setup guard` 와 `/atelier:update` 가 경고하고, 값은 편집기로 고칩니다. 개인 설정에 있는 값은 모든 저장소에 쓰이므로 지우면 저장소마다 기본 브랜치를 찾습니다.
+- **이미 등록한 `--default-branch` 는 바꾸지 않습니다.** 사용자가 정한 값과 atelier 가 넣은 값을 명령만 보고 구분할 수 없기 때문입니다. 저장소의 기본 브랜치 이름이 바뀌면 옛 값이 남아 새 기본 브랜치를 보호하지 않습니다. `setup guard` 와 `/atelier:update` 가 경고하고, 값은 편집기로 고칩니다. 개인 설정에 있는 값은 모든 저장소에 쓰이므로 언제나 알리고, 지우면 저장소마다 기본 브랜치를 찾습니다.
 - **`HOME` 이 다른 환경**(devcontainer, 클라우드 세션 등)에는 그 환경의 `~/.local/bin/atelier` 가 필요합니다. 없으면 프로젝트 설정은 경고하고 진행하고, 개인 설정을 그 환경에 복사했으면 막습니다.
 - **`CLAUDE_CONFIG_DIR` 을 쓰면** `setup guard --scope user` 는 그 폴더의 `settings.json` 에 등록합니다. `~/.claude/settings.json` 에 남은 등록은 옮기거나 지우지 않고 `elsewhere` 로 알립니다.
   - `hook register`·`hook unregister`·`hook list` 는 이 변수를 따르지 않습니다. `--project-dir "$HOME"` 을 넘기면 `~/.claude/settings.json` 만 봅니다. 그래서 개인 설정의 guard 끄기, PR Guard 등록, 되돌리기, Step 3 의 옛 경로 정리는 편집기로 그 폴더의 `settings.json` 을 고쳐야 합니다. PR Guard 를 직접 등록한 뒤 새 형식으로 바꾸는 `setup guard --scope user --existing-only` 는 이 변수를 따릅니다.

@@ -116,7 +116,7 @@ Write/Edit·Commit guard 2종의 감지·마이그레이션·등록을 한 번�
 
 - **등록되는 명령**: `"$HOME"/.local/bin/atelier git guard <대상> …` 뒤에 실패 처리를 붙이고 `"onFailure": "block"` 을 함께 기록한다. POSIX sh 에서 동작한다. `user` 는 atelier 를 실행하지 못하면 막는다. `project` 는 CLI 가 없으면 경고(`systemMessage`)하고 통과하고, 설치됐는데 실패하면 막는다.
 - `--existing-only` 는 3만 하고 1·2 를 건너뛴다. 아래 경고에 필요할 때만 기본 브랜치를 감지한다.
-- **남은 `--default-branch` 의 경고**: 있는 등록의 값은 어느 범위에서도 바꾸지 않는다. 이 파일에 남은 `write`·`commit` 등록의 값 때문에 2의 방법으로 감지한 기본 브랜치가 보호되지 않으면 stderr 에 `경고:` 로 두 이름과 고치는 방법을 알린다. 종료 코드와 stdout 은 그대로다. 감지하지 못하거나, 그 브랜치가 `develop` 이거나 `--protected-branches` 에 있으면 경고하지 않는다. 경고를 위한 감지는 저장소를 바꾸지 않는다. 명령으로 감싼 등록과 `--project-dir` 가 절대 경로인 등록은 보지 않는다.
+- **남은 `--default-branch` 의 경고**: 있는 등록의 값은 어느 범위에서도 바꾸지 않는다. 이 파일에 남은 `write`·`commit` 등록의 값 때문에 2의 방법으로 감지한 기본 브랜치가 보호되지 않으면 stderr 에 `경고:` 로 두 이름과 고치는 방법을 알린다. 종료 코드와 stdout 은 그대로다. 감지하지 못하거나, 그 브랜치가 `develop` 이거나 `--protected-branches` 에 있으면 경고하지 않는다. `user` 는 이름이 다른 저장소의 기본 브랜치를 보호하지 않으므로, 감지한 이름과 같거나 감지하지 못해도 언제나 알린다. 같은 값은 한 번만 알린다. 경고를 위한 감지는 저장소를 바꾸지 않는다. 명령으로 감싼 등록과 `--project-dir` 가 절대 경로인 등록은 보지 않는다.
 - 다른 명령으로 감싸거나 셸 연산자를 더한 등록은 바꾸지 않고 `leftAsIs` 로 알린다. `"$HOME/.local/bin/atelier" git guard write` 처럼 경로 전체를 따옴표로 감싸거나 공백이 더 있는 등록도 같다. 이렇게 표기만 다른 단순한 호출이면, 3 의 기준으로 기본 등록을 덮을 때만 같은 guard 를 새로 등록하지 않는다. matcher 가 좁거나, `if`·`async` 가 있거나, 인자나 `timeout` 이 보호를 약하게 하면 기본 등록을 더한다.
 - 다른 scope 의 settings.json 과 프로젝트의 settings.local.json 은 바꾸지 않고, guard 가 있으면 `elsewhere` 로 알린다. `CLAUDE_CONFIG_DIR` 이 다른 폴더를 가리키면 `$HOME/.claude/settings.json` 에 남은 guard 도 형식과 관계없이 모두 알린다. 이 파일은 그 변수 없이 연 Claude Code 만 읽는다.
 
