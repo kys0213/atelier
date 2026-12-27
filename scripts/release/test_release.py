@@ -224,7 +224,9 @@ class PlanPush(ReleaseTest):
         self.git("checkout", "-q", "-b", "side", self.first)
         self.write("side.rs", "code")
         self.git("add", "-A")
+        self.env["GIT_COMMITTER_DATE"] = "2090-01-01T00:00:00Z"
         self.git("commit", "-q", "-m", "side")
+        del self.env["GIT_COMMITTER_DATE"]
         self.git("checkout", "-q", "main")
         self.git("merge", "-q", "--no-ff", "-m", "merge", "side")
         self.git("push", "-q", "origin", "main")
