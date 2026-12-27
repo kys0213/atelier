@@ -71,6 +71,10 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/ensure-binary.sh"
    - `changes` 에 `before` 가 있는 항목이 있으면 이미 켠 guard 를 바꾸는 것입니다. `before` 와 `after` 를 보여 주고 AskUserQuestion 으로 동의를 받습니다. 동의하지 않거나 물을 수 없으면 등록하지 않습니다.
    - `--scope project` 로 등록할 때는 항상 먼저 묻습니다. `.claude/settings.json` 을 커밋하면 팀원에게도 적용되기 때문입니다. **`~/.local/bin/atelier` 가 없는 팀원은 경고만 보고 보호 없이 계속 작업합니다. atelier 를 다른 위치에 설치한 팀원도 같습니다. 설치한 CLI 가 고장 난 팀원은 편집과 Bash 가 막힙니다.** 이 내용을 함께 알립니다.
    - `--scope project` 의 `--project-dir` 가 저장소의 하위 폴더면 아무것도 바꾸지 않고 exit 1 로 끝납니다. `--dry-run` 도 같습니다. 오류에 나온 저장소의 최상위와 함께 두 방법을 알리고 고르게 합니다: Claude Code 를 최상위에서 열면 최상위를 `--project-dir` 로 넘겨 다시 실행하고, 하위 폴더에서 열면 `--scope user` 로 등록합니다.
+   - 프로젝트 범위를 고르면 개인 설정에 이미 있는 guard 도 함께 실행되므로, 다음 명령을 실행해 stderr 의 `경고:` 를 그대로 알립니다. 아무것도 바꾸지 않습니다:
+     ```bash
+     atelier git setup guard --project-dir "${CLAUDE_PROJECT_DIR:-.}" --scope user --existing-only --dry-run
+     ```
 
    그다음 `--dry-run` 을 빼고 실행합니다:
    ```bash
