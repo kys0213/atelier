@@ -172,7 +172,7 @@ fn unclaimed(condition: &Condition, before: Option<Unclaimed>, now: u64) -> Opti
 }
 
 fn needs_help(unit: &FailingUnit, now: u64) -> bool {
-    match Class::of(&unit.code) {
+    match unit.class {
         Class::Fix => true,
         Class::Transient => {
             unit.consecutive >= TRANSIENT_ROUNDS
@@ -201,6 +201,7 @@ fn judge(job: Job, units: &[WatchedUnit], seen: &Seen, memo: Option<&Value>, now
                 Some(Trouble {
                     unit: Some(units.iter().find(|unit| unit.scope == failing.scope)?),
                     code: &failing.code,
+                    class: failing.class,
                     since: failing.since,
                 })
             }));
@@ -217,6 +218,7 @@ struct Trouble<'a> {
     /// `None` when it is about the whole job.
     unit: Option<&'a WatchedUnit>,
     code: &'a str,
+    class: Class,
     since: u64,
 }
 
@@ -225,6 +227,7 @@ impl<'a> Trouble<'a> {
         Trouble {
             unit: None,
             code,
+            class: Class::Fix,
             since,
         }
     }
@@ -245,7 +248,7 @@ impl<'a> Trouble<'a> {
             ("rule", rule.into()),
             ("failed_unit", name.into()),
             ("code", self.code.into()),
-            ("class", Class::of(self.code).name().into()),
+            ("class", self.class.name().into()),
             ("since", self.since.into()),
             ("days", days.into()),
         ];

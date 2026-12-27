@@ -16,7 +16,7 @@ fn with_intake(ledger: impl ToString) -> Home {
 
 fn failing(code: &str) -> Value {
     json!({"schema": 1, "scopes": {"new.issue": {APP:
-        {"fail": {"code": code, "since": PAST, "count": 2}}}}})
+        {"fail": {"code": code, "class": "fix", "since": PAST, "count": 2}}}}})
 }
 
 fn due(home: &Home) -> Vec<Value> {
