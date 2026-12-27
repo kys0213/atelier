@@ -171,10 +171,13 @@ fn recovery(refusal: &Refusal) -> Vec<String> {
     }
     match &refusal.cause {
         RefusalCause::Closed(closed) => return closed_recovery(closed),
-        RefusalCause::OriginHead(file) => {
+        RefusalCause::OriginHead(broken) => {
+            if let Some(real) = &broken.outside {
+                return vec![format!("복구: 원격의 브랜치 정보를 받아 적은 파일이 손상됐습니다({}). {} 아는 저장소면 그 저장소에서 이 파일만 지우세요.", real.display(), outside_warning(real))];
+            }
             let mut lines = with_command(
-                format!("복구: 원격의 브랜치 정보를 받아 적은 파일이 손상됐습니다({}). 내가 만든 커밋이나 브랜치는 이 파일에 없습니다. Claude 밖의 터미널에서 이 파일만 지우세요", file.display()),
-                quoted(file).map(|file| format!("rm {file}")),
+                format!("복구: 원격의 브랜치 정보를 받아 적은 파일이 손상됐습니다({}). 내가 만든 커밋이나 브랜치는 이 파일에 없습니다. Claude 밖의 터미널에서 이 파일만 지우세요", broken.file.display()),
+                quoted(&broken.file).map(|file| format!("rm {file}")),
             );
             lines.push("지운 다음 이 저장소에서 `git fetch origin` 과 `git remote set-head origin --auto` 를 실행하면 원격에서 다시 받아 적습니다. 그때까지 guard 는 기본 브랜치를 main·develop·master 에서만 찾습니다.".to_string());
             return lines;
@@ -201,6 +204,12 @@ fn closed_recovery(closed: &Closed) -> Vec<String> {
     let path = closed.path.display();
     let problem =
         format!("복구: {path} 에 접근할 권한이 없어서 git 이 저장소를 열지 못합니다. {KEEP_WORK}");
+    if let Some(real) = &closed.outside {
+        return vec![format!(
+            "{problem} {} 아는 저장소면 그 폴더의 소유자와 권한을 고치세요.",
+            outside_warning(real)
+        )];
+    }
     let target = quoted(closed.git_dir.as_deref().unwrap_or(&closed.path));
     match (closed.denial, &closed.git_dir) {
         (Denial::Mode, git_dir) => with_command(
@@ -217,6 +226,11 @@ fn closed_recovery(closed: &Closed) -> Vec<String> {
         (Denial::OtherOwner, None) => vec![format!("{problem} 소유자가 지금 사용자와 다릅니다. 그 소유자에게 권한을 받거나, 그 소유자로 Claude Code 를 실행하세요.")],
         (Denial::Other, _) => vec![format!("{problem} 소유자와 기본 권한은 맞습니다. Claude 밖의 터미널에서 `ls -ld` 로 이 경로의 접근 제어 목록(ACL)을 확인하세요. macOS 면 시스템 설정의 개인정보 보호에서 터미널이 이 폴더를 읽을 수 있는지도 확인하세요.")],
     }
+}
+
+/// For a place that the content of the opened folder chose.
+fn outside_warning(real: &Path) -> String {
+    format!("이 저장소의 git 폴더는 저장소 폴더 밖의 {} 로 이어집니다. 연 폴더의 내용이 정한 경로라서 명령을 만들지 않았습니다. 내 원래 저장소가 맞는지 먼저 확인하세요. 모르는 경로면 바꾸거나 지우지 마세요.", real.display())
 }
 
 /// `advice` with the command to paste on its own line.
@@ -258,4 +272,35 @@ pub(super) fn bypass_reason(hit: &BypassHit) -> String {
     format!(
         "[Hook Guard] git hook 우회({detail})는 프로젝트 정책상 금지입니다(브랜치 무관). hook 실패 원인을 수정한 뒤 다시 실행하세요."
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn only_a_closed_folder_in_the_repository_gets_a_command() {
+        let recovery = |denial, outside: Option<&str>| {
+            closed_recovery(&Closed {
+                path: PathBuf::from("/repo/.git"),
+                git_dir: Some(PathBuf::from("/repo/.git")),
+                outside: outside.map(PathBuf::from),
+                denial,
+            })
+        };
+        let chown = format!("  sudo chown -R {} '/repo/.git'", user_id());
+        let chmod = "  chmod -R u+rwX '/repo/.git'".to_string();
+        for (denial, command) in [
+            (Denial::OtherOwner, Some(chown)),
+            (Denial::Mode, Some(chmod)),
+            (Denial::Other, None),
+        ] {
+            assert_eq!(recovery(denial, None).get(1), command.as_ref());
+            let outside = recovery(denial, Some("/var/root"));
+            assert_eq!(outside.len(), 1);
+            assert!(outside[0].contains("/var/root"));
+            assert!(!outside[0].contains("chown") && !outside[0].contains("chmod"));
+        }
+    }
 }

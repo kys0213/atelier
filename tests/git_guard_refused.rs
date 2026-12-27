@@ -314,18 +314,89 @@ fn a_git_folder_without_permission_is_opened_by_the_suggested_command() {
     }
 }
 
+/// Expects advice that names `path` and holds nothing to paste.
+fn assert_no_command(message: &str, path: &Path, case: &str) {
+    for part in [path.to_str().unwrap(), "원래 저장소가 맞는지 먼저 확인"] {
+        assert!(message.contains(part), "{case}: no {part:?} in {message}");
+    }
+    for command in ["\n  ", "chmod", "chown", "rm '"] {
+        assert!(
+            !message.contains(command),
+            "{case}: {command:?} in {message}"
+        );
+    }
+}
+
 #[test]
 fn a_worktree_names_the_closed_part_of_its_repository() {
-    let whole = "chmod -R u+rwX '@/repo/.git'";
-    for (part, command) in [
-        ("repo/.git", whole),
-        ("repo/.git/worktrees", whole),
-        ("repo/.git/worktrees/wt", whole),
-        ("repo/.git/refs", whole),
-        ("repo", "chmod u+rwX '@/repo'"),
-        ("wt/.git", "chmod -R u+rwX '@/wt/.git'"),
+    assert_opened_by("wt", "wt/.git", 0o000, "chmod -R u+rwX '@/wt/.git'");
+    for part in [
+        "repo/.git",
+        "repo/.git/worktrees",
+        "repo/.git/worktrees/wt",
+        "repo/.git/refs",
+        "repo",
     ] {
-        assert_opened_by("wt", part, 0o000, command);
+        let machine = Machine::new();
+        machine.sh("git worktree add -q ../wt -b wt", &machine.at("repo"));
+        if machine.close(part, 0) {
+            let message = machine.message("wt");
+            machine.close(part, 0o700);
+            assert_no_command(&message, &machine.at(part), part);
+            assert!(message.contains("권한") && message.contains("지우거나 다시 받지 마세요"));
+            machine.assert_allowed("wt");
+        }
+    }
+}
+
+#[test]
+fn a_closed_folder_the_repository_points_to_gets_no_command() {
+    for (case, setup, closed) in [
+        (
+            "a .git file",
+            "rm -r .git; echo 'gitdir: ../outside' > .git",
+            "outside",
+        ),
+        (
+            "a .git file that names a folder in a closed one",
+            "rm -r .git; echo \"gitdir: $PWD/../outside/refs\" > .git",
+            "outside",
+        ),
+        (
+            "a .git link",
+            "rm -r .git; ln -s ../outside .git",
+            "outside",
+        ),
+        (
+            "a .git link into a closed folder",
+            "rm -r .git; ln -s ../outside/refs .git",
+            "outside",
+        ),
+        (
+            "a commondir file",
+            "mv .git own; echo 'gitdir: own' > .git; echo ../../outside > own/commondir",
+            "outside",
+        ),
+        (
+            "a link in the git folder",
+            "rm -r .git/objects; ln -s ../../outside/objects .git/objects",
+            "outside/objects",
+        ),
+        (
+            "a link back from outside",
+            "rm -r .git ../outside/objects; echo 'gitdir: ../outside' > .git; \
+             mkdir objects; ln -s ../repo/objects ../outside/objects",
+            "repo/objects",
+        ),
+    ] {
+        let machine = Machine::new();
+        machine.sh("cp -R repo/.git outside", &machine.at(""));
+        machine.sh(setup, &machine.at("repo"));
+        if machine.close(closed, 0) {
+            let message = machine.message("repo/sub");
+            machine.close(closed, 0o700);
+            assert_no_command(&message, &machine.at("outside"), case);
+        }
     }
 }
 
@@ -353,18 +424,46 @@ fn a_broken_file_about_the_default_branch_is_removed_by_the_suggested_command() 
         ("ref: refs/remotes/origin/../../../config\n", None, "HEAD"),
         (on_main, Some("garbage\n"), "main"),
     ] {
-        for project in ["repo/sub", "wt"] {
+        let write = || {
             std::fs::write(machine.at(ORIGIN).join("HEAD"), head).unwrap();
             if let Some(main) = main {
                 std::fs::write(machine.at(ORIGIN).join("main"), main).unwrap();
             }
-            let command = format!("rm '{}'", machine.at(ORIGIN).join(broken).display());
-            let message = machine.message(project);
-            assert_eq!(suggested_command(&message), command, "{message}");
-            assert!(message.contains("git remote set-head origin --auto"));
-            machine.sh(&command, &machine.at("plain"));
-            machine.assert_allowed(project);
-        }
+        };
+        write();
+        let broken = machine.at(ORIGIN).join(broken);
+        assert_no_command(&machine.message("wt"), &broken, "wt");
+
+        let command = format!("rm '{}'", broken.display());
+        let message = machine.message("repo/sub");
+        assert_eq!(suggested_command(&message), command, "{message}");
+        assert!(message.contains("git remote set-head origin --auto"));
+        machine.sh(&command, &machine.at("plain"));
+        machine.assert_allowed("repo/sub");
+        machine.assert_allowed("wt");
+    }
+}
+
+#[test]
+fn a_broken_file_outside_the_repository_is_not_removed() {
+    let machine = Machine::new();
+    let outside = machine.at("plain/notes");
+    std::fs::write(&outside, "mine\n").unwrap();
+    for (case, setup) in [
+        (
+            "a linked folder",
+            "ln -s ../../../../../plain .git/refs/remotes/origin/x; \
+             echo 'ref: refs/remotes/origin/x/notes' > .git/refs/remotes/origin/HEAD",
+        ),
+        (
+            "a commondir file",
+            "rm .git/refs/remotes/origin/HEAD; cp -R .git ../outside; \
+             echo garbage > ../outside/refs/remotes/origin/HEAD; \
+             mv .git own; echo 'gitdir: own' > .git; echo ../../outside > own/commondir",
+        ),
+    ] {
+        machine.sh(setup, &machine.at("repo"));
+        assert_no_command(&machine.message("repo/sub"), &machine.root, case);
     }
 }
 

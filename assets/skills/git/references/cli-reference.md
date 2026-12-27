@@ -63,6 +63,7 @@ atelier git guard <write|commit|pr> --project-dir=<p> [--create-branch-script=<s
   - git 이 guard 의 옵션을 모르는 경우(종료 코드 129): git 2.22 이상이 필요하다. 메시지에 `git --version` 의 답이 나오고, 2.22 보다 낮을 때만 올리라고 안내한다.
   - git 이 저장소를 읽지 못한 경우: 소유자가 다른 폴더, 읽을 권한이 없는 `.git`, 깨진 저장소·전역 git 설정, worktree 의 `.git` 이 가리키는 곳이 없음, 손상된 `.git`, 깨진 `refs/remotes/origin/HEAD`, 잘못된 `GIT_DIR`, 그 밖의 모르는 오류. 메시지에 git 오류와 복구 방법이 나온다.
   - 권한과 손상은 git 의 문구가 같아서 디스크를 직접 보고 구분한다. 권한이면 막힌 경로와 고치는 명령을, 손상이면 백업을 먼저 안내한다.
+  - `chmod`·`chown`·`rm` 명령은 대상이 링크를 푼 뒤에도 저장소 폴더 안에 있을 때만 준다. 밖이면(worktree 포함) 실제 경로를 보여 주고 원래 저장소가 맞는지 먼저 확인하라고 안내한다.
   - 저장소가 아닌 것이 확실하면 통과한다: 폴더와 그 상위 어디에도 `.git` 이나 bare 저장소가 없거나, git 이 `GIT_CEILING_DIRECTORIES`·파일 시스템 경계 때문에 상위 저장소를 찾지 않은 경우다.
   - `gh` 를 실행하지 못하는 `pr` 은 통과한다.
 - `--default-branch` 미지정 시 guard 가 런타임에 readonly 감지(`origin/HEAD` → main/develop/master 추측)한다.

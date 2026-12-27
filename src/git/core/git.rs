@@ -1,7 +1,7 @@
 //! The git reads the guards and `session push-check` need.
 
 use crate::git::core::repo_layout::{
-    closed_part, nearest_repository, origin_head_problem, Closed, OriginHeadProblem,
+    closed_part, nearest_repository, origin_head_problem, BrokenRef, Closed, OriginHeadProblem,
 };
 use crate::git::types::{Divergence, GitSpecialState};
 use crate::shared::shell::{exec, ExecOptions, ExecResult};
@@ -43,7 +43,7 @@ pub enum RefusalCause {
     /// The value of the variable git took the repository from.
     GitDirVariable(String),
     /// A file with the default branch of `origin`, or with where that branch is.
-    OriginHead(PathBuf),
+    OriginHead(BrokenRef),
     Unknown,
 }
 

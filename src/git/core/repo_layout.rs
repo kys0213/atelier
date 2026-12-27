@@ -158,6 +158,9 @@ pub struct Closed {
     pub path: PathBuf,
     /// The git folder around `path`, when it is in one.
     pub git_dir: Option<PathBuf>,
+    /// Where the repository leads out of its own folder. Its content chose that
+    /// place, so it may not be a repository of the user at all.
+    pub outside: Option<PathBuf>,
     pub denial: Denial,
 }
 
@@ -179,6 +182,7 @@ pub(crate) fn closed_part(repository: &Path) -> Option<Closed> {
             (common.join("objects"), Access::Execute),
             (common.join("refs"), Access::Execute),
         ],
+        repository,
         &dirs,
     )
 }
@@ -187,8 +191,42 @@ pub(crate) fn closed_part(repository: &Path) -> Option<Closed> {
 /// it can read otherwise.
 pub(crate) enum OriginHeadProblem {
     Closed(Closed),
-    /// The file does not hold what git writes there.
-    Broken(PathBuf),
+    Broken(BrokenRef),
+}
+
+/// A file that does not hold what git writes there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrokenRef {
+    pub file: PathBuf,
+    /// Where the file really is, when that is not in the repository folder.
+    pub outside: Option<PathBuf>,
+}
+
+impl BrokenRef {
+    fn new(repository: &Path, file: PathBuf) -> Self {
+        let folder = file.parent().unwrap_or(&file);
+        let outside = outside(repository, folder);
+        BrokenRef {
+            outside: outside.map(|folder| folder.join(file.file_name().unwrap_or_default())),
+            file,
+        }
+    }
+}
+
+/// The place `path` really is at, unless that is in the folder of `repository`.
+/// A path that cannot be resolved counts as outside.
+fn outside(repository: &Path, path: &Path) -> Option<PathBuf> {
+    match (
+        std::fs::canonicalize(repository),
+        std::fs::canonicalize(path),
+    ) {
+        (Ok(repository), Ok(real)) => (!real.starts_with(repository)).then_some(real),
+        (_, Ok(real)) => Some(real),
+        (_, Err(_)) => Some(match (std::fs::read_link(path), path.parent()) {
+            (Ok(target), Some(folder)) => normalize(&folder.join(target)),
+            _ => path.to_path_buf(),
+        }),
+    }
 }
 
 pub(crate) fn origin_head_problem(repository: &Path) -> Option<OriginHeadProblem> {
@@ -196,7 +234,7 @@ pub(crate) fn origin_head_problem(repository: &Path) -> Option<OriginHeadProblem
     let refs = dirs.1.join("refs/remotes/origin");
     let head = refs.join("HEAD");
     let mut files = vec![(head.clone(), Access::Read)];
-    if let Some(closed) = closed_among(&files, &dirs) {
+    if let Some(closed) = closed_among(&files, repository, &dirs) {
         return Some(OriginHeadProblem::Closed(closed));
     }
     let text = std::fs::read(&head).ok()?;
@@ -206,28 +244,33 @@ pub(crate) fn origin_head_problem(repository: &Path) -> Option<OriginHeadProblem
         .map(|name| normalize(&refs.join(name.trim())))
         .filter(|file| file.starts_with(&refs) && *file != refs);
     let Some(named) = named else {
-        return Some(OriginHeadProblem::Broken(head));
+        return Some(OriginHeadProblem::Broken(BrokenRef::new(repository, head)));
     };
     files.push((named.clone(), Access::Read));
-    if let Some(closed) = closed_among(&files, &dirs) {
+    if let Some(closed) = closed_among(&files, repository, &dirs) {
         return Some(OriginHeadProblem::Closed(closed));
     }
     let id = std::fs::read(&named).ok()?;
     let is_id = id.len() >= 40 && id.trim_ascii_end().iter().all(u8::is_ascii_hexdigit);
-    (!is_id).then_some(OriginHeadProblem::Broken(named))
+    (!is_id).then(|| OriginHeadProblem::Broken(BrokenRef::new(repository, named)))
 }
 
 fn closed_among(
     needed: &[(PathBuf, Access)],
+    repository: &Path,
     (own, common): &(PathBuf, PathBuf),
 ) -> Option<Closed> {
     let (path, access) = needed
         .iter()
         .find_map(|(path, access)| first_closed(path, *access))?;
     let git_dir = [common, own].into_iter().find(|dir| path.starts_with(dir));
+    let outside = [own.as_path(), common.as_path(), path.as_path()]
+        .into_iter()
+        .find_map(|place| outside(repository, place));
     Some(Closed {
         denial: denial(&path, access),
         git_dir: git_dir.cloned(),
+        outside,
         path,
     })
 }
