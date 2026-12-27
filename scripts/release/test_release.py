@@ -119,12 +119,20 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn(message, done.stderr)
         self.assertNotEqual(self.outputs.get("release"), "true")
 
+    def rerun_at(self, commit):
+        """Leave the clone as actions/checkout does in a rerun: origin/main points at the commit of the first run."""
+        self.git("checkout", "-q", "--detach", commit)
+        self.git("update-ref", "refs/heads/main", commit)
+        self.git("update-ref", "refs/remotes/origin/main", commit)
+
+    def lose_the_remote(self):
+        self.git("remote", "set-url", "origin", self.home / "missing.git")
+
     def push(self, before, sha):
         return "version.py", "push", "--before", before, "--sha", sha, "--repo", REPO
 
     def dispatch(self, version, ref="refs/heads/main"):
-        head = self.git("rev-parse", "main")
-        return "version.py", "dispatch", "--version", version, "--ref", ref, "--sha", head, "--repo", REPO
+        return "version.py", "dispatch", "--version", version, "--ref", ref, "--repo", REPO
 
 
 class Versions(unittest.TestCase):
@@ -176,6 +184,63 @@ class PlanPush(ReleaseTest):
                 self.assertIn("not higher", self.passes(*self.push(before, merged)))
                 self.assertEqual(self.outputs, {"release": "false"})
                 before = merged
+
+    def test_rejects_a_rerun_after_a_revert(self):
+        merged = self.set_version("1.0.0")
+        self.set_version("0.68.1")
+        self.rerun_at(merged)
+        self.fails("1.0.0 was reverted", *self.push(self.first, merged))
+        self.tag("1.0.0", merged)
+        self.fails("1.0.0 was reverted", *self.push(self.first, merged))
+
+    def test_rejects_a_rerun_after_a_revert_and_a_higher_version(self):
+        merged = self.set_version("1.0.0")
+        reverted = self.set_version("0.68.1")
+        self.set_version("1.0.1")
+        self.rerun_at(merged)
+        self.fails(f"1.0.0 was reverted: main has 0.68.1 at {reverted}", *self.push(self.first, merged))
+
+    def test_releases_only_the_last_merge_of_a_reverted_version(self):
+        old = self.set_version("1.0.0")
+        reverted = self.set_version("0.68.1")
+        new = self.set_version("1.0.0")
+        self.write("main.rs", "later")
+        self.commit()
+        self.rerun_at(new)
+        self.passes(*self.push(reverted, new))
+        self.assertEqual(self.outputs["sha"], new)
+        self.fails("1.0.0 was reverted", *self.push(self.first, old))
+
+    def test_a_higher_version_on_main_is_not_a_revert(self):
+        merged = self.set_version("1.0.0-rc.1")
+        self.set_version("1.0.0-rc.2")
+        self.set_version("1.0.0")
+        self.rerun_at(merged)
+        self.passes(*self.push(self.first, merged))
+        self.assertEqual(self.outputs["sha"], merged)
+
+    def test_a_lower_version_on_a_merged_branch_is_not_a_revert(self):
+        self.git("checkout", "-q", "-b", "side")
+        self.write("side.rs", "code")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "side")
+        self.git("checkout", "-q", "main")
+        merged = self.set_version("1.0.0")
+        self.git("merge", "-q", "--no-ff", "-m", "merge", "side")
+        self.git("push", "-q", "origin", "main")
+        self.passes(*self.push(self.first, merged))
+        self.assertEqual(self.outputs["sha"], merged)
+
+    def test_fails_when_main_cannot_be_read(self):
+        merged = self.set_version("1.0.0")
+        self.lose_the_remote()
+        self.fails("git fetch", *self.push(self.first, merged))
+
+    def test_fails_for_a_commit_that_is_not_on_main(self):
+        self.git("checkout", "-q", "-b", "side")
+        self.write("side.rs", "code")
+        side = self.set_version("1.0.0")
+        self.fails("not on main", *self.push(self.first, side))
 
     def test_checks_the_lock_file_when_the_tag_exists(self):
         merged = self.set_version("1.0.0", locked="0.68.1")
@@ -282,6 +347,24 @@ class PlanDispatch(ReleaseTest):
         self.set_version("0.68.1")
         self.fails("main has 0.68.1, not 1.0.0", *self.dispatch("1.0.0"))
 
+    def test_rejects_a_tagged_version_after_a_revert(self):
+        merged = self.merge_release()
+        self.tag("1.0.0")
+        self.set_version("0.68.1")
+        self.fails("1.0.0 was reverted", *self.dispatch("1.0.0"))
+        self.set_version("1.0.1")
+        self.fails("1.0.0 was reverted", *self.dispatch("1.0.0"))
+        self.rerun_at(merged)
+        self.fails("1.0.0 was reverted", *self.dispatch("1.0.0"))
+
+    def test_reads_main_from_the_remote(self):
+        merged = self.merge_release()
+        self.set_version("0.68.1")
+        self.rerun_at(merged)
+        self.fails("main has 0.68.1, not 1.0.0", *self.dispatch("1.0.0"))
+        self.lose_the_remote()
+        self.fails("git fetch", *self.dispatch("1.0.0"))
+
     def test_releases_the_last_merge_after_a_revert(self):
         first = self.merge_release()
         self.set_version("0.68.1")
@@ -319,6 +402,7 @@ class PlanDispatch(ReleaseTest):
         self.write("main.rs", "code")
         self.commit()
         self.git("merge", "-q", "--no-ff", "-m", "merge", "release/1.0.0")
+        self.git("push", "-q", "origin", "main")
         merged = self.git("rev-parse", "HEAD")
         self.set_pulls(self.pull(merged))
         self.releases_commit("1.0.0", merged)
@@ -674,6 +758,47 @@ class Publish(ReleaseTest):
                 with self.subTest(asset.name):
                     self.fails("no attestation", *self.publish(), FAKE_GH_UNATTESTED=asset.name)
                     self.assert_still_a_draft()
+
+    def test_does_not_publish_a_reverted_version(self):
+        self.draft()
+        self.set_version("0.68.1")
+        self.rerun_at(self.sha)
+        self.fails("1.0.0 was reverted", *self.publish())
+        self.assert_still_a_draft()
+        self.git("checkout", "-q", "main")
+        self.git("reset", "-q", "--hard", self.git("ls-remote", "origin", "refs/heads/main").split()[0])
+        self.set_version("1.0.1")
+        self.rerun_at(self.sha)
+        self.fails("1.0.0 was reverted", *self.publish())
+        self.assert_still_a_draft()
+
+    def test_publishes_after_a_higher_version_was_merged(self):
+        self.draft()
+        self.set_version("1.0.1")
+        self.rerun_at(self.sha)
+        self.passes(*self.publish())
+        self.assertFalse(self.releases()[0]["draft"])
+
+    def test_does_not_publish_when_main_cannot_be_read(self):
+        self.draft()
+        self.git("push", "-q", "origin", "--delete", "main")
+        self.fails("git fetch", *self.publish())
+        self.assert_still_a_draft()
+
+    def test_does_not_tag_a_reverted_version(self):
+        self.set_version("0.68.1")
+        self.rerun_at(self.sha)
+        self.fails("1.0.0 was reverted", *self.step("tag"))
+        self.assertEqual(self.writes(), [])
+
+    def test_leaves_a_published_release_alone_after_a_revert(self):
+        self.tag("1.0.0")
+        self.set_releases({"tag_name": "v1.0.0", "draft": False, "prerelease": False})
+        self.set_version("0.68.1")
+        self.rerun_at(self.sha)
+        for step in (self.step("tag"), self.step("draft", "--dir", self.dist), self.publish()):
+            self.passes(*step)
+        self.assertEqual(self.writes(), [])
 
     def test_leaves_a_published_release_alone(self):
         self.tag("1.0.0")
