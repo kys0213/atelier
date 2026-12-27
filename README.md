@@ -58,30 +58,30 @@ cargo build --release --locked
 | 경로 | 내용 |
 |---|---|
 | `src/`, `tests/` | CLI 와 그 테스트 |
+| `install.sh` | CLI 를 설치, 업데이트, 되돌리는 스크립트 |
 | `assets/` | 코딩 에이전트가 읽는 산출물: 스킬, 커맨드, hook, 규칙, 템플릿, output style 과 그 테스트. 설명은 [`assets/README.md`](assets/README.md) |
 | `spec/` | 제품의 정책 |
 | `plans/` | 작성 시점의 설계 기록 |
-| `install.sh` | CLI 를 설치, 업데이트, 되돌리는 스크립트 |
 | `scripts/` | 문서와 고지를 검사하는 스크립트 |
 
 ## 검사
 
 PR 을 올리기 전에 실행해요. CI 도 같은 검사를 하고, 이력의 비밀 값도 검사해요.
 
+`install.sh` 를 BusyBox 로도 시험하려면 Linux 에서 `INSTALL_TEST_BUSYBOX=$(command -v busybox) cargo test --locked --test install_sh` 를 실행해요.
+
 ```bash
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+shellcheck -s sh install.sh
 node --test 'assets/tests/**/*.test.mjs'
 claude plugin validate assets
 claude plugin test assets
 bash scripts/check-decision-graph.sh
 bash scripts/check-small-work-threshold.sh
 python3 scripts/third-party-licenses.py --check
-shellcheck -s sh install.sh
 ```
-
-`install.sh` 를 BusyBox 로도 시험하려면 Linux 에서 `INSTALL_TEST_BUSYBOX=$(command -v busybox) cargo test --locked --test install_sh` 를 실행해요.
 
 ## 라이선스
 
