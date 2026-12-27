@@ -649,6 +649,104 @@ class Package(ReleaseTest):
         self.fails(f"atelier-{LINUX}.tar.gz is missing", "package.py", "assemble", "--archives", "dist", "--dir", "all")
 
 
+class LinkMap(ReleaseTest):
+    """The lines are cut from a map of GNU ld 2.44 for a program that divides 128-bit numbers."""
+
+    DEPS = "target/x86_64-unknown-linux-musl/release/deps"
+    OBJECT = "/work/atelier-b9a5.atelier.41db-cgu.0.rcgu.o"
+    LIBC = "/rust/lib/self-contained/libc.a(__libc_start_main.lo)"
+    BUILTINS = "/rust/lib/libcompiler_builtins-cedb.rlib(compiler_builtins-cedb.compiler_builtins.c3e2-cgu.{}.rcgu.o)"
+    NEEDED = ((".text.main", 0x4E1, OBJECT, "main"), (".text.__libc_start_main", 0x34, LIBC, "__libc_start_main"))
+    DIVISION = "__udivti3", "__umodti3", "__divti3", "__modti3"
+
+    def section(self, name, size, file, symbol=None, address=0x1000):
+        start = f" {name:<15}" if len(name) < 15 else f" {name}\n{'':16}"
+        line = f"{start}0x{address:016x} {size:#10x} {file}\n"
+        return line + (f"{'':16}0x{address:016x}{'':16}{symbol}\n" if symbol else "")
+
+    def link_map(self, *linked, discarded=(), total=None):
+        self.output = self.repo / self.DEPS / "atelier-b9a5"
+        self.output.parent.mkdir(parents=True, exist_ok=True)
+        self.output.write_text("binary")
+        self.write("atelier", "binary")
+        total = sum(size for _, size, *_ in linked) + 7 if total is None else total
+        return "".join((
+            "Archive member included to satisfy reference by file (symbol)\n\n",
+            f"{self.BUILTINS.format(1)}\n{'':30}{self.OBJECT} (__udivti3)\n",
+            "\nDiscarded input sections\n\n",
+            *(self.section(*entry, address=0) for entry in discarded),
+            "\nMemory Configuration\n\nName             Origin             Length             Attributes\n",
+            "*default*        0x0000000000000000 0xffffffffffffffff\n",
+            "\nLinker script and memory map\n\n",
+            "LOAD /rust/lib/libcompiler_builtins-cedb.rlib\n",
+            "\n.init           0x0000000000000800        0x3\n *(SORT_NONE(.init))\n",
+            f"\n.text           0x0000000000001000 {total:#10x}\n *(.text.unlikely .text.*_unlikely .text.unlikely.*)\n",
+            *(self.section(*entry) for entry in linked),
+            " *fill*         0x0000000000001800        0x7 \n *(.gnu.warning)\n",
+            "\n.comment        0x0000000000000000       0x3d\n *(.comment)\n",
+            self.section(".comment", 0x2D, self.BUILTINS.format(1)),
+            f"\n/DISCARD/\n *(.note.GNU-stack)\nOUTPUT({self.output} elf64-x86-64)\n",
+        ))
+
+    def check(self, text):
+        self.write("link.map", text)
+        return "link_map.py", "--map", "link.map", "--binary", "atelier"
+
+    def test_accepts_a_binary_without_compiler_builtins(self):
+        self.passes(*self.check(self.link_map(*self.NEEDED)))
+
+    def test_accepts_code_that_was_discarded(self):
+        unused = [(f".text.{name}", 0x71, self.BUILTINS.format(1), name) for name in self.DIVISION]
+        empty = (".text", 0, self.BUILTINS.format(1))
+        self.passes(*self.check(self.link_map(*self.NEEDED, empty, discarded=unused)))
+
+    def test_rejects_each_division_function(self):
+        for name in self.DIVISION:
+            for file in (self.BUILTINS.format(115), self.OBJECT):
+                for entry in ((f".text.{name}", 0x71, file, name), (f".text.{name}", 0x71, file), (".text", 0x71, file, name)):
+                    with self.subTest(entry):
+                        self.fails(name, *self.check(self.link_map(*self.NEEDED, entry)))
+
+    def test_rejects_other_code_of_compiler_builtins(self):
+        for entry in (
+            (".text.unlikely.memcpy", 0x10, self.BUILTINS.format(7), "memcpy"),
+            (".text._ZN17compiler_builtins3int19specialized_div_rem12u128_div_rem17h08f0E", 0xE7, self.OBJECT),
+        ):
+            with self.subTest(entry):
+                self.fails("compiler_builtins", *self.check(self.link_map(*self.NEEDED, entry)))
+
+    def test_rejects_a_map_it_cannot_read(self):
+        good = self.link_map(*self.NEEDED)
+        lld = "             VMA              LMA     Size Align Out     In      Symbol\n"
+        for text in ("", "\n", lld, good[:len(good) // 2], good.replace("Linker script", "Script"), good.replace("0x", "")):
+            with self.subTest(text[-60:]):
+                self.fails("cannot read link.map", *self.check(text))
+        (self.repo / "link.map").unlink()
+        self.fails("cannot read link.map", "link_map.py", "--map", "link.map", "--binary", "atelier")
+
+    def test_rejects_a_map_with_lines_it_does_not_understand(self):
+        self.fails("cannot read link.map", *self.check(self.link_map(*self.NEEDED, total=0x9999)))
+
+    def test_rejects_a_map_without_the_code_that_must_be_there(self):
+        main, libc = self.NEEDED
+        for linked, missing in (((libc,), "main"), ((main,), "__libc_start_main"), ((), "main")):
+            with self.subTest(missing):
+                self.fails(f"does not show {missing}", *self.check(self.link_map(*linked)))
+
+    def test_rejects_a_map_that_shows_the_needed_code_in_another_file(self):
+        for name, size, _, symbol in self.NEEDED:
+            others = [entry for entry in self.NEEDED if entry[3] != symbol]
+            with self.subTest(symbol):
+                self.fails(f"does not show {symbol}", *self.check(self.link_map((name, size, "/work/x.o", symbol), *others)))
+
+    def test_rejects_the_map_of_another_binary(self):
+        text = self.link_map(*self.NEEDED)
+        self.output.write_text("other")
+        self.fails("another binary", *self.check(text))
+        self.output.unlink()
+        self.fails("another binary", *self.check(text))
+
+
 class Publish(ReleaseTest):
     def setUp(self):
         super().setUp()
