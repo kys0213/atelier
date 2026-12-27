@@ -12,6 +12,7 @@ pub const SCRIPT: &str = include_str!("../install.sh");
 pub const LINUX_ASSET: &str = "atelier-x86_64-unknown-linux-musl.tar.gz";
 pub const MAC_ASSET: &str = "atelier-aarch64-apple-darwin.tar.gz";
 
+const WARM_UP: &str = "warm-up";
 const HUP: i32 = 1;
 const INT: i32 = 2;
 const TERM: i32 = 15;
@@ -203,10 +204,14 @@ impl Sandbox {
         self.dir().join("atelier")
     }
 
-    /// `$root` in `body` is this sandbox. The script itself is shared between
-    /// sandboxes because macOS scans every new executable on its first run.
+    /// `$root` in `body` is this sandbox.
+    ///
+    /// macOS scans a new executable before its first run, one at a time, and the
+    /// wait behind other new files can exceed a time limit. So sandboxes share
+    /// the script, and it runs once here, where nothing limits the wait.
     pub fn command(&self, name: &str, body: &str) {
-        let script = format!("#!/bin/sh\nroot=${{0%/*}}/..\n{body}\n");
+        let script =
+            format!("#!/bin/sh\nroot=${{0%/*}}/..\n[ \"$1\" != {WARM_UP} ] || exit 0\n{body}\n");
         let shared = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("fake-{:x}", Sha256::digest(&script)));
         if !shared.exists() {
@@ -214,6 +219,8 @@ impl Sandbox {
             write_executable(&staged, &script);
             fs::rename(staged, &shared).unwrap();
         }
+        let warmed = Command::new(&shared).arg(WARM_UP).status().unwrap();
+        assert!(warmed.success());
         let link = self.root().join("bin").join(name);
         let _ = fs::remove_file(&link);
         std::os::unix::fs::symlink(shared, link).unwrap();
@@ -377,7 +384,7 @@ impl Sandbox {
         std::io::Write::write_all(&mut stdin, SCRIPT.as_bytes()).unwrap();
         Installer {
             child,
-            blocked: self.root().join("blocked"),
+            root: self.root().to_path_buf(),
         }
     }
 
@@ -406,13 +413,13 @@ impl Sandbox {
 
 pub struct Installer {
     child: Child,
-    blocked: PathBuf,
+    root: PathBuf,
 }
 
 impl Installer {
     /// The process id of the fake that runs `BLOCK`.
     pub fn wait_until_blocked(&mut self) -> String {
-        let blocked = self.blocked.clone();
+        let blocked = self.root.join("blocked");
         let mut pid = String::new();
         self.poll("reach the blocking command", |_| {
             pid = fs::read_to_string(&blocked).unwrap_or_default();
@@ -441,12 +448,42 @@ impl Installer {
         code
     }
 
+    /// The installer's processes, files and messages.
+    fn state(&self) -> String {
+        let list = Command::new("/bin/ps")
+            .args(["-ax", "-o", "pid=,ppid=,stat=,etime=,command="])
+            .output()
+            .map(|output| output.stdout)
+            .unwrap_or_default();
+        let list = String::from_utf8_lossy(&list);
+        let mut family = vec![self.child.id().to_string()];
+        let mut processes = String::new();
+        while let Some(pid) = family.pop() {
+            for line in list.lines() {
+                let fields: Vec<&str> = line.split_whitespace().take(2).collect();
+                if fields[0] == pid {
+                    processes += &format!("{line}\n");
+                } else if fields[1] == pid {
+                    family.push(fields[0].to_string());
+                }
+            }
+        }
+        let install_dir = self.root.join("a home/.local/bin");
+        let work: Vec<_> = names(&install_dir)
+            .into_iter()
+            .map(|name| (names(&install_dir.join(&name)), name))
+            .collect();
+        let messages = fs::read_to_string(self.root.join("stderr")).unwrap_or_default();
+        format!("[processes]\n{processes}[files]\n{work:?}\n[stderr]\n{messages}")
+    }
+
     fn poll(&mut self, goal: &str, mut done: impl FnMut(&mut Child) -> bool) {
         let started = Instant::now();
         while !done(&mut self.child) {
             if started.elapsed() > TIMEOUT / 2 {
+                let state = self.state();
                 let _ = self.child.kill();
-                panic!("the installer did not {goal}");
+                panic!("the installer did not {goal}\n{state}");
             }
             std::thread::sleep(Duration::from_millis(10));
         }

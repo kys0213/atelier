@@ -3,7 +3,6 @@ mod install_fake_release;
 use install_fake_release::*;
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
-use std::process::Command;
 
 const ORDER: &str =
     "atelier 플러그인을 쓰고 있다면 0.68.1 이상으로 갱신한 뒤 최신 atelier 를 설치하세요.";
@@ -459,6 +458,7 @@ fn a_signal_during_a_slow_step_leaves_no_file_and_no_process() {
         }
 
         s.install_existing("0.68.1");
+        assert_eq!(s.installed(), "atelier 0.68.1\n");
         s.during_download(LINUX_ASSET, "");
         s.command("gh", BLOCK);
         stop("TERM", 143);
@@ -725,11 +725,6 @@ fn installs_the_built_binary_and_shows_its_status() {
             "claude",
             r#"echo '[{"id":"atelier@kys-claude-plugin","version":"0.68.0","scope":"user"}]'"#,
         );
-        // macOS scans a new executable before its first run, one at a time. The
-        // wait behind other new files can exceed the limit `status` sets on
-        // `claude`, so the scan is done here.
-        let first_run = Command::new(s.root().join("bin/claude")).output().unwrap();
-        assert!(first_run.status.success(), "{first_run:?}");
 
         let out = s.succeeds(&[version]);
 
