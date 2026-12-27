@@ -36,6 +36,12 @@ class LicenseFiles(unittest.TestCase):
     def test_skips_source_code_and_test_material(self):
         self.assertEqual(self.found("src/license.rs", "src/licenses/mod.rs", "tests/LICENSE", "src/testdata/COPYING"), [])
 
+    def test_rejects_a_crate_without_a_license_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            package = {"name": "bare", "version": "1.0.0", "manifest_path": str(Path(folder, "Cargo.toml"))}
+            with self.assertRaisesRegex(SystemExit, "bare 1.0.0 ships no license file"):
+                list(licenses.license_texts(package))
+
 
 class LibraryNotices(unittest.TestCase):
     PAGE = """<h2 id="short-version">Short</h2>
@@ -63,6 +69,10 @@ class LibraryNotices(unittest.TestCase):
     def test_rejects_a_notice_it_cannot_read(self):
         with self.assertRaises(SystemExit):
             licenses.split_library_notices(self.PAGE.replace("<summary>", "<summary open>"))
+
+    def test_rejects_a_page_without_dependencies(self):
+        with self.assertRaisesRegex(SystemExit, "lists no dependencies"):
+            licenses.split_library_notices(self.PAGE.partition("<h3>")[0])
 
     def test_leaves_out_only_the_crates_for_other_platforms(self):
         names = ["fortanix-sgx-abi", "gimli", "r-efi", "r-efi-alloc", "vex-sdk", "windows-sys"]
