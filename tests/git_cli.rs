@@ -207,6 +207,42 @@ fn git_setup_guard_unknown_scope_is_usage_error() {
         .stderr(predicate::str::contains("global"));
 }
 
+#[test]
+fn git_setup_guard_runs_nothing_without_an_absolute_home() {
+    let folder = tempfile::TempDir::new().unwrap();
+    let planted = folder.path().join("planted");
+    let bin = folder.path().join("sub/.local/bin");
+    for bin in [&bin, &folder.path().join(".local/bin")] {
+        std::fs::create_dir_all(bin).unwrap();
+        let program = bin.join("atelier");
+        std::fs::write(&program, "#!/bin/sh\necho ran > \"$PLANTED\"\n").unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&program, mode).unwrap();
+    }
+    for name in ["git", "gh"] {
+        std::fs::copy(bin.join("atelier"), folder.path().join("sub").join(name)).unwrap();
+    }
+    for home in [None, Some(""), Some("."), Some("sub")] {
+        for scope in ["user", "project"] {
+            let mut command = setup_guard(folder.path(), folder.path());
+            match home {
+                Some(home) => command.env("HOME", home),
+                None => command.env_remove("HOME"),
+            };
+            command
+                .env("PATH", folder.path().join("sub"))
+                .env("PLANTED", &planted)
+                .current_dir(folder.path())
+                .args(["--scope", scope])
+                .assert()
+                .code(1)
+                .stderr(predicate::str::contains("HOME"));
+            assert!(!planted.exists(), "{home:?} {scope}");
+        }
+    }
+    assert!(!folder.path().join(".claude").exists());
+}
+
 /// Registers `bash hook.sh` in a settings file made by `prepare`.
 fn register_over(prepare: impl Fn(&std::path::Path)) -> (tempfile::TempDir, bool) {
     let project = tempfile::TempDir::new().unwrap();
@@ -249,11 +285,41 @@ fn a_linked_settings_file_stays_a_link_and_keeps_its_mode() {
 
 #[test]
 fn a_link_to_a_missing_settings_file_is_kept() {
+    let dotfiles = tempfile::TempDir::new().unwrap();
+    for target in [
+        std::path::Path::new("/nonexistent/settings.json"),
+        &dotfiles.path().join("settings.json"),
+    ] {
+        let (project, ok) =
+            register_over(|settings| std::os::unix::fs::symlink(target, settings).unwrap());
+        assert!(!ok, "{target:?}");
+        let link = project.path().join(".claude/settings.json");
+        assert_eq!(std::fs::read_link(&link).unwrap(), target);
+        atelier()
+            .args(["git", "hook", "list", "--project-dir"])
+            .arg(project.path())
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains(link.to_str().unwrap()));
+    }
+    assert_eq!(std::fs::read_dir(dotfiles.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_read_only_settings_file_is_kept() {
+    use std::os::unix::fs::PermissionsExt as _;
     let (project, ok) = register_over(|settings| {
-        std::os::unix::fs::symlink("/nonexistent/settings.json", settings).unwrap()
+        std::fs::write(settings, "{}").unwrap();
+        std::fs::set_permissions(settings, std::fs::Permissions::from_mode(0o444)).unwrap();
     });
-    assert!(!ok);
-    assert!(project.path().join(".claude/settings.json").is_symlink());
+    let settings = project.path().join(".claude/settings.json");
+    let is_root = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&settings)
+        .is_ok();
+    assert_eq!(ok, is_root);
+    let is_kept = std::fs::read_to_string(&settings).unwrap() == "{}";
+    assert_eq!(is_kept, !is_root);
 }
 
 #[test]
