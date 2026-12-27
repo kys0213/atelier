@@ -468,6 +468,41 @@ fn a_ledger_that_cannot_be_read_is_not_repaired() {
 }
 
 #[test]
+fn a_ledger_in_another_form_is_told_with_the_record_that_is_wrong() {
+    let item = |state: Value| {
+        json!({"state": state, "first": PAST, "seen": PAST, "tries": 0,
+               "facts": {}, "untrusted": {}})
+    };
+    let items = |bad: Value| json!({APP: {"items": {"good": item(json!("pending")), "k\u{1b}[2J\u{202e}": bad}}});
+    let one = "new.issue: `example-org/app`: ";
+    let key = r"new.issue: `example-org/app`: `k\u{1b}[2J\u{202e}`: ";
+    let cases = [
+        (items(item(json!("claimed"))), key),
+        (items(item(json!("gone\u{1b}"))), key),
+        (items(json!({})), key),
+        (json!({APP: {"fail": {"code": "auth"}}}), one),
+        (json!({APP: {"gen": "x"}}), one),
+        (
+            json!({APP: {}, "Example-Org/App": {}}),
+            "new.issue: `example-org/app`",
+        ),
+        (json!(3), "new.issue: "),
+    ];
+    for (units, record) in cases {
+        let home = Home::with_config(json!({"schema": 1, "repos": [APP]}));
+        home.write_ledger(json!({"schema": 1, "scopes": {"new.issue": units}}));
+        let told = home.run(&["run", "intake"]).stderr;
+        assert!(told.contains(&format!("({record}")), "{told}");
+        assert!(
+            !told.contains("line ") && !told.contains("column "),
+            "{told}"
+        );
+        assert_eq!(told.matches(char::is_control).count(), 1, "{told}");
+        assert!(!told.contains('\u{202e}'), "{told}");
+    }
+}
+
+#[test]
 fn a_ledger_that_cannot_be_written_is_not_no_change() {
     let home = Home::watching(&[APP]);
     fs::remove_file(home.at(".atelier/state/intake.json.atelier.lock")).unwrap();

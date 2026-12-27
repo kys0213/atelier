@@ -5,6 +5,7 @@ use super::transitions::{
 use crate::check::core::rules::{CheckRule, ScanContext};
 use crate::shared::clock::{Clock, Deadline};
 use crate::shared::store::{Document, StoreError, Updated};
+use crate::shared::text::escape_unprintable;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::io;
@@ -74,8 +75,9 @@ impl LedgerError {
         match self {
             LedgerError::Store(error) => error.line(),
             LedgerError::Malformed { path, detail } => format!(
-                "오류: {}: 처리 기록의 형식이 아닙니다 ({detail})",
-                path.display()
+                "오류: {}: 처리 기록의 형식이 아닙니다 ({})",
+                path.display(),
+                escape_unprintable(detail)
             ),
         }
     }
