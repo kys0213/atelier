@@ -6,8 +6,8 @@ import tempfile
 from pathlib import Path
 
 from common import (
-    SUMS, Version, assets, check_not_reverted, gh, git, is_version_tag, list_releases, published, releases_of,
-    remote_main, run_script, say, version_of_tag,
+    SUMS, Version, assets, check_not_reverted, gh, git, is_version_tag, list_releases, published, release_notes,
+    releases_of, remote_main, run_script, say, version_of_tag,
 )
 from package import checksums
 
@@ -42,6 +42,16 @@ def is_published(version, releases):
     return False
 
 
+def make_draft(version, repo, notes):
+    kind = ["--prerelease"] if version.prerelease else []
+    with tempfile.TemporaryDirectory() as temporary:
+        file = Path(temporary) / "notes.md"
+        file.write_text(notes, encoding="utf-8")
+        # gh puts the notes from the file before the generated ones.
+        gh("release", "create", version.tag, "--repo", repo, "--draft", "--verify-tag",
+           "--title", version.tag, "--notes-file", file, "--generate-notes", *kind)
+
+
 def fill_draft(version, sha, repo, folder):
     check_tag(version, sha)
     releases = list_releases(repo)
@@ -51,9 +61,7 @@ def fill_draft(version, sha, repo, folder):
     if len(drafts) > 1:
         sys.exit(f"{version.tag} has {len(drafts)} drafts; delete all but one")
     if not drafts:
-        kind = ["--prerelease"] if version.prerelease else []
-        gh("release", "create", version.tag, "--repo", repo, "--draft", "--verify-tag",
-           "--title", version.tag, "--generate-notes", *kind)
+        make_draft(version, repo, release_notes(version, sha))
     gh("release", "upload", version.tag, "--repo", repo, "--clobber", *(folder / asset.name for asset in assets()))
 
 
