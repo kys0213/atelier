@@ -1,0 +1,479 @@
+//! A temporary HOME, a fake release server and fake commands for `install.sh`.
+#![allow(dead_code)]
+
+use sha2::{Digest, Sha256};
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+pub const SCRIPT: &str = include_str!("../install.sh");
+pub const LINUX_ASSET: &str = "atelier-x86_64-unknown-linux-musl.tar.gz";
+pub const MAC_ASSET: &str = "atelier-aarch64-apple-darwin.tar.gz";
+pub const ORDER: &str = "0.68.1 이상";
+
+const TIMEOUT: Duration = Duration::from_secs(60);
+const TOOLS: &[&str] = &[
+    "awk", "cat", "chmod", "cp", "env", "grep", "gzip", "mkdir", "mktemp", "mv", "rm", "rmdir",
+    "sleep", "sysctl", "tar", "uname",
+];
+
+const FAKE_CURL: &str = r#"
+root=${0%/*}/..
+printf '%s\n' "$*" >>"$root/curl.log"
+[ "$1" = -q ] || exit 90
+shift
+out= follow= write= https= tls= connect= limit= time= fail=
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    -o) out=$2; shift ;;
+    -w) write=$2; shift ;;
+    -L) follow=1 ;;
+    -fsS) fail=1 ;;
+    --proto) [ "$2" = "=https" ] && https=1; shift ;;
+    --tlsv1.2) tls=1 ;;
+    --connect-timeout) connect=1; shift ;;
+    --speed-limit) limit=1; shift ;;
+    --speed-time) time=1; shift ;;
+    https://github.com/kys0213/atelier/releases/*) url=$1 ;;
+    *) exit 91 ;;
+  esac
+  shift
+done
+[ "$https$tls$connect$limit$time$fail" = 111111 ] || exit 92
+name=${url##*/}
+[ ! -f "$root/during/$name" ] || . "$root/during/$name"
+source=$root/www/${url#https://github.com/kys0213/atelier/releases/}
+if [ ! -f "$source" ]; then
+  echo "curl: (22) The requested URL returned error: 404" >&2
+  exit 22
+fi
+if [ "$name" = latest ]; then
+  [ -z "$follow" ] && [ "$out" = /dev/null ] && [ "$write" = '%{redirect_url}' ] || exit 93
+  exec cat "$source"
+fi
+[ -n "$follow" ] || exit 94
+exec cp "$source" "$out"
+"#;
+
+/// Tells the test its process id, then waits to be killed.
+pub const BLOCK: &str = "echo $$ >\"$root/blocked.tmp\"\n\
+     cp \"$root/blocked.tmp\" \"$root/blocked\"\n\
+     exec sleep 60";
+
+#[derive(Clone, Debug)]
+pub struct Shell {
+    program: PathBuf,
+    args: Vec<&'static str>,
+    busybox: bool,
+}
+
+/// `INSTALL_TEST_BUSYBOX` names a BusyBox binary that then provides both the
+/// shell and the commands.
+fn shells() -> Vec<Shell> {
+    if let Some(program) = std::env::var_os("INSTALL_TEST_BUSYBOX") {
+        return vec![Shell {
+            program: program.into(),
+            args: vec!["sh"],
+            busybox: true,
+        }];
+    }
+    let programs: &[&str] = if cfg!(target_os = "macos") {
+        &["/bin/sh", "/bin/bash", "/bin/dash"]
+    } else {
+        &["/bin/dash", "/bin/bash"]
+    };
+    programs
+        .iter()
+        .map(|program| Shell {
+            program: program.into(),
+            args: vec![],
+            busybox: false,
+        })
+        .collect()
+}
+
+pub fn in_each_shell(test: impl Fn(&mut Sandbox)) {
+    for shell in shells() {
+        assert!(shell.program.exists(), "{shell:?} is not installed");
+        eprintln!("--- {shell:?}");
+        test(&mut Sandbox::new(shell));
+    }
+}
+
+pub struct Run {
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl From<Output> for Run {
+    fn from(output: Output) -> Self {
+        Self {
+            code: output.status.code(),
+            stdout: String::from_utf8(output.stdout).unwrap(),
+            stderr: String::from_utf8(output.stderr).unwrap(),
+        }
+    }
+}
+
+pub struct Sandbox {
+    tmp: tempfile::TempDir,
+    shell: Shell,
+    /// `None` leaves HOME unset.
+    pub home: Option<String>,
+    pub path: String,
+}
+
+impl Sandbox {
+    fn new(shell: Shell) -> Self {
+        let tmp = tempfile::TempDir::new().unwrap();
+        for dir in ["a home", "bin", "tools", "www", "during"] {
+            fs::create_dir(tmp.path().join(dir)).unwrap();
+        }
+        let root = tmp.path().to_str().unwrap().to_string();
+        let sandbox = Self {
+            tmp,
+            shell,
+            home: Some(format!("{root}/a home")),
+            path: format!("{root}/a home/.local/bin:{root}/bin:{root}/tools"),
+        };
+        for tool in TOOLS {
+            let target = match sandbox.shell.busybox {
+                true => sandbox.shell.program.clone(),
+                false => system_command(tool).unwrap_or_else(|| panic!("no {tool}")),
+            };
+            std::os::unix::fs::symlink(target, sandbox.root().join("tools").join(tool)).unwrap();
+        }
+        sandbox.command("sha256sum", &format!("exec {} \"$@\"", sha256_command()));
+        sandbox.command("curl", FAKE_CURL);
+        sandbox.uname("Linux", "x86_64");
+        sandbox
+    }
+
+    pub fn root(&self) -> &Path {
+        self.tmp.path()
+    }
+
+    pub fn home_dir(&self) -> PathBuf {
+        self.root().join("a home")
+    }
+
+    pub fn dir(&self) -> PathBuf {
+        self.home_dir().join(".local/bin")
+    }
+
+    pub fn dest(&self) -> PathBuf {
+        self.dir().join("atelier")
+    }
+
+    /// `$root` in `body` is this sandbox. The script itself is shared between
+    /// sandboxes because macOS scans every new executable on its first run.
+    pub fn command(&self, name: &str, body: &str) {
+        let script = format!("#!/bin/sh\nroot=${{0%/*}}/..\n{body}\n");
+        let shared = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("fake-{:x}", Sha256::digest(&script)));
+        if !shared.exists() {
+            let staged = shared.with_file_name(self.root().file_name().unwrap());
+            write_executable(&staged, &script);
+            fs::rename(staged, &shared).unwrap();
+        }
+        let link = self.root().join("bin").join(name);
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(shared, link).unwrap();
+    }
+
+    pub fn remove_command(&self, name: &str) {
+        fs::remove_file(self.root().join("bin").join(name)).unwrap();
+    }
+
+    /// `body` runs inside the fake `curl` before it answers for `name`.
+    pub fn during_download(&self, name: &str, body: &str) {
+        fs::write(self.root().join("during").join(name), body).unwrap();
+    }
+
+    pub fn uname(&self, system: &str, machine: &str) {
+        self.command(
+            "uname",
+            &format!("case $1 in -s) echo {system} ;; -m) echo {machine} ;; esac"),
+        );
+    }
+
+    pub fn redirect_latest_to(&self, url: &str) {
+        fs::write(self.root().join("www/latest"), url).unwrap();
+    }
+
+    pub fn publish(&self, version: &str) {
+        self.publish_binary(version, LINUX_ASSET, &fake_atelier(version));
+    }
+
+    pub fn publish_latest(&self, version: &str) {
+        self.publish(version);
+        self.redirect_latest_to(&tag_url(version));
+    }
+
+    pub fn publish_binary(&self, version: &str, asset: &str, binary: &str) {
+        let staged = self.root().join("staged");
+        fs::write(&staged, binary).unwrap();
+        self.publish_file(version, asset, &staged);
+    }
+
+    pub fn publish_file(&self, version: &str, asset: &str, binary: &Path) {
+        let staging = tempfile::TempDir::new().unwrap();
+        fs::copy(binary, staging.path().join("atelier")).unwrap();
+        for name in ["LICENSE", "THIRD-PARTY-LICENSES.md"] {
+            fs::write(staging.path().join(name), name).unwrap();
+        }
+        let release = self.release_dir(version);
+        fs::create_dir_all(&release).unwrap();
+        let packed = Command::new("tar")
+            .env("COPYFILE_DISABLE", "1")
+            .arg("-czf")
+            .arg(release.join(asset))
+            .arg("-C")
+            .arg(staging.path())
+            .args(["atelier", "LICENSE", "THIRD-PARTY-LICENSES.md"])
+            .status()
+            .unwrap();
+        assert!(packed.success());
+        let hash = Sha256::digest(fs::read(release.join(asset)).unwrap());
+        self.write_sums(
+            version,
+            &format!("{}  other.tar.gz\n{hash:x}  {asset}\n", "0".repeat(64)),
+        );
+    }
+
+    pub fn release_dir(&self, version: &str) -> PathBuf {
+        self.root().join(format!("www/download/v{version}"))
+    }
+
+    pub fn sums(&self, version: &str) -> String {
+        fs::read_to_string(self.release_dir(version).join("SHA256SUMS")).unwrap()
+    }
+
+    pub fn write_sums(&self, version: &str, sums: &str) {
+        fs::write(self.release_dir(version).join("SHA256SUMS"), sums).unwrap();
+    }
+
+    pub fn install_existing(&self, version: &str) {
+        fs::create_dir_all(self.dir()).unwrap();
+        write_executable(&self.dest(), &fake_atelier(version));
+    }
+
+    /// A shell command for the fakes that replaces the installed file, as
+    /// another installer would.
+    pub fn install_other(&self, version: &str) -> String {
+        let other = self.root().join(format!("other-{version}"));
+        write_executable(&other, &fake_atelier(version));
+        format!("cp \"$root/other-{version}\" \"$HOME/.local/bin/atelier\"\n")
+    }
+
+    pub fn installed(&self) -> String {
+        let output = Command::new(self.dest()).arg("--version").output().unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    pub fn files(&self) -> Vec<String> {
+        names(&self.dir())
+    }
+
+    pub fn requests(&self) -> Vec<String> {
+        fs::read_to_string(self.root().join("curl.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| line.split("/releases/").nth(1).unwrap().to_string())
+            .collect()
+    }
+
+    pub fn run(&self, args: &[&str]) -> Run {
+        self.run_script(SCRIPT.as_bytes(), args)
+    }
+
+    pub fn run_script(&self, script: &[u8], args: &[&str]) -> Run {
+        let mut command = assert_cmd::Command::from_std(self.shell_command(args));
+        let run = Run::from(
+            command
+                .write_stdin(script)
+                .timeout(TIMEOUT)
+                .output()
+                .unwrap(),
+        );
+        eprintln!(
+            "exit {:?}\n{}\n[stderr]\n{}",
+            run.code, run.stdout, run.stderr
+        );
+        self.assert_no_leftovers();
+        run
+    }
+
+    pub fn succeeds(&self, args: &[&str]) -> String {
+        let run = self.run(args);
+        assert_eq!(run.code, Some(0));
+        assert_eq!(run.stderr, "");
+        assert_eq!(run.stdout.matches(ORDER).count(), 1);
+        run.stdout
+    }
+
+    pub fn fails(&self, args: &[&str]) -> String {
+        let run = self.run(args);
+        assert_eq!(run.code, Some(1));
+        assert!(run.stderr.contains("오류: "));
+        run.stderr
+    }
+
+    pub fn start(&self, args: &[&str]) -> Installer {
+        let output = self.root().join("stderr");
+        let mut child = self
+            .shell_command(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(File::create(&output).unwrap())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        std::io::Write::write_all(&mut stdin, SCRIPT.as_bytes()).unwrap();
+        Installer {
+            child,
+            blocked: self.root().join("blocked"),
+        }
+    }
+
+    pub fn assert_no_leftovers(&self) {
+        for name in self.files() {
+            assert!(!name.contains("atelier-install"), "{name} is left");
+        }
+    }
+
+    fn shell_command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(&self.shell.program);
+        command.args(&self.shell.args).arg("-s");
+        if !args.is_empty() {
+            command.arg("--").args(args);
+        }
+        command
+            .env_clear()
+            .env("PATH", &self.path)
+            .current_dir(self.root());
+        if let Some(home) = &self.home {
+            command.env("HOME", home);
+        }
+        command
+    }
+}
+
+pub struct Installer {
+    child: Child,
+    blocked: PathBuf,
+}
+
+impl Installer {
+    /// The process id of the fake that runs `BLOCK`.
+    pub fn wait_until_blocked(&mut self) -> String {
+        let blocked = self.blocked.clone();
+        let mut pid = String::new();
+        self.poll("reach the blocking command", |_| {
+            pid = fs::read_to_string(&blocked).unwrap_or_default();
+            pid.ends_with('\n')
+        });
+        pid.trim().to_string()
+    }
+
+    pub fn signal(&self, name: &str) {
+        let sent = Command::new("/bin/kill")
+            .args([&format!("-{name}"), &self.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+    }
+
+    pub fn exit_code(&mut self) -> Option<i32> {
+        let mut code = None;
+        self.poll("exit", |child| match child.try_wait().unwrap() {
+            Some(status) => {
+                code = status.code();
+                true
+            }
+            None => false,
+        });
+        code
+    }
+
+    fn poll(&mut self, goal: &str, mut done: impl FnMut(&mut Child) -> bool) {
+        let started = Instant::now();
+        while !done(&mut self.child) {
+            if started.elapsed() > TIMEOUT / 2 {
+                let _ = self.child.kill();
+                panic!("the installer did not {goal}");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+pub fn is_running(pid: &str) -> bool {
+    Command::new("/bin/kill")
+        .args(["-0", pid])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+pub fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = match fs::read_dir(dir) {
+        Ok(entries) => entries
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect(),
+        Err(_) => vec![],
+    };
+    names.sort();
+    names
+}
+
+pub fn tag_url(version: &str) -> String {
+    format!("https://github.com/kys0213/atelier/releases/tag/v{version}")
+}
+
+pub fn fake_atelier(version: &str) -> String {
+    fake_atelier_with_status(
+        version,
+        &format!("if read -r line; then echo \"stdin: $line\"; fi; echo 'status of {version}'"),
+    )
+}
+
+pub fn fake_atelier_with_status(version: &str, status: &str) -> String {
+    format!(
+        "#!/bin/sh\ncase $1 in\n--version) echo 'atelier {version}' ;;\nstatus) {status} ;;\n*) exit 2 ;;\nesac\n"
+    )
+}
+
+/// Linux refuses to execute a file that any process holds open for writing
+/// (ETXTBSY), and a child forked by a parallel test inherits this process's
+/// descriptors. A separate shell does the writing.
+pub fn write_executable(path: &Path, body: &str) {
+    let written = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "printf '%s' \"$2\" > \"$1\" && chmod 755 \"$1\"",
+            "sh",
+        ])
+        .arg(path)
+        .arg(body)
+        .status()
+        .unwrap();
+    assert!(written.success());
+}
+
+pub fn sha256_command() -> String {
+    match system_command("sha256sum") {
+        Some(path) => path.display().to_string(),
+        None => format!("{} -a 256", system_command("shasum").unwrap().display()),
+    }
+}
+
+fn system_command(name: &str) -> Option<PathBuf> {
+    ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+        .iter()
+        .map(|dir| Path::new(dir).join(name))
+        .find(|path| path.exists())
+}
