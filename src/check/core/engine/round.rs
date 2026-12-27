@@ -1,6 +1,7 @@
-use super::ledger::{Ledger, ScopeId};
+use super::handout::{Acked, Due};
+use super::ledger::{AckResult, Ledger, ScopeId};
 use super::transitions::{
-    BaselineMark, Class, CommitReport, Failure, Outcome, Ticket, TicketScope, UnknownRound,
+    BaselineMark, CommitReport, Failure, Outcome, Ticket, TicketScope, UnknownRound,
 };
 use crate::check::core::rules::{CheckRule, ScanContext};
 use crate::shared::clock::{Clock, Deadline};
@@ -13,7 +14,7 @@ use std::time::Duration;
 
 const BUDGET: Duration = Duration::from_secs(45);
 
-/// Reads the scopes of `rules`. The ledger is locked while a round starts and
+/// Reads the scopes of `rules` and hands out what they found. The ledger is locked while a round starts and
 /// ends, not while the rules read.
 pub struct Runner<'a> {
     pub ledger: &'a Document,
@@ -101,7 +102,8 @@ impl Runner<'_> {
         Ok(Preview { report, ledger })
     }
 
-    /// Marks what is there now as seen in the units that have no baseline yet.
+    /// Marks what is there now as seen in the units without a baseline that
+    /// their rule can read.
     pub fn baseline(&self) -> Round<Vec<MarkedUnit>> {
         self.round(
             |ticket| self.read_baselines(ticket),
@@ -112,8 +114,12 @@ impl Runner<'_> {
                             Ok((BaselineMark::AlreadyMarked, memo))
                         }
                         BaselineRead::Failed(failure) => Err(failure),
-                        BaselineRead::Read(memo) => {
+                        BaselineRead::First(memo) => {
                             let mark = ledger.mark_baseline(ticket, &scope, memo, now)?;
+                            Ok((mark, ledger.memo(&scope).cloned()))
+                        }
+                        BaselineRead::Again(memo) => {
+                            let mark = ledger.remake_baseline(ticket, &scope, memo, now)?;
                             Ok((mark, ledger.memo(&scope).cloned()))
                         }
                     };
@@ -124,6 +130,31 @@ impl Runner<'_> {
                 Ok(marked)
             },
         )
+    }
+
+    /// Hands out waiting items. They are saved as handed out before this
+    /// returns.
+    pub fn claim(&self) -> Round<Due> {
+        self.change(|ledger, now| ledger.claim(now))
+    }
+
+    pub fn ack(&self, keys: &[String], result: Option<AckResult>) -> Round<Vec<Acked>> {
+        self.change(|ledger, now| ledger.ack(keys, result, now))
+    }
+
+    fn change<T>(&self, change: impl FnOnce(&mut Ledger, u64) -> T) -> Round<T> {
+        match self.update(|ledger, now| Ok(change(ledger, now))) {
+            Ok(changed) => Round {
+                created: changed.created,
+                unsynced: changed.unsynced,
+                result: Ok(changed.value),
+            },
+            Err(error) => Round {
+                created: None,
+                unsynced: None,
+                result: Err(error),
+            },
+        }
     }
 
     fn scopes(&self) -> Vec<ScopeId> {
@@ -168,16 +199,28 @@ impl Runner<'_> {
         let scopes = ticket.scopes().iter();
         let needing = scopes.filter(|scope| self.rule_of(scope).needs_baseline());
         let read = needing.map(|scope| {
-            let read = if scope.has_baseline() {
+            let read = if self.can_scan(scope) {
                 BaselineRead::AlreadyMarked(scope.memo().cloned())
             } else {
-                self.context(&deadline)
-                    .and_then(|context| self.rule_of(scope).baseline(scope.id().unit(), &context))
-                    .map_or_else(BaselineRead::Failed, BaselineRead::Read)
+                let memo = self.context(&deadline).and_then(|context| {
+                    let rule = self.rule_of(scope);
+                    rule.baseline(scope.id().unit(), scope.recorded(), &context)
+                });
+                match memo {
+                    Err(failure) => BaselineRead::Failed(failure),
+                    Ok(memo) if scope.has_baseline() => BaselineRead::Again(memo),
+                    Ok(memo) => BaselineRead::First(memo),
+                }
             };
             (scope.id().clone(), read)
         });
         read.collect()
+    }
+
+    fn can_scan(&self, scope: &TicketScope) -> bool {
+        let rule = self.rule_of(scope);
+        !rule.needs_baseline()
+            || scope.has_baseline() && rule.describe_baseline(scope.memo()).is_some()
     }
 
     fn rule_of(&self, scope: &TicketScope) -> &dyn CheckRule {
@@ -188,7 +231,7 @@ impl Runner<'_> {
 
     fn context<'a>(&self, deadline: &'a Deadline<'a>) -> Result<ScanContext<'a>, Failure> {
         if deadline.remaining().is_none() {
-            return Err(failure("budget_exhausted", Class::Transient));
+            return Err(Failure::new("budget_exhausted"));
         }
         Ok(ScanContext {
             now: self.clock.now(),
@@ -205,8 +248,8 @@ impl Runner<'_> {
 
     fn read_scope(&self, scope: &TicketScope, deadline: &Deadline) -> Outcome {
         let rule = self.rule_of(scope);
-        if rule.needs_baseline() && !scope.has_baseline() {
-            return Outcome::Failed(failure("baseline_required", Class::Fix));
+        if !self.can_scan(scope) {
+            return Outcome::Failed(Failure::new("baseline_required"));
         }
         let context = match self.context(deadline) {
             Ok(context) => context,
@@ -225,8 +268,12 @@ impl Runner<'_> {
         self.ledger.update(self.lock_wait, |document| {
             let now = self.clock.now();
             let mut ledger = self.decode(document.clone(), now)?;
+            let before = ledger.to_document();
             let value = change(&mut ledger, now).map_err(|UnknownRound| self.file_changed())?;
-            *document = ledger.to_document();
+            let after = ledger.to_document();
+            if after != before {
+                *document = after;
+            }
             Ok(value)
         })
     }
@@ -247,13 +294,7 @@ impl Runner<'_> {
 
 enum BaselineRead {
     AlreadyMarked(Option<Value>),
-    Read(Option<Value>),
+    First(Option<Value>),
+    Again(Option<Value>),
     Failed(Failure),
-}
-
-fn failure(code: &str, class: Class) -> Failure {
-    Failure {
-        code: code.to_string(),
-        class,
-    }
 }

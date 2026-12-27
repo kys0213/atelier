@@ -1,4 +1,14 @@
-//! Shows text from outside this program on a terminal.
+//! Shows and shortens text from outside this program.
+
+use regex::{Captures, Regex};
+use std::sync::LazyLock;
+
+/// Characters that a reader cannot see or that reorder what is around them,
+/// apart from those below U+0020.
+static HIDDEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[\x7F-\x{9F}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\x{FFF9}-\x{FFFB}]")
+        .expect("valid pattern")
+});
 
 /// Control characters, plus the line separators and bidirectional marks that
 /// make a terminal show text in another order.
@@ -18,4 +28,24 @@ pub fn escape_unprintable(text: &str) -> String {
             }
         })
         .collect()
+}
+
+/// Writes hidden characters in a JSON document as `\uXXXX`, which means the
+/// same. They can only be inside its strings.
+pub fn escape_json(document: &str) -> String {
+    let escape = |found: &Captures| {
+        let mut units = [0; 2];
+        let hidden = found[0]
+            .chars()
+            .flat_map(|c| c.encode_utf16(&mut units).to_vec());
+        hidden
+            .map(|unit| format!("\\u{unit:04x}"))
+            .collect::<String>()
+    };
+    HIDDEN.replace_all(document, escape).into_owned()
+}
+
+/// The first `limit` characters of a longer text.
+pub fn cut(text: &str, limit: usize) -> Option<&str> {
+    text.char_indices().nth(limit).map(|(end, _)| &text[..end])
 }

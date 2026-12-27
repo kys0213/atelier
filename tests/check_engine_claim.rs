@@ -1,6 +1,6 @@
 mod check_engine_mocks;
 
-use atelier::check::core::engine::{AckResult, Ledger, Ticket};
+use atelier::check::core::engine::{AckResult, Acked, Ledger, Ticket};
 use check_engine_mocks::*;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -58,7 +58,14 @@ fn ack_accepts_any_known_item_and_never_lowers_a_result() {
         "future": item(json!({"state": "done", "done": 5, "result": "deferred"})),
     }));
     let keys = ["p", "nope", "c", "future"].map(String::from);
-    assert_eq!(ledger.ack(&keys, None, NOW), [true, false, true, true]);
+    let deferred = Some(AckResult::Other("deferred".to_string()));
+    let expected = [
+        Acked::Done(None),
+        Acked::UnknownKey,
+        Acked::Done(None),
+        Acked::Done(deferred),
+    ];
+    assert_eq!(ledger.ack(&keys, None, NOW), expected);
 
     let mut result = |given| {
         ledger.ack(&keys, given, NOW + 1);
@@ -109,7 +116,10 @@ fn numbers_keep_every_digit_from_the_ledger_to_due_and_ack() {
     let due = ledger.claim(NOW);
     assert_eq!(due.items[0].facts["n"].to_string(), format!("[{NUMBERS}]"));
     assert_eq!(due.items[0].untrusted["n"], numbers);
-    assert_eq!(ledger.ack(&["k".to_string()], None, NOW), [true]);
+    assert_eq!(
+        ledger.ack(&["k".to_string()], None, NOW),
+        [Acked::Done(None)]
+    );
 
     let ledger = load(json_of(&ledger), NOW);
     let written = at(&json_of(&ledger), APP)["items"]["k"].to_string();
@@ -132,7 +142,10 @@ fn an_item_in_progress_outlives_another_spelling_of_its_repo() {
     let handed: Vec<_> = due.items.iter().map(|item| item.key.as_str()).collect();
     assert_eq!((handed, due.in_progress), (vec!["new"], 1));
 
-    assert_eq!(ledger.ack(&["k".to_string()], None, NOW), [true]);
+    assert_eq!(
+        ledger.ack(&["k".to_string()], None, NOW),
+        [Acked::Done(None)]
+    );
     read_as_respelled(&mut ledger, &["k", "new"]);
     assert!(ledger.claim(NOW).items.is_empty());
 }
@@ -204,7 +217,10 @@ impl World {
             Step::Ack => {
                 let keys: Vec<_> = self.leases.keys().cloned().collect();
                 let known = ledger.ack(&keys, None, now);
-                let acked = keys.into_iter().zip(known).filter(|(_, known)| *known);
+                let acked = keys
+                    .into_iter()
+                    .zip(known)
+                    .filter(|(_, acked)| *acked != Acked::UnknownKey);
                 self.done.extend(acked.map(|(key, _)| key));
             }
             Step::IssuesChange => self.issues = ["stays", "opens"],

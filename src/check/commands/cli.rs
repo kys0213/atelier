@@ -1,13 +1,14 @@
-use super::hints::hint;
+use super::handout::{ack, due};
 use super::job::JobChecks;
 use super::output::{guarded, Output};
 use super::round::{conclude, tell_ledger_error, tell_saved};
-use crate::check::core::engine::{BaselineMark, Exit, Runner, ScopeId, UnitFailure};
+use super::session::{code_of, Session};
+use crate::check::core::engine::{AckResult, BaselineMark, Exit, MarkedUnit, Runner};
 use crate::check::core::rules::CheckRule;
 use crate::shared::clock::SystemClock;
 use crate::shared::store::LOCK_WAIT;
 use crate::shared::text::escape_unprintable;
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::Value;
 use std::io;
 
@@ -40,6 +41,39 @@ enum Commands {
         /// intake or health
         job: String,
     },
+    /// Hand out waiting work once, as JSON
+    Due {
+        /// intake or health
+        job: String,
+    },
+    /// Record handed out work as done
+    Ack {
+        /// intake or health
+        job: String,
+        /// Keys from `due`
+        #[arg(required = true)]
+        keys: Vec<String>,
+        /// What was done about them
+        #[arg(long, value_enum)]
+        result: Option<GivenResult>,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum GivenResult {
+    /// Something was done
+    Acted,
+    /// Looked at, nothing to do
+    Checked,
+}
+
+impl From<GivenResult> for AckResult {
+    fn from(given: GivenResult) -> Self {
+        match given {
+            GivenResult::Acted => AckResult::Acted,
+            GivenResult::Checked => AckResult::Checked,
+        }
+    }
 }
 
 /// `argv` includes the leading program name.
@@ -69,10 +103,18 @@ where
 }
 
 fn execute(command: Commands, output: &mut Output) -> Exit {
-    let (job, act): (_, fn(&Session, &mut Output) -> Exit) = match command {
-        Commands::Run { job } => (job, run),
-        Commands::Baseline { job } => (job, baseline),
-        Commands::Preview { job } => (job, preview),
+    type Act = Box<dyn FnOnce(&Session, &mut Output) -> Exit>;
+    let (job, act): (_, Act) = match command {
+        Commands::Run { job } => (job, Box::new(run)),
+        Commands::Baseline { job } => (job, Box::new(baseline)),
+        Commands::Preview { job } => (job, Box::new(preview)),
+        Commands::Due { job } => (job, Box::new(due)),
+        Commands::Ack { job, keys, result } => (
+            job,
+            Box::new(move |session, output| {
+                ack(session, &keys, result.map(AckResult::from), output)
+            }),
+        ),
     };
     let loaded = JobChecks::load(&job, std::env::var_os("HOME"), std::env::var_os("PATH"));
     let checks = match loaded {
@@ -96,49 +138,6 @@ fn execute(command: Commands, output: &mut Output) -> Exit {
         },
     };
     act(&session, output)
-}
-
-struct Session<'a> {
-    checks: &'a JobChecks,
-    runner: Runner<'a>,
-}
-
-/// A unit under the name it has in the settings.
-struct Unit<'a> {
-    rule: &'a dyn CheckRule,
-    scope: ScopeId,
-    label: String,
-}
-
-impl Session<'_> {
-    fn units(&self) -> Vec<Unit<'_>> {
-        let units = self.checks.rules.iter().flat_map(|rule| {
-            rule.units().into_iter().map(|name| Unit {
-                rule: rule.as_ref(),
-                scope: ScopeId::new(rule.rule(), &name),
-                label: format!("{} {name}", rule.rule().name()),
-            })
-        });
-        units.collect()
-    }
-
-    fn tell_failure(&self, unit: &Unit, code: &str, output: &mut Output) {
-        let hint = hint(code, self.checks.job);
-        output.say(&format!("실패: {} ({code}): {hint}", unit.label));
-    }
-
-    fn tell_failures(&self, failures: &[UnitFailure], output: &mut Output) {
-        for unit in self.units() {
-            if let Some(code) = code_of(failures, &unit) {
-                self.tell_failure(&unit, code, output);
-            }
-        }
-    }
-}
-
-fn code_of<'a>(failures: &'a [UnitFailure], unit: &Unit) -> Option<&'a str> {
-    let failure = failures.iter().find(|failure| failure.scope == unit.scope);
-    failure.map(|failure| failure.code.as_str())
 }
 
 fn run(session: &Session, output: &mut Output) -> Exit {
@@ -168,7 +167,7 @@ fn preview(session: &Session, output: &mut Output) -> Exit {
         let failed = code_of(failures, &unit).map(|code| format!(", 실패 {code}"));
         answer += &format!(
             "{}: 대기 {}건{}\n",
-            unit.label,
+            unit.label(),
             pending.len(),
             failed.unwrap_or_default()
         );
@@ -185,15 +184,16 @@ fn preview(session: &Session, output: &mut Output) -> Exit {
 fn baseline(session: &Session, output: &mut Output) -> Exit {
     let round = session.runner.baseline();
     tell_saved(&round, output);
-    if round.created.is_some() {
-        output.say(
-            "전에 쓰던 처리 기록이 없어진 것이면, 아직 처리하지 않은 이슈도 확인한 것으로 표시됐습니다. 열린 이슈를 직접 확인하세요",
-        );
-    }
     let marked = match round.result {
         Ok(marked) => marked,
         Err(error) => return tell_ledger_error(&error, output),
     };
+    let remade = |unit: &MarkedUnit| matches!(unit.result, Ok((BaselineMark::Remade, _)));
+    if round.created.is_some() || marked.iter().any(remade) {
+        output.say(
+            "아직 처리하지 않은 이슈도 확인한 것으로 표시됐을 수 있습니다. 전에 쓰던 처리 기록이 없어졌거나 기준을 다시 만들었으면 열린 이슈를 직접 확인하세요",
+        );
+    }
     let mut exit = Exit::OK;
     for unit in session.units() {
         let Some(marked) = marked.iter().find(|marked| marked.scope == unit.scope) else {
@@ -201,11 +201,12 @@ fn baseline(session: &Session, output: &mut Output) -> Exit {
         };
         let (done, memo) = match &marked.result {
             Ok((BaselineMark::Marked, memo)) => ("지금 있는 것을 확인한 것으로 표시했습니다", memo),
+            Ok((BaselineMark::Remade, memo)) => ("읽을 수 없는 기준을 다시 만들었습니다", memo),
             Ok((BaselineMark::AlreadyMarked, memo)) => ("이미 표시되어 있습니다", memo),
             Ok((BaselineMark::Removed, _)) => {
                 output.say(&format!(
                     "실패: {}: 읽는 동안 설정에서 빠져서 표시하지 않았습니다",
-                    unit.label
+                    unit.label()
                 ));
                 exit = Exit::FAILED;
                 continue;
@@ -217,7 +218,8 @@ fn baseline(session: &Session, output: &mut Output) -> Exit {
             }
         };
         let seen = unit.rule.describe_baseline(memo.as_ref());
-        output.answer(&format!("{}: {done} ({seen})\n", unit.label));
+        let seen = seen.map(|seen| format!(" ({seen})")).unwrap_or_default();
+        output.answer(&format!("{}: {done}{seen}\n", unit.label()));
     }
     exit
 }

@@ -6,10 +6,28 @@ const DUE_LIMIT: usize = 10;
 
 #[derive(Debug)]
 pub struct Due {
+    pub at: u64,
     pub items: Vec<DueItem>,
     /// Items handed out earlier and not acknowledged yet.
     pub in_progress: usize,
     pub pending_remaining: usize,
+    /// Units whose last scan failed.
+    pub failing: Vec<FailingUnit>,
+}
+
+#[derive(Debug)]
+pub struct FailingUnit {
+    pub scope: ScopeId,
+    pub code: String,
+    pub since: u64,
+    pub consecutive: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Acked {
+    /// The item is done, with the result that the ledger has now.
+    Done(Option<AckResult>),
+    UnknownKey,
 }
 
 #[derive(Debug)]
@@ -58,25 +76,38 @@ impl Ledger {
                 truncated: item.content.truncated.clone(),
             }
         });
+        let items = items.collect();
+        let scopes = self.scopes.known.iter();
+        let failing = scopes.filter_map(|(id, scope)| {
+            let fail = scope.fail.as_ref()?;
+            Some(FailingUnit {
+                scope: id.clone(),
+                code: fail.code.clone(),
+                since: fail.since,
+                consecutive: fail.count,
+            })
+        });
         Due {
-            items: items.collect(),
+            at: now,
+            items,
             in_progress,
             pending_remaining,
+            failing: failing.collect(),
         }
     }
 
-    /// Tells for each key whether it is in the ledger; those that are become done.
-    pub fn ack(&mut self, keys: &[String], result: Option<AckResult>, now: u64) -> Vec<bool> {
-        let mut known = Vec::with_capacity(keys.len());
+    /// Every known item becomes done, whatever its state.
+    pub fn ack(&mut self, keys: &[String], result: Option<AckResult>, now: u64) -> Vec<Acked> {
+        let mut acked = Vec::with_capacity(keys.len());
         for key in keys {
             let mut scopes = self.scopes.known.values_mut();
             let item = scopes.find_map(|scope| scope.items.get_mut(key));
-            known.push(item.is_some());
-            if let Some(item) = item {
-                item.finish(result.clone(), now);
-            }
+            acked.push(match item {
+                Some(item) => Acked::Done(item.finish(result.clone(), now)),
+                None => Acked::UnknownKey,
+            });
         }
-        known
+        acked
     }
 }
 
@@ -86,19 +117,19 @@ impl Item {
         self.tries += 1;
     }
 
-    fn finish(&mut self, given: Option<AckResult>, now: u64) {
-        self.state = match &self.state {
+    /// Returns the result that stays. `Acted` is not lowered.
+    fn finish(&mut self, given: Option<AckResult>, now: u64) -> Option<AckResult> {
+        let (at, result) = match &self.state {
             State::Done { at, result } => {
                 let raised = matches!(result, None | Some(AckResult::Checked)) && given.is_some();
-                State::Done {
-                    at: *at,
-                    result: if raised { given } else { result.clone() },
-                }
+                (*at, if raised { given } else { result.clone() })
             }
-            State::Pending | State::Claimed { .. } => State::Done {
-                at: now,
-                result: given,
-            },
+            State::Pending | State::Claimed { .. } => (now, given),
         };
+        self.state = State::Done {
+            at,
+            result: result.clone(),
+        };
+        result
     }
 }

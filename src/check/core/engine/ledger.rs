@@ -147,6 +147,16 @@ pub enum AckResult {
     Other(String),
 }
 
+impl AckResult {
+    pub fn name(&self) -> &str {
+        match self {
+            AckResult::Acted => "acted",
+            AckResult::Checked => "checked",
+            AckResult::Other(name) => name,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum StateName {
