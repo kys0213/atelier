@@ -173,14 +173,14 @@ fn recovery(refusal: &Refusal) -> Vec<String> {
         RefusalCause::Closed(closed) => return closed_recovery(closed),
         RefusalCause::OriginHead(file) => {
             let mut lines = with_command(
-                format!("복구: 원격의 브랜치 정보를 받아 적은 파일 {} 이 손상됐습니다. 내가 만든 커밋이나 브랜치는 이 파일에 없습니다. Claude 밖의 터미널에서 이 파일만 지우세요", file.display()),
+                format!("복구: 원격의 브랜치 정보를 받아 적은 파일이 손상됐습니다({}). 내가 만든 커밋이나 브랜치는 이 파일에 없습니다. Claude 밖의 터미널에서 이 파일만 지우세요", file.display()),
                 quoted(file).map(|file| format!("rm {file}")),
             );
             lines.push("지운 다음 이 저장소에서 `git fetch origin` 과 `git remote set-head origin --auto` 를 실행하면 원격에서 다시 받아 적습니다. 그때까지 guard 는 기본 브랜치를 main·develop·master 에서만 찾습니다.".to_string());
             return lines;
         }
         RefusalCause::GitDirVariable(value) if error.contains("not a git repository") => {
-            return vec![format!("복구: 환경 변수 GIT_DIR={value} 이 가리키는 곳이 저장소가 아니거나 읽을 수 없습니다. Claude 밖의 터미널에서 `unset GIT_DIR` 를 실행하고 Claude Code 를 그 터미널에서 다시 시작하세요. 셸 설정이나 Claude 설정 파일의 env 에 GIT_DIR 가 있으면 거기서도 지우세요.")]
+            return vec![format!("복구: 환경 변수 GIT_DIR 이 가리키는 곳이 저장소가 아니거나 읽을 수 없습니다(지금 값: `GIT_DIR={value}`). Claude 밖의 터미널에서 `unset GIT_DIR` 를 실행하고 Claude Code 를 그 터미널에서 다시 시작하세요. 셸 설정이나 Claude 설정 파일의 env 에 GIT_DIR 가 있으면 거기서도 지우세요.")]
         }
         RefusalCause::GitDirVariable(_) | RefusalCause::Unknown => {}
     }
@@ -200,7 +200,7 @@ fn recovery(refusal: &Refusal) -> Vec<String> {
 fn closed_recovery(closed: &Closed) -> Vec<String> {
     let path = closed.path.display();
     let problem =
-        format!("복구: {path} 를 읽을 권한이 없어서 git 이 저장소를 열지 못합니다. {KEEP_WORK}");
+        format!("복구: {path} 에 접근할 권한이 없어서 git 이 저장소를 열지 못합니다. {KEEP_WORK}");
     let target = quoted(closed.git_dir.as_deref().unwrap_or(&closed.path));
     match (closed.denial, &closed.git_dir) {
         (Denial::Mode, git_dir) => with_command(
