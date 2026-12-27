@@ -133,11 +133,13 @@ fn told(kept: &Kept) -> String {
 fn reason(why: &Why) -> String {
     match why {
         Why::Unrecorded => "설치 기록으로 고쳤는지 알 수 없어 지우지 않습니다".to_string(),
-        Why::Changed(fields) => {
-            let names: Vec<_> = fields.iter().map(|field| label(*field)).collect();
-            format!("직접 고친 값: {}", names.join(", "))
-        }
+        Why::Changed(fields) => changed(fields),
     }
+}
+
+pub fn changed(fields: &[Field]) -> String {
+    let names: Vec<_> = fields.iter().map(|field| label(*field)).collect();
+    format!("직접 고친 값: {}", names.join(", "))
 }
 
 fn label(field: Field) -> &'static str {

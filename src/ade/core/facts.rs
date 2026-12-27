@@ -14,7 +14,7 @@ const RECORD_SCHEMA: u64 = 1;
 pub struct Files {
     pub config: Document,
     pub record: Document,
-    ledgers: [(Job, Document); Job::ALL.len()],
+    pub ledgers: [(Job, Document); Job::ALL.len()],
 }
 
 impl Files {
@@ -73,10 +73,15 @@ impl Facts {
 
     /// Whether a repo of the settings has no baseline for the job.
     pub fn lacks_baseline(&self, job: Job, settings: &Settings) -> bool {
-        let ledger = self.ledgers.iter().find(|(own, _)| *own == job);
-        let marked = |repo: &String| ledger.is_some_and(|(_, it)| has_baseline(it, repo));
-        !settings.values(Key::Repos).iter().all(marked)
+        let mut ledgers = self.ledgers.iter();
+        let ledger = ledgers.find(|(own, _)| *own == job);
+        lacks_baseline(ledger.map(|(_, ledger)| ledger), settings)
     }
+}
+
+pub fn lacks_baseline(ledger: Option<&Ledger>, settings: &Settings) -> bool {
+    let marked = |repo: &String| ledger.is_some_and(|ledger| has_baseline(ledger, repo));
+    !settings.values(Key::Repos).iter().all(marked)
 }
 
 fn read_ledger((job, document): &(Job, Document)) -> Option<(Job, Ledger)> {
@@ -84,7 +89,7 @@ fn read_ledger((job, document): &(Job, Document)) -> Option<(Job, Ledger)> {
     Some((*job, Ledger::from_document(read, u64::MAX).ok()?))
 }
 
-pub(super) fn read_runtime(orca: &dyn Orca) -> Result<Runtime, Unready> {
+pub fn read_runtime(orca: &dyn Orca) -> Result<Runtime, Unready> {
     let runtime = orca.runtime().map_err(Unready::Orca)?;
     if runtime.app_running && runtime.reachable {
         Ok(runtime)
@@ -93,7 +98,7 @@ pub(super) fn read_runtime(orca: &dyn Orca) -> Result<Runtime, Unready> {
     }
 }
 
-fn read_record(document: &Document) -> Result<RecordFile, Unready> {
+pub fn read_record(document: &Document) -> Result<RecordFile, Unready> {
     let read = document.read();
     let line = read.as_ref().err().map(StoreError::line);
     match RecordFile::from_read(read) {

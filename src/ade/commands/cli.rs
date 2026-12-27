@@ -1,17 +1,16 @@
 use super::dialog::{Mode, FAILED, USAGE};
 use super::install::{self, Options};
 use super::output::Output;
+use super::place::{points_elsewhere, Place};
 use super::uninstall;
-use crate::ade::core::facts::Files;
 use crate::ade::core::install::Installer;
 use crate::ade::core::outside::{Installed, Outside};
 use crate::ade::core::uninstall::Uninstaller;
 use crate::config::core::key::Key;
-use crate::config::core::settings::Settings;
 use crate::shared::clock::SystemClock;
 use crate::shared::store::{AtelierHome, LOCK_WAIT};
 use crate::sources::gh::Gh;
-use crate::sources::orca::{OrcaCli, APP_PATH, CALL_LIMIT};
+use crate::sources::orca::CALL_LIMIT;
 use clap::{Args, Parser, Subcommand};
 use std::ffi::OsString;
 use std::io::{self, IsTerminal as _};
@@ -135,26 +134,6 @@ where
     }
 }
 
-/// `ORCA_ENVIRONMENT=local` is this computer.
-fn points_elsewhere() -> Vec<&'static str> {
-    let given = |name: &&str| match std::env::var_os(name) {
-        Some(value) if *name == "ORCA_ENVIRONMENT" => !value.is_empty() && value != "local",
-        Some(value) => !value.is_empty(),
-        None => false,
-    };
-    let names = ["ORCA_ENVIRONMENT", "ORCA_PAIRING_CODE"];
-    names.into_iter().filter(given).collect()
-}
-
-/// Where the files are and the programs run.
-struct Place {
-    home: PathBuf,
-    files: Files,
-    /// An existing folder.
-    folder: PathBuf,
-    path: Option<OsString>,
-}
-
 /// Runs `act` when the environment is right, under the lock when it can change
 /// something. `command` is the one to run again.
 fn on_this_computer(
@@ -194,38 +173,12 @@ fn on_this_computer(
         }
     };
     let home = PathBuf::from(home.unwrap_or_default());
-    let own = folder.folder();
-    let place = Place {
-        files: Files::of(&folder),
-        folder: if own.is_dir() { own } else { &home }.to_path_buf(),
-        home,
-        path: std::env::var_os("PATH"),
-    };
+    let place = Place::new(&folder, home, std::env::var_os("PATH"));
     act(&place, output)
 }
 
-impl Place {
-    /// `None` also for settings with mistakes: the command tells about them
-    /// before it starts a program.
-    fn configured(&self, key: Key) -> Option<String> {
-        let document = self.files.config.read().ok().flatten().unwrap_or_default();
-        let settings = Settings::from_document(&document).ok()?;
-        settings.values(key).into_iter().next()
-    }
-
-    fn orca(&self) -> OrcaCli {
-        OrcaCli {
-            configured: self.configured(Key::OrcaPath),
-            path: self.path.clone(),
-            app: APP_PATH.to_string(),
-            folder: self.folder.clone(),
-            limit: CALL_LIMIT,
-        }
-    }
-}
-
 fn install_in(place: &Place, options: Options, output: &mut Output) -> i32 {
-    let (orca, folder) = (place.orca(), place.folder.clone());
+    let (orca, folder) = (place.orca(CALL_LIMIT), place.folder.clone());
     let gh = Gh::new(
         place.configured(Key::GhPath),
         place.path.clone(),
@@ -254,7 +207,7 @@ fn install_in(place: &Place, options: Options, output: &mut Output) -> i32 {
 }
 
 fn uninstall_in(place: &Place, mode: Mode, output: &mut Output) -> i32 {
-    let orca = place.orca();
+    let orca = place.orca(CALL_LIMIT);
     let call = uninstall::Call {
         uninstaller: Uninstaller {
             orca: &orca,

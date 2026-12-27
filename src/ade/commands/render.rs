@@ -445,7 +445,7 @@ pub fn edit_command(id: &str, flag: &str) -> String {
     format!(". 명령으로는: orca automations edit {id} {flag}")
 }
 
-fn stopped(stop: &Stop) -> String {
+pub fn stopped(stop: &Stop) -> String {
     match stop {
         Stop::NotOurs(id) => format!(
             "atelier의 표시가 있지만 직접 고쳤거나 기록이 없는 자동화가 있어 만들지 않았습니다. 새로 만들려면 Orca에서 먼저 지우세요: {}",
