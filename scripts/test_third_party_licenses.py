@@ -1,6 +1,10 @@
 """Tests for third-party-licenses.py."""
+import contextlib
+import functools
 import importlib.util
+import json
 import re
+import shutil
 import sys
 import tempfile
 import unittest
@@ -36,6 +40,12 @@ class LicenseFiles(unittest.TestCase):
     def test_skips_source_code_and_test_material(self):
         self.assertEqual(self.found("src/license.rs", "src/licenses/mod.rs", "tests/LICENSE", "src/testdata/COPYING"), [])
 
+    def test_rejects_a_crate_without_a_license_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            package = {"name": "bare", "version": "1.0.0", "manifest_path": str(Path(folder, "Cargo.toml"))}
+            with self.assertRaisesRegex(SystemExit, "bare 1.0.0 ships no license file"):
+                list(licenses.license_texts(package))
+
 
 class LibraryNotices(unittest.TestCase):
     PAGE = """<h2 id="short-version">Short</h2>
@@ -64,6 +74,10 @@ class LibraryNotices(unittest.TestCase):
         with self.assertRaises(SystemExit):
             licenses.split_library_notices(self.PAGE.replace("<summary>", "<summary open>"))
 
+    def test_rejects_a_page_without_dependencies(self):
+        with self.assertRaisesRegex(SystemExit, "lists no dependencies"):
+            licenses.split_library_notices(self.PAGE.partition("<h3>")[0])
+
     def test_leaves_out_only_the_crates_for_other_platforms(self):
         names = ["fortanix-sgx-abi", "gimli", "r-efi", "r-efi-alloc", "vex-sdk", "windows-sys"]
         crates = [{"name": name, "version": "1.0.0", "texts": [("LICENSE", "text")]} for name in names]
@@ -85,6 +99,66 @@ class LibraryNotices(unittest.TestCase):
 
 
 class ToolchainComponents(unittest.TestCase):
+    @contextlib.contextmanager
+    def musl_copy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            copy = Path(folder, "LICENSES")
+            shutil.copytree(licenses.ROOT / "LICENSES", copy)
+            yield copy, next(copy.glob("rust-*/musl-*"))
+
+    def assert_rejected(self, copy, message):
+        with self.assertRaisesRegex(SystemExit, message):
+            list(licenses.toolchain_components(licenses.pinned_toolchain(), copy))
+
+    def test_rejects_a_changed_text(self):
+        with self.musl_copy() as (copy, musl):
+            text = (musl / "COPYRIGHT").read_bytes()
+            (musl / "COPYRIGHT").write_bytes(text + b"\n")
+            self.assert_rejected(copy, r"musl-\S+/COPYRIGHT is not the text recorded from https://musl\.libc\.org/")
+
+    def test_rejects_an_unrecorded_file(self):
+        for name in ("EXTRA", ".DS_Store.txt"):
+            with self.subTest(name), self.musl_copy() as (copy, musl):
+                (musl / name).write_text("text", encoding="utf-8")
+                self.assert_rejected(copy, rf"not in components\.json: {re.escape(name)}$")
+
+    def test_rejects_an_unlisted_entry_next_to_the_components(self):
+        for name in ("NOTICE", ".DS_Store.txt"):
+            with self.subTest(name), self.musl_copy() as (copy, musl):
+                (musl.parent / name).write_text("text", encoding="utf-8")
+                self.assert_rejected(copy, rf"differ: {re.escape(name)}$")
+        with self.subTest("folder"), self.musl_copy() as (copy, musl):
+            shutil.copytree(musl, musl.parent / "extra-1.0.0")
+            self.assert_rejected(copy, r"differ: extra-1\.0\.0$")
+
+    def test_names_the_component_with_an_incomplete_record(self):
+        def without(path, key):
+            return lambda musl: functools.reduce(dict.get, path, musl).pop(key)
+
+        def empty(path, key):
+            return lambda musl: functools.reduce(dict.get, path, musl).update({key: ""})
+
+        file = ("files", "COPYRIGHT")
+        for change, message in (
+            (without((), "source"), r"no source for musl \S+$"),
+            (empty((), "source"), r"no source for musl \S+$"),
+            (without((), "files"), r"no files for musl \S+$"),
+            (without(file, "source"), r"no source for musl \S+ COPYRIGHT$"),
+            (empty(file, "source"), r"no source for musl \S+ COPYRIGHT$"),
+            (without(file, "sha256"), r"no sha256 for musl \S+ COPYRIGHT$"),
+        ):
+            with self.subTest(message), self.musl_copy() as (copy, musl):
+                record = musl.parent / "components.json"
+                components = json.loads(record.read_text(encoding="utf-8"))
+                change(next(c for c in components if c["name"] == "musl"))
+                record.write_text(json.dumps(components), encoding="utf-8")
+                self.assert_rejected(copy, message)
+
+    def test_rejects_a_recorded_file_that_is_missing(self):
+        with self.musl_copy() as (copy, musl):
+            (musl / "COPYRIGHT").unlink()
+            self.assert_rejected(copy, r"missing: COPYRIGHT")
+
     def test_covers_the_pinned_toolchain(self):
         names = {component["name"] for component, _ in licenses.toolchain_components(licenses.pinned_toolchain())}
         self.assertLessEqual({"musl", "libunwind", "compiler-rt"}, names)
@@ -99,6 +173,14 @@ class ToolchainComponents(unittest.TestCase):
             Path(folder, "rust-1.0.0", "components.json").write_text('[{"name": "musl", "version": "1.2.5"}]', encoding="utf-8")
             with self.assertRaisesRegex(SystemExit, "musl-1.2.5"):
                 list(licenses.toolchain_components("1.0.0", Path(folder)))
+
+    def test_ignores_files_that_finder_leaves_behind(self):
+        with self.musl_copy() as (copy, musl):
+            version = licenses.pinned_toolchain()
+            expected = list(licenses.toolchain_components(version, copy))
+            for place in (musl.parent, musl):
+                (place / ".DS_Store").write_bytes(b"\x00\xff")
+            self.assertEqual(list(licenses.toolchain_components(version, copy)), expected)
 
 
 class Check(unittest.TestCase):
