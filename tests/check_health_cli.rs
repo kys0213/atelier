@@ -78,6 +78,47 @@ fn a_failure_of_another_job_is_handed_out_and_closed() {
 }
 
 #[test]
+fn a_repo_that_atelier_fails_to_read_is_told_while_the_others_are_read() {
+    let home = Home::watching(&["Example-Org/App", OTHER]);
+    assert_eq!(home.code(&["run", "intake"]), 1);
+    let mut ledger = home.ledger();
+    ledger["scopes"]["new.issue"][APP]["fail"] =
+        json!({"code": "internal_error", "class": "fix", "since": PAST, "count": 1});
+    home.write_ledger(&ledger);
+
+    let preview = home.run(&["preview", "health"]).stdout;
+    let line = preview.lines().find(|line| line.contains("internal_error"));
+    assert!(line.unwrap().contains("atelier --version"), "{preview}");
+
+    for added in [1, 0] {
+        let run = home.run(&["run", "health"]);
+        let summary = format!("새 건 {added}, 대기 1, 실패 0\n");
+        assert_eq!((run.code, run.stdout), (0, summary));
+    }
+    let items = due(&home);
+    assert_eq!(items[0]["facts"]["failed_unit"], "Example-Org/App");
+    assert_eq!(items[0]["facts"]["code"], "internal_error");
+    assert_eq!(home.code(&["run", "health"]), 1);
+    let key = items[0]["key"].as_str().unwrap();
+    assert_eq!(home.code(&["ack", "health", key]), 0);
+    assert_eq!(home.code(&["run", "health"]), 1);
+}
+
+#[test]
+fn without_a_job_to_watch_the_ledger_stays() {
+    let home = with_intake(failing("auth"));
+    assert_eq!(home.code(&["run", "health"]), 0);
+    let before = fs::read(home.at(HEALTH)).unwrap();
+    let checks = json!(["health"]);
+    let jobs = json!({"intake": {"checks": checks}, "health": {"checks": checks}});
+    home.configure(json!({"schema": 1, "repos": [APP], "jobs": jobs}));
+    for command in ["run", "baseline", "preview", "due"] {
+        assert_eq!(home.code(&[command, "health"]), 3, "{command}");
+    }
+    assert_eq!(fs::read(home.at(HEALTH)).unwrap(), before);
+}
+
+#[test]
 fn a_ledger_that_cannot_be_read_is_told_and_not_touched() {
     let wrong_form = json!({"schema": 1, "scopes": 3}).to_string();
     let newer = json!({"schema": 2}).to_string();
