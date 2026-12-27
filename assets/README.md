@@ -139,6 +139,10 @@ orchestrator 규약 일부를 집행합니다. model 미지정만 **차단**하�
 하고, 모듈은 이벤트 ↔ CLI JSON 어댑터입니다(`.claude/rules/tool-layer-boundary.md`). CLI 바이너리가
 없거나 호출이 실패하면 모듈은 차단도 경고도 하지 않고 그대로 통과시킵니다(fail-open).
 
+모듈은 `scripts/run-atelier.sh` 를 거쳐 CLI 를 부릅니다. 이 스크립트는 `PATH` 의 절대 경로 항목에서만
+`atelier` 를 찾으므로, `PATH` 에 `.` 이나 빈 항목이 있어도 작업 폴더에 있는 같은 이름의 파일을 실행하지
+않습니다. 절대 경로 항목이 없으면 실행하지 않고 통과시킵니다.
+
 - **모드가 꺼진 세션**(`--safe-mode`, `disableAllHooks`, v2.1.287 미만)에서는 모듈이 로드되지 않고
   기존 classic hook(`hooks.json` 의 `hooks`)만 그대로 동작합니다 — 이 기능이 없어도 세션은 정상입니다.
 - 모드 API 는 버전마다 바뀔 수 있어 CI 는 Claude Code 버전을 고정해 검증합니다(현재 `2.1.318`).

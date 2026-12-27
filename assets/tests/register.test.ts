@@ -10,6 +10,12 @@ tier('user')
  */
 const MSG = { role: 'assistant' as const, text: 'summary', toolUses: [] }
 
+const CLI = [
+  '/bin/sh',
+  expect.stringMatching(/^\/.*\/scripts\/run-atelier\.sh$/),
+  'orchestrator',
+]
+
 describe('register', () => {
   test('a model-less Agent dispatch gets spawn-check warnings as context', async ($, on) => {
     const calls: { argv: readonly string[]; stdin?: string }[] = []
@@ -32,7 +38,7 @@ describe('register', () => {
 
     expect(result.context).toEqual(['no model given'])
     expect(calls).toHaveLength(1)
-    expect(calls[0]?.argv).toEqual(['atelier', 'orchestrator', 'spawn-check'])
+    expect(calls[0]?.argv).toEqual([...CLI, 'spawn-check'])
     expect(JSON.parse(calls[0]?.stdin ?? '{}')).toEqual({
       model: null,
       resolved_model: null,
@@ -194,10 +200,10 @@ describe('register', () => {
   })
 
   test('a spawn that fires during the Agent call still gets spawn-check warnings', async ($, on) => {
-    const calls: string[] = []
+    const calls: (readonly string[])[] = []
 
     on('process.run', ($, e) => {
-      calls.push(e.argv.join(' '))
+      calls.push(e.argv)
 
       return {
         value: { exitCode: 0, stdout: JSON.stringify({ warnings: ['w'] }), stderr: '' },
@@ -210,7 +216,7 @@ describe('register', () => {
     })
 
     expect(result.context).toEqual(['w'])
-    expect(calls).toEqual(['atelier orchestrator spawn-check'])
+    expect(calls).toEqual([[...CLI, 'spawn-check']])
   })
 
   test('a throw after a spawn during the Agent call clears the fact for the next call', async ($, on) => {
@@ -238,13 +244,19 @@ describe('register', () => {
   })
 
   test('main compaction gets the compact-note appended to instructions', async ($, on) => {
-    on('process.run', () => ({
-      value: {
-        exitCode: 0,
-        stdout: JSON.stringify({ instructions: 'preserve orchestrator run state' }),
-        stderr: '',
-      },
-    }))
+    const calls: (readonly string[])[] = []
+
+    on('process.run', ($, e) => {
+      calls.push(e.argv)
+
+      return {
+        value: {
+          exitCode: 0,
+          stdout: JSON.stringify({ instructions: 'preserve orchestrator run state' }),
+          stderr: '',
+        },
+      }
+    })
     on('session.start', ($, e) => ({ cwd: e.cwd }))
 
     let seen: string | undefined
@@ -259,6 +271,7 @@ describe('register', () => {
     await $.session.compact({ instructions: 'existing note', messages: [MSG] } as never)
 
     expect(seen).toBe('existing note\n\npreserve orchestrator run state')
+    expect(calls).toEqual([[...CLI, 'compact-note']])
   })
 
   test('main compaction with no prior instructions gets the note alone', async ($, on) => {

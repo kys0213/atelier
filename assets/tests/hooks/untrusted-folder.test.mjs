@@ -11,6 +11,10 @@ const HOOKS = ['check-cli-version.sh', 'push-check.sh', 'ensure-agent-teams.sh']
 const PLANTED = ['atelier', 'awk', 'bash', 'cat', 'date', 'dirname', 'gh', 'git', 'grep', 'head', 'node', 'sed', 'sh']
 const SYSTEM_PATH = '/usr/bin:/bin'
 const SHELLS = ['/bin/sh', '/bin/dash', '/bin/bash'].filter(shell => existsSync(shell))
+const BROKEN_LIBRARY = [
+  ['missing', file => rmSync(file)],
+  ['cut short', file => writeFileSync(file, 'keep_absolute_path_entries() {\n')],
+]
 
 let shared
 let root
@@ -45,6 +49,13 @@ function command(dir, name, body) {
 function log(name) {
   const file = join(home, name)
   return existsSync(file) ? readFileSync(file, 'utf8') : ''
+}
+
+function pluginWithBroken(breakLibrary) {
+  const plugin = join(root, 'plugin')
+  for (const dir of ['hooks', 'scripts', '.claude-plugin']) cpSync(join(ASSETS, dir), join(plugin, dir), { recursive: true })
+  breakLibrary(join(plugin, 'scripts/absolute-path.sh'))
+  return plugin
 }
 
 function runHook(hook, path, { shell, plugin = ASSETS } = {}) {
@@ -87,14 +98,9 @@ describe('hooks started in a folder that holds its own commands', () => {
         })
       }
 
-      for (const [state, breakLibrary] of [
-        ['missing', file => rmSync(file)],
-        ['cut short', file => writeFileSync(file, 'keep_absolute_path_entries() {\n')],
-      ]) {
+      for (const [state, breakLibrary] of BROKEN_LIBRARY) {
         test(`${start} names absolute-path.sh and exits 0 when it is ${state}`, () => {
-          const plugin = join(root, 'plugin')
-          for (const dir of ['hooks', 'scripts', '.claude-plugin']) cpSync(join(ASSETS, dir), join(plugin, dir), { recursive: true })
-          breakLibrary(join(plugin, 'scripts/absolute-path.sh'))
+          const plugin = pluginWithBroken(breakLibrary)
 
           const run = runHook(hook, `${bin}:${SYSTEM_PATH}`, { shell, plugin })
 
@@ -117,6 +123,66 @@ describe('hooks started in a folder that holds its own commands', () => {
     assert.deepEqual(run, { code: 0, stdout: '', stderr: '' })
     assert.equal(log('trusted'), '')
   })
+})
+
+describe('run-atelier.sh started in a folder that holds its own commands', () => {
+  function runAtelier(shell, path, args, { input = '', plugin = ASSETS } = {}) {
+    return spawnSync(shell, [join(plugin, 'scripts/run-atelier.sh'), ...args], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: { HOME: home, PATH: path },
+      input,
+    })
+  }
+
+  for (const shell of SHELLS) {
+    for (const sub of ['spawn-check', 'compact-note']) {
+      for (const prefix of ['.:', ':', '', 'sub:.:']) {
+        test(`${shell}: ${sub} reaches only the trusted atelier with PATH="${prefix}<absolute>"`, () => {
+          const clean = `${bin}:${SYSTEM_PATH}`
+
+          const run = runAtelier(shell, `${prefix}${clean}`, ['orchestrator', sub])
+
+          assert.equal(log('planted'), '')
+          assert.equal(run.status, 0, run.stderr)
+          assert.equal(log('trusted'), `${clean}|orchestrator ${sub}\n`)
+        })
+      }
+
+      for (const path of ['', '.', ':', '.:sub', `.:${SYSTEM_PATH}`]) {
+        test(`${shell}: ${sub} fails without running anything with PATH="${path}"`, () => {
+          const run = runAtelier(shell, path, ['orchestrator', sub])
+
+          assert.equal(log('planted'), '')
+          assert.equal(run.status, 127)
+          assert.equal(run.stdout, '')
+        })
+      }
+    }
+
+    test(`${shell}: becomes atelier, passing arguments, stdin and the exit code through`, () => {
+      writeFileSync(join(bin, 'atelier.body'), 'printf "%s|" "$$" "$#" "$@"; cat; echo oops >&2; exit 3\n')
+
+      const run = runAtelier(shell, `.:${bin}:${SYSTEM_PATH}`, ['a b', '', '*'], { input: '{"model":null}' })
+
+      assert.equal(run.stdout, `${run.pid}|3|a b||*|{"model":null}`)
+      assert.equal(run.stderr, 'oops\n')
+      assert.equal(run.status, 3)
+    })
+
+    for (const [state, breakLibrary] of BROKEN_LIBRARY) {
+      test(`${shell}: names absolute-path.sh and exits 127 when it is ${state}`, () => {
+        const plugin = pluginWithBroken(breakLibrary)
+
+        const run = runAtelier(shell, `${bin}:${SYSTEM_PATH}`, ['orchestrator', 'spawn-check'], { plugin })
+
+        assert.equal(run.status, 127)
+        assert.equal(run.stdout, '')
+        assert.match(run.stderr, /absolute-path\.sh/)
+        assert.equal(log('trusted'), '')
+      })
+    }
+  }
 })
 
 describe('absolute-path.sh', () => {
