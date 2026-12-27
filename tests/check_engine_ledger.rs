@@ -349,3 +349,21 @@ fn unknown_fields_survive_rounds_and_baselines() {
     let without_fail = total - 1;
     assert_eq!(planted(&original, &json_of(&ledger)), without_fail);
 }
+
+#[test]
+fn numbers_keep_every_digit_wherever_they_are() {
+    let field = format!(r#""x_future":{{"deep":[{{"n":[{NUMBERS}]}}]}}"#);
+    let item = format!(
+        r#"{{"state":"pending","first":1,"seen":1,"tries":0,
+            "facts":{{{field}}},"untrusted":{{{field}}},{field}}}"#
+    );
+    let text = format!(
+        r#"{{"schema":1,{field},"runs":{{{field}}},"scopes":{{
+            "pr.ready":{{"{APP}":{{{field}}}}},
+            "new.issue":{{"{APP}":{{"memo":{{{field}}},"items":{{"k":{item}}},{field}}}}}}}}}"#
+    );
+    let ledger = load(serde_json::from_str(&text).unwrap(), NOW);
+    let written = json_of(&ledger).to_string();
+    assert_eq!(text.matches(&field).count(), 8);
+    assert_eq!(written.matches(&field).count(), 8, "{written}");
+}

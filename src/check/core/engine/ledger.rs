@@ -1,4 +1,5 @@
 use crate::config::core::checks::Rule;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -231,7 +232,7 @@ impl TryFrom<Map<String, Value>> for Scopes {
                 scopes.foreign.insert(name, units);
                 continue;
             };
-            let units: BTreeMap<String, Scope> = serde_json::from_value(units)?;
+            let units: BTreeMap<String, Scope> = from_json(&units)?;
             let units = units.into_iter();
             scopes
                 .known
@@ -254,6 +255,12 @@ impl From<Scopes> for Map<String, Value> {
     }
 }
 
+/// With `arbitrary_precision`, serde_json's `from_value` rejects integers beyond
+/// `u64` in a struct with a flattened map. `from_str` keeps their digits.
+fn from_json<T: DeserializeOwned>(value: &Value) -> serde_json::Result<T> {
+    serde_json::from_str(&value.to_string())
+}
+
 fn to_json(record: &impl Serialize) -> Value {
     serde_json::to_value(record).expect("records have string or integer keys")
 }
@@ -262,8 +269,7 @@ impl Ledger {
     /// Times later than `now` are read as `now`, so that a clock set back
     /// cannot leave an item that never expires.
     pub fn from_document(document: Map<String, Value>, now: u64) -> Result<Self, String> {
-        let mut ledger: Ledger =
-            serde_json::from_value(Value::Object(document)).map_err(|e| e.to_string())?;
+        let mut ledger: Ledger = from_json(&Value::Object(document)).map_err(|e| e.to_string())?;
         ledger.limit_times(now);
         Ok(ledger)
     }
