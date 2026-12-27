@@ -84,6 +84,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/ensure-binary.sh"
    - `changes[].before` 전체 — 되돌릴 때 씁니다 (§되돌리기)
    - `leftAsIs` — 직접 감싸거나 고친 등록이라 바꾸지 않은 명령. atelier 를 실행하지 못할 때 막지 않을 수 있습니다. 새 형식을 원하면 이 등록을 지우고(Step 5 의 비활성화) 다시 실행합니다
    - `elsewhere` — 다른 설정 파일에 있는 guard. 바꾸지 않았고, 같은 도구 호출에서 함께 실행됩니다
+   - `invalidTimeouts` — `timeout` 이 0 이하이거나 숫자가 아닌 guard. **Claude Code 가 `settingsPath` 의 파일 전체를 적용하지 않아서 그 파일의 guard 가 모두 동작하지 않습니다**(2.1.358 에서 확인). 권한 규칙과 다른 hook 도 같습니다. 고치지 않았으므로, 사용자가 그 항목의 `timeout` 을 지우거나 0보다 큰 숫자로 바꾸도록 안내합니다
    - atelier 를 실행하지 못할 때의 동작과 끄는 방법 (§Guard 가 실행되지 않을 때)
 
    > 서브커맨드의 수행 순서·플래그 의미(warm-up·감지·마이그레이션·등록, `--scope`, `--dry-run`, 멱등성)는
@@ -286,6 +287,7 @@ EOF
   ],
   "leftAsIs": [],
   "elsewhere": [],
+  "invalidTimeouts": [],
   "dryRun": false
 }
 ```
