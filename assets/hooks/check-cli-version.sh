@@ -1,4 +1,5 @@
 #!/bin/sh
+# shellcheck shell=bash
 # check-cli-version.sh — SessionStart hook
 # 세션 시작 시 설치된 atelier CLI 버전이 활성 플러그인 버전과 일치하는지 확인합니다.
 #
@@ -11,7 +12,9 @@
 if [ "${1-}" != in-bash ]; then
   # `.` 으로 읽지 못하면 sh 는 0 이 아닌 코드로 바로 끝난다. subshell 에서 먼저 읽어 원인만 stderr 에 남긴다.
   ABSOLUTE_PATH="${0%/*}/../scripts/absolute-path.sh"
+  # shellcheck source=SCRIPTDIR/../scripts/absolute-path.sh
   (. "$ABSOLUTE_PATH") || exit 0
+  # shellcheck source=SCRIPTDIR/../scripts/absolute-path.sh
   . "$ABSOLUTE_PATH"
   keep_absolute_path_entries || exit 0
 
