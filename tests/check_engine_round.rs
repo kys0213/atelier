@@ -5,7 +5,7 @@ use atelier::check::commands::round::{conclude, tell_round_error};
 use atelier::check::core::engine::{
     BaselineMark, Class, Exit, Failure, Ledger, Round, RoundError, Runner, Scan, Verdict,
 };
-use atelier::check::core::rules::{CheckRule, ScanContext};
+use atelier::check::core::rules::{CheckRule, ScanContext, Seen};
 use atelier::config::core::checks::Rule;
 use atelier::shared::clock::Clock;
 use atelier::shared::store::{AtelierHome, Document, StoreError};
@@ -103,9 +103,14 @@ impl CheckRule for FakeRule<'_> {
         unit: &str,
         _recorded: &[Map<String, Value>],
         context: &ScanContext,
-    ) -> Result<Option<Value>, Failure> {
+    ) -> Result<Seen, Failure> {
         self.asked.borrow_mut().push(unit.to_string());
-        (self.mark)(context)
+        let memo = (self.mark)(context)?;
+        Ok(Seen {
+            memo,
+            amount: None,
+            obstacle: None,
+        })
     }
 
     fn describe_baseline(&self, memo: Option<&Value>) -> Option<String> {
@@ -366,6 +371,39 @@ fn without_units_no_round_starts_and_the_ledger_stays() {
     let before = fs::read(fx.ledger.path()).unwrap();
     assert_eq!(codes(), [3; 3]);
     assert_eq!(fs::read(fx.ledger.path()).unwrap(), before);
+}
+
+#[test]
+fn forgotten_work_is_told_only_when_it_is_gone_from_the_ledger() {
+    let start = |fx: &Fixture| {
+        fx.finish(&FakeRule::new(&[APP, OTHER], |_, _| holds(&["k"])));
+    };
+    let told = |stderr: &str| stderr.matches("example-org/other").count();
+
+    let fx = Fixture::new();
+    start(&fx);
+    let temporary = temporary_of(&fx);
+    fs::create_dir(&temporary).unwrap();
+    let rule = FakeRule::new(&[APP], |_, _| holds(&["k"]));
+    let (code, stderr) = fx.finish(&rule);
+    assert_eq!((code, told(&stderr)), (4, 0), "{stderr}");
+    fs::remove_dir(&temporary).unwrap();
+    let (code, stderr) = fx.finish(&rule);
+    assert_eq!((code, told(&stderr)), (0, 1), "{stderr}");
+
+    let fx = Fixture::new();
+    start(&fx);
+    let cut_short = FakeRule::new(&[APP], |_, _| {
+        fs::create_dir(temporary_of(&fx)).unwrap();
+        holds(&[])
+    });
+    let (code, stderr) = fx.finish(&cut_short);
+    assert_eq!((code, told(&stderr)), (4, 1), "{stderr}");
+    assert_eq!(at(&fx.json(), OTHER), &Value::Null);
+}
+
+fn temporary_of(fx: &Fixture) -> std::path::PathBuf {
+    fx.ledger.path().with_file_name("intake.json.atelier.tmp")
 }
 
 #[test]
@@ -753,7 +791,7 @@ impl CheckRule for PanicsBetweenUnits {
         _: &str,
         _: &[Map<String, Value>],
         _: &ScanContext,
-    ) -> Result<Option<Value>, Failure> {
+    ) -> Result<Seen, Failure> {
         unreachable!()
     }
 

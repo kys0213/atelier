@@ -1,8 +1,8 @@
-use super::{item_key, CheckRule, ScanContext};
+use super::{item_key, CheckRule, ScanContext, Seen};
 use crate::check::core::engine::{Failure, Found, Scan};
 use crate::config::core::checks::Rule;
 use crate::shared::text::cut;
-use crate::sources::gh::{Gh, Issue};
+use crate::sources::gh::{Gh, GhError, Issue, NEWEST};
 use serde_json::{json, Map, Value};
 
 const MAX_TITLE: usize = 200;
@@ -50,12 +50,18 @@ impl CheckRule for NewIssue {
         unit: &str,
         recorded: &[Map<String, Value>],
         context: &ScanContext,
-    ) -> Result<Option<Value>, Failure> {
-        let latest = self.gh.latest_issue(unit, context.deadline)?;
+    ) -> Result<Seen, Failure> {
+        let newest = self.gh.newest_issues(unit, context.deadline)?;
+        let latest = newest.first().map_or(0, |issue| issue.number);
         let below_recorded = recorded.iter().filter_map(number).min();
         let below_recorded = below_recorded.map(|number| number.saturating_sub(1));
         let floor = below_recorded.map_or(latest, |below| latest.min(below));
-        Ok(Some(json!({"floor": floor.to_string()})))
+        let too_many = newest.len() == NEWEST && newest.iter().all(|issue| issue.open);
+        Ok(Seen {
+            memo: Some(json!({"floor": floor.to_string()})),
+            amount: Some(amount_open(&newest, floor)),
+            obstacle: too_many.then(|| GhError::TooManyIssues.into()),
+        })
     }
 
     fn describe_baseline(&self, memo: Option<&Value>) -> Option<String> {
@@ -128,6 +134,18 @@ impl Shortened {
 fn number(facts: &Map<String, Value>) -> Option<u64> {
     let (_, number) = facts.get("url")?.as_str()?.rsplit_once('/')?;
     number.parse().ok()
+}
+
+/// Older issues than the ones in `newest` can be open too.
+fn amount_open(newest: &[Issue], floor: u64) -> String {
+    let marked = newest.iter().filter(|issue| issue.number <= floor);
+    let open = marked.filter(|issue| issue.open).count();
+    let among = if newest.len() == NEWEST {
+        "최근 1,001건 가운데 "
+    } else {
+        ""
+    };
+    format!("{among}열린 이슈 {open}건")
 }
 
 fn floor(memo: Option<&Value>) -> Option<u64> {

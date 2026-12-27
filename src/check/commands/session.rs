@@ -2,7 +2,9 @@ use super::hints::hint;
 use super::job::JobChecks;
 use super::output::Output;
 use crate::check::core::engine::{Runner, ScopeId, UnitFailure};
-use crate::check::core::rules::CheckRule;
+use crate::check::core::rules::{CheckRule, Ongoing};
+use crate::shared::clock::utc_minute;
+use crate::shared::text::escape_unprintable;
 
 pub struct Session<'a> {
     pub checks: &'a JobChecks,
@@ -34,9 +36,36 @@ impl Session<'_> {
         units.collect()
     }
 
+    pub fn ongoing(&self) -> Vec<Ongoing> {
+        let now = self.runner.clock.now();
+        let rules = self.checks.rules.iter();
+        rules.flat_map(|rule| rule.ongoing(now)).collect()
+    }
+
+    pub fn tell_ongoing(&self, output: &mut Output) {
+        for Ongoing { job, unit, failing } in self.ongoing() {
+            output.say(&format!(
+                "이어지는 고장: {} {unit} ({}): {}부터 {}번 연속 실패했습니다. {}",
+                failing.scope.rule().name(),
+                escape_unprintable(&failing.code),
+                utc_minute(failing.since),
+                failing.consecutive,
+                hint(&failing.code, job, &unit)
+            ));
+        }
+    }
+
     pub fn tell_failure(&self, unit: &Unit, code: &str, output: &mut Output) {
         let hint = hint(code, self.checks.job, unit.scope.unit());
         output.say(&format!("실패: {} ({code}): {hint}", unit.label()));
+    }
+
+    pub fn warn_of_failure(&self, unit: &Unit, code: &str, output: &mut Output) {
+        let hint = hint(code, self.checks.job, unit.scope.unit());
+        output.say(&format!(
+            "경고: {}: 다음 `run`부터 실패합니다 ({code}): {hint}",
+            unit.label()
+        ));
     }
 
     pub fn tell_failures(&self, failures: &[UnitFailure], output: &mut Output) {
