@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 static REPO: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$").expect("valid pattern")
+    Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9._-]{1,100}$").expect("valid pattern")
 });
 
 const MAX_ID_CHARS: usize = 128;

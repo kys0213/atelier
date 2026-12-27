@@ -130,6 +130,7 @@ fn malformed_values_are_rejected_before_writing() {
     let long = "a".repeat(129);
     for (key, value) in [
         ("repos", "-org/app"),
+        ("repos", "_org/app"),
         ("repos", "example-org/.."),
         ("repos", "example-org/."),
         ("repos", "example org/app"),
@@ -155,6 +156,13 @@ fn malformed_values_are_rejected_before_writing() {
         3
     );
     assert!(!home.path().exists());
+}
+
+#[test]
+fn an_owner_name_may_contain_an_underscore() {
+    let home = Home::new();
+    assert_eq!(home.code(&["set", "repos", "octocat_example/app"]), 0);
+    assert_eq!(home.run(&["get", "repos"]).stdout, "octocat_example/app\n");
 }
 
 #[test]
