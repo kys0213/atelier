@@ -130,7 +130,8 @@ impl AtelierHome {
         })
     }
 
-    /// `schema` is the highest version this binary understands.
+    /// `name` is a path of at most one folder. `schema` is the highest version
+    /// this binary understands.
     pub fn document(&self, name: &str, schema: u64) -> Document {
         Document {
             folder: self.folder.clone(),
@@ -182,7 +183,7 @@ impl Document {
         wait: Duration,
         change: impl FnOnce(&mut Map<String, Value>) -> Result<T, E>,
     ) -> Result<Updated<T>, E> {
-        self.prepare_folder().map_err(io_error(&self.folder))?;
+        self.prepare_folders()?;
         let (target, _lock) = lock_target(|| self.target(), wait)?;
         self.update_target(&target, change)
     }
@@ -238,19 +239,14 @@ impl Document {
         }
     }
 
-    fn prepare_folder(&self) -> io::Result<()> {
-        match DirBuilder::new().mode(0o700).create(&self.folder) {
-            Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
-            _ => {}
+    fn prepare_folders(&self) -> Result<(), StoreError> {
+        prepare_folder(&self.folder).map_err(io_error(&self.folder))?;
+        match self.path.parent() {
+            Some(folder) if folder != self.folder => {
+                prepare_folder(folder).map_err(io_error(folder))
+            }
+            _ => Ok(()),
         }
-        let metadata = fs::metadata(&self.folder)?;
-        if !metadata.is_dir() {
-            return Err(ErrorKind::NotADirectory.into());
-        }
-        if metadata.permissions().mode() & 0o777 != 0o700 {
-            fs::set_permissions(&self.folder, Permissions::from_mode(0o700))?;
-        }
-        Ok(())
     }
 
     fn target(&self) -> Result<Target, StoreError> {
@@ -271,6 +267,21 @@ impl Document {
             content => Ok(content),
         }
     }
+}
+
+fn prepare_folder(folder: &Path) -> io::Result<()> {
+    match DirBuilder::new().mode(0o700).create(folder) {
+        Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    let metadata = fs::metadata(folder)?;
+    if !metadata.is_dir() {
+        return Err(ErrorKind::NotADirectory.into());
+    }
+    if metadata.permissions().mode() & 0o777 != 0o700 {
+        fs::set_permissions(folder, Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 /// The real file behind a document. `linked` is decided together with `path`,
@@ -468,7 +479,7 @@ mod tests {
             let document = AtelierHome::new(Some(home.path().into()))
                 .unwrap()
                 .document("config.json", 1);
-            document.prepare_folder().unwrap();
+            document.prepare_folders().unwrap();
             Fixture {
                 _home: home,
                 document,

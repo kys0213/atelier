@@ -471,3 +471,30 @@ fn only_a_first_write_reports_a_new_file() {
     assert_eq!(update("octocat"), Some(fx.path()));
     assert_eq!(update("hubot"), None);
 }
+
+#[test]
+fn a_document_in_a_subfolder_is_as_private_as_the_others() {
+    let fx = Fixture::new();
+    let home = AtelierHome::new(Some(fx.home.path().into())).unwrap();
+    let document = home.document("state/intake.json", 1);
+    let state = fx.folder().join("state");
+    let put = |value: u64| {
+        document.update(SHORT, |content| {
+            content.insert("gen".into(), value.into());
+            Ok::<_, StoreError>(())
+        })
+    };
+
+    put(1).unwrap();
+    assert_eq!((mode(&fx.folder()), mode(&state)), (0o700, 0o700));
+    chmod(&state, 0o755);
+    put(2).unwrap();
+    assert_eq!(mode(&state), 0o700);
+
+    fs::remove_dir_all(&state).unwrap();
+    fs::write(&state, "mine").unwrap();
+    match put(3) {
+        Err(StoreError::Io { path, .. }) => assert_eq!(path, state),
+        other => panic!("{other:?}"),
+    }
+}
