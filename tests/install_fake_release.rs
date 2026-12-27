@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 pub const SCRIPT: &str = include_str!("../install.sh");
 pub const LINUX_ASSET: &str = "atelier-x86_64-unknown-linux-musl.tar.gz";
 pub const MAC_ASSET: &str = "atelier-aarch64-apple-darwin.tar.gz";
-pub const ORDER: &str = "0.68.1 이상";
 
 const HUP: i32 = 1;
 const INT: i32 = 2;
@@ -344,7 +343,6 @@ impl Sandbox {
         let run = self.run(args);
         assert_eq!(run.code, Some(0), "{run}");
         assert_eq!(run.stderr, "", "{run}");
-        assert_eq!(run.stdout.matches(ORDER).count(), 1, "{run}");
         run
     }
 

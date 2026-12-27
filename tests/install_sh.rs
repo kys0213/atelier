@@ -5,6 +5,8 @@ use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::process::Command;
 
+const ORDER: &str =
+    "atelier 플러그인을 쓰고 있다면 0.68.1 이상으로 갱신한 뒤 최신 atelier 를 설치하세요.";
 const NO_GH: &str = "attestation 은 확인하지 않았습니다: `gh` 가 없습니다.";
 
 fn gh(signed_in: bool, verified: bool) -> String {
@@ -29,6 +31,7 @@ fn installs_the_latest_version_into_an_empty_home() {
         out.shows("설치했습니다: atelier 1.2.3");
         out.shows(NO_GH);
         out.shows("status of 1.2.3");
+        out.hides("0.68.1 이상");
         assert_eq!(s.installed(), "atelier 1.2.3\n");
         assert_eq!(s.files(), ["atelier"]);
         let mode = fs::metadata(s.dest()).unwrap().permissions().mode();
@@ -227,7 +230,6 @@ fn does_not_move_anything_when_a_directory_appeared_during_the_download() {
     });
 }
 
-
 #[test]
 fn replaces_a_link_to_a_file_but_not_the_file() {
     in_each_shell(|s| {
@@ -304,6 +306,33 @@ fn a_binary_that_does_not_run_changes_nothing() {
 }
 
 #[test]
+fn the_reason_a_binary_does_not_run_is_shown() {
+    in_each_shell(|s| {
+        let binary = "#!/bin/sh\necho 'missing library' >&2\nexit 1\n";
+        s.publish_binary("1.0.0", LINUX_ASSET, binary);
+        s.fails(&["1.0.0"]).reports("missing library");
+
+        s.publish("1.0.0");
+        s.command("chmod", "exec \"$root/tools/chmod\" 644 \"$2\"");
+        let error = s.fails(&["1.0.0"]);
+        error.reports("ermission denied");
+        error.reports("noexec");
+    });
+}
+
+#[test]
+fn a_full_disk_is_not_reported_as_a_network_problem() {
+    in_each_shell(|s| {
+        s.publish_latest("1.0.0");
+        s.during_download(LINUX_ASSET, "exit 23");
+        let error = s.fails(&[]);
+        error.reports("디스크");
+        assert!(!error.stderr.contains("네트워크"), "{error}");
+        assert!(names(&s.home_dir()).is_empty());
+    });
+}
+
+#[test]
 fn a_missing_asset_changes_nothing() {
     assert_nothing_changes("내려받지 못했습니다", |s| {
         fs::remove_file(s.release_dir("1.0.0").join(LINUX_ASSET)).unwrap();
@@ -331,9 +360,10 @@ fn a_failing_mv_changes_nothing() {
 
 #[test]
 fn a_failed_attestation_changes_nothing() {
-    assert_nothing_changes("attestation 을 확인하지 못했습니다", |s| {
-        s.command("gh", &gh(true, false));
-    });
+    assert_nothing_changes(
+        "attestation 검증에 실패했거나 GitHub 에 연결하지 못했습니다",
+        |s| s.command("gh", &gh(true, false)),
+    );
 }
 
 #[test]
@@ -356,7 +386,6 @@ fn a_binary_is_never_run_before_its_attestation_is_verified() {
         assert!(trace.exists());
     });
 }
-
 
 #[test]
 fn an_install_folder_that_cannot_be_made_is_an_error() {
@@ -544,6 +573,7 @@ fn a_failing_status_does_not_change_the_result() {
         for _ in ["installed", "unchanged"] {
             let out = s.succeeds(&[]);
             out.shows("옛 플러그인을 확인하지 못했습니다.");
+            out.shows(ORDER);
             out.hides("partial");
         }
     });
@@ -634,7 +664,6 @@ fn root_installs_only_into_a_home_that_root_owns() {
         assert_eq!(s.installed(), "atelier 1.0.0\n");
     });
 }
-
 
 #[test]
 fn uses_shasum_without_sha256sum_and_fails_without_both() {

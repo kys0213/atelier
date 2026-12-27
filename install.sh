@@ -127,7 +127,7 @@ refuse_directory() {
 }
 
 version_of() {
-  shown=$("$1" --version 2>/dev/null) || return 1
+  shown=$("$1" --version) || return 1
   case $shown in
     "atelier "*) shown=${shown#atelier } ;;
     *) return 1 ;;
@@ -139,7 +139,7 @@ version_of() {
 # 파일이 없으면 아무것도 출력하지 않고, 버전을 읽을 수 없으면 ? 를 출력한다.
 installed_version() {
   if [ -e "$dest" ] || [ -L "$dest" ]; then
-    version_of "$dest" || printf '?'
+    version_of "$dest" 2>/dev/null || printf '?'
   fi
 }
 
@@ -235,9 +235,16 @@ say_unchanged() {
 
 download() {
   url=$RELEASES/download/v$target/$1
-  fetch -L -o "$work/$1" "$url" ||
-    die "내려받지 못했습니다: $url
+  fetch -L -o "$work/$1" "$url"
+  case $? in
+    0) ;;
+    # curl 은 받은 내용을 파일에 쓰지 못하면 23 으로 끝난다.
+    23) die "내려받은 내용을 $dir 에 쓰지 못했습니다. 디스크의 남은 공간을 확인하세요." ;;
+    *)
+      die "내려받지 못했습니다: $url
 네트워크를 확인하고, 버전 $target 이(가) $RELEASES 에 있는지 확인하세요."
+      ;;
+  esac
 }
 
 check_sha256() {
@@ -267,7 +274,7 @@ check_attestation() {
     say "attestation 을 확인했습니다."
   else
     cat "$work/gh" >&2
-    die "attestation 을 확인하지 못했습니다. 설치하지 않았습니다."
+    die "attestation 검증에 실패했거나 GitHub 에 연결하지 못했습니다. 설치하지 않았습니다."
   fi
 }
 
@@ -277,7 +284,9 @@ unpack() {
   binary=${work##*/.}
   tar -xzOf "$work/$asset" atelier >"$work/$binary" || die "$asset 의 압축을 풀지 못했습니다."
   chmod 755 "$work/$binary" || die "실행 권한을 줄 수 없습니다."
-  unpacked=$(version_of "$work/$binary") || die "내려받은 atelier 를 실행할 수 없습니다. 설치하지 않았습니다."
+  unpacked=$(version_of "$work/$binary") ||
+    die "내려받은 atelier 를 실행할 수 없습니다. 설치하지 않았습니다.
+위에 Permission denied 가 있으면 $dir 이(가) 실행을 막는(noexec) 파일 시스템인지 확인하세요."
   [ "$unpacked" = "$target" ] ||
     die "내려받은 atelier 의 버전이 $target 이(가) 아니라 $unpacked 입니다. 설치하지 않았습니다."
 }
@@ -338,13 +347,9 @@ report_old_plugin() {
   if report=$("$dest" status 2>/dev/null); then
     say "$report"
   else
-    report=
     say "옛 플러그인을 확인하지 못했습니다."
+    say "atelier 플러그인을 쓰고 있다면 0.68.1 이상으로 갱신한 뒤 최신 atelier 를 설치하세요."
   fi
-  case $report in
-    *"0.68.1 이상"*) ;;
-    *) say "atelier 플러그인을 쓰면 플러그인을 0.68.1 이상으로 갱신한 뒤 atelier 1.0.0 을 설치하세요." ;;
-  esac
 }
 
 main() {
