@@ -8,11 +8,13 @@ use crate::git::core::git::{GitService, OriginHeadWarmer};
 use crate::git::core::github::RepoDefaultBranch;
 use crate::git::core::guard_command::{mentions_guard, plain_guard, Form, GuardCommand};
 use crate::git::core::installed_cli::InstalledCli;
+use crate::git::core::repo_layout::repository_above;
 use crate::git::types::{
     CmdResult, DetectedBranch, GuardChange, GuardSetupOutput, GuardTargetKind, HookScope,
     InvalidTimeout, OnFailure, OtherSettings,
 };
 use serde_json::{json, Value};
+use std::path::Path;
 
 const HOOK_TYPE: &str = "PreToolUse";
 
@@ -56,6 +58,10 @@ fn set_up(deps: &GuardSetupDeps, input: &GuardSetupInput) -> Result<GuardSetupOu
              - 설치: https://github.com/kys0213/atelier 의 설치 절을 따르세요.\n\
              - 다른 곳에 설치했으면 링크를 두세요: mkdir -p ~/.local/bin && ln -s <설치한 파일의 절대 경로> ~/.local/bin/atelier"
         ));
+    }
+
+    if input.scope == HookScope::Project && !input.existing_only {
+        refuse_below_the_top(Path::new(&input.project_dir))?;
     }
 
     let origin_head_warmed = (!input.existing_only).then(|| deps.warmer.warm_origin_head());
@@ -106,6 +112,23 @@ fn set_up(deps: &GuardSetupDeps, input: &GuardSetupInput) -> Result<GuardSetupOu
         invalid_timeouts,
         dry_run: input.dry_run,
     })
+}
+
+/// Claude Code reads the project settings of the folder it is opened in, and not
+/// those of the folders above.
+fn refuse_below_the_top(project_dir: &Path) -> Result<(), String> {
+    let Some(top) = repository_above(project_dir) else {
+        return Ok(());
+    };
+    Err(format!(
+        "{} 는 저장소의 최상위 폴더가 아니라서 guard 를 등록하지 않았습니다.\n\
+         저장소의 최상위: {}\n\
+         Claude Code 는 프로젝트 설정을 연 폴더의 .claude/settings.json 에서 읽습니다.\n\
+         - 최상위 폴더에서 Claude Code 를 열면: --project-dir 에 최상위를 넘겨 다시 실행하세요.\n\
+         - 하위 폴더에서 Claude Code 를 열면: --scope user 로 개인 설정에 등록하세요.",
+        project_dir.display(),
+        top.display()
+    ))
 }
 
 fn detect_branch(deps: &GuardSetupDeps) -> Option<DetectedBranch> {

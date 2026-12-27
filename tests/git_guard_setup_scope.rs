@@ -1,0 +1,242 @@
+//! Where `setup guard` writes, and what it leaves alone, over the real binary.
+
+mod fake_command;
+
+use fake_command::add_command;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+/// `repo` is a clone whose remote has `trunk` as its default branch. `gh` prints
+/// what is in `gh-branch` and fails without that file.
+struct Machine {
+    root: PathBuf,
+    env: Vec<(String, String)>,
+    _folder: tempfile::TempDir,
+}
+
+struct Outcome {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+impl Outcome {
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.stdout).unwrap_or_else(|_| panic!("no JSON: {}", self.stderr))
+    }
+
+    fn assert_refused(&self, parts: &[&str]) {
+        assert_eq!(
+            (self.code, self.stdout.as_str()),
+            (1, ""),
+            "{}",
+            self.stderr
+        );
+        for part in parts {
+            assert!(self.stderr.contains(part), "no {part:?} in {}", self.stderr);
+        }
+    }
+}
+
+impl Machine {
+    fn new() -> Self {
+        let folder = tempfile::TempDir::new().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        for dir in ["bin", "home/.local/bin", "plain"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let atelier = root.join("home/.local/bin/atelier");
+        symlink(env!("CARGO_BIN_EXE_atelier"), atelier).unwrap();
+        let gh = format!("cat '{}'", root.join("gh-branch").display());
+        add_command(&root.join("bin/gh"), &gh);
+        let machine = Machine {
+            root,
+            env: Vec::new(),
+            _folder: folder,
+        };
+        machine.sh(
+            "git init -q -b trunk source && cd source && \
+             git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init && \
+             cd .. && git clone -q source repo && git -C repo remote set-head origin --delete && \
+             mkdir -p repo/sub/deep",
+            ".",
+        );
+        machine
+    }
+
+    fn at(&self, rel: &str) -> PathBuf {
+        self.root.join(rel)
+    }
+
+    /// Nothing is inherited: a variable of the developer, such as
+    /// `CLAUDE_CONFIG_DIR` or `GIT_DIR`, would lead out of the test folder.
+    fn isolated(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+        let path = std::env::var("PATH").unwrap();
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .env("HOME", self.at("home"))
+            .env("PATH", format!("{}:{path}", self.at("bin").display()))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null");
+        command
+    }
+
+    fn sh(&self, script: &str, folder: &str) {
+        let status = self
+            .isolated("/bin/sh")
+            .args(["-c", script])
+            .current_dir(self.at(folder))
+            .status()
+            .unwrap();
+        assert!(status.success(), "{script}");
+    }
+
+    fn setup(&self, project: &str, args: &[&str]) -> Outcome {
+        let Output {
+            status,
+            stdout,
+            stderr,
+        } = self
+            .isolated(env!("CARGO_BIN_EXE_atelier"))
+            .envs(self.env.iter().map(|(name, value)| (name, value)))
+            .current_dir(self.at("plain"))
+            .args(["git", "setup", "guard", "--project-dir"])
+            .arg(self.at(project))
+            .args(args)
+            .output()
+            .unwrap();
+        Outcome {
+            code: status.code().unwrap(),
+            stdout: String::from_utf8(stdout).unwrap(),
+            stderr: String::from_utf8(stderr).unwrap(),
+        }
+    }
+
+    /// Registers `commands` for `Write|Edit` in the settings file at `rel`.
+    fn register(&self, rel: &str, commands: &[&str]) {
+        let hooks: Vec<Value> = commands
+            .iter()
+            .map(|command| json!({ "type": "command", "command": command }))
+            .collect();
+        let settings =
+            json!({ "hooks": { "PreToolUse": [{ "matcher": "Write|Edit", "hooks": hooks }] } });
+        std::fs::create_dir_all(self.at(rel).parent().unwrap()).unwrap();
+        std::fs::write(self.at(rel), settings.to_string()).unwrap();
+    }
+
+    fn commands(&self, rel: &str) -> Vec<String> {
+        let settings = std::fs::read(self.at(rel)).unwrap();
+        let settings: Value = serde_json::from_slice(&settings).unwrap();
+        let groups = settings["hooks"]["PreToolUse"].as_array().unwrap();
+        groups
+            .iter()
+            .flat_map(|group| group["hooks"].as_array().unwrap())
+            .map(|hook| hook["command"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// Every file below the test folder with its content, and every link.
+    fn snapshot(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        fn visit(folder: &Path, found: &mut BTreeMap<PathBuf, Vec<u8>>) {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_symlink() {
+                    found.insert(path, b"link".to_vec());
+                } else if path.is_dir() {
+                    found.insert(path.clone(), b"folder".to_vec());
+                    visit(&path, found);
+                } else {
+                    let content = std::fs::read(&path).unwrap();
+                    found.insert(path, content);
+                }
+            }
+        }
+        let mut found = BTreeMap::new();
+        visit(&self.root, &mut found);
+        found
+    }
+}
+
+const PROJECT: [&str; 2] = ["--scope", "project"];
+const USER: [&str; 2] = ["--scope", "user"];
+
+fn and<'a>(scope: [&'a str; 2], more: &[&'a str]) -> Vec<&'a str> {
+    [&scope, more].concat()
+}
+
+// ---- a folder below the top of a repository ----
+
+#[test]
+fn a_project_registration_below_the_top_is_refused_before_anything_changes() {
+    let machine = Machine::new();
+    machine.sh("git init -q sub/deep/own && mkdir sub/deep/own/in", "repo");
+    symlink(machine.at("repo/sub"), machine.at("link-to-sub")).unwrap();
+    let before = machine.snapshot();
+    for (folder, top) in [
+        ("repo/sub", "repo"),
+        ("repo/sub/deep", "repo"),
+        ("repo/sub/missing", "repo"),
+        ("link-to-sub", "repo"),
+        ("repo/sub/deep/own/in", "repo/sub/deep/own"),
+    ] {
+        let top = format!("{}\n", machine.at(top).display());
+        for more in [&[][..], &["--dry-run"]] {
+            machine.setup(folder, &and(PROJECT, more)).assert_refused(&[
+                &top,
+                "--scope user",
+                "--project-dir",
+            ]);
+        }
+    }
+    assert_eq!(machine.snapshot(), before);
+}
+
+#[test]
+fn the_top_of_any_checkout_and_a_plain_folder_are_registered() {
+    let machine = Machine::new();
+    machine.sh(
+        "git worktree add -q ../worktree && \
+         git -c protocol.file.allow=always submodule --quiet add ../source module && \
+         ln -s \"$PWD\" ../link-to-top && ln -s \"$PWD/../plain\" sub/link-out",
+        "repo",
+    );
+    for folder in [
+        "repo",
+        "repo/",
+        "repo/sub/..",
+        "worktree",
+        "repo/module",
+        "link-to-top",
+        "plain",
+        "repo/sub/link-out",
+    ] {
+        let settings = machine.at(folder).join(".claude/settings.json");
+        let _ = std::fs::remove_file(&settings);
+        let done = machine.setup(folder, &PROJECT);
+        assert_eq!(done.code, 0, "{folder}: {}", done.stderr);
+        assert!(settings.is_file(), "{folder}");
+        let written = std::fs::read(&settings).unwrap();
+        assert_eq!(machine.setup(folder, &PROJECT).json()["changes"], json!([]));
+        assert_eq!(std::fs::read(&settings).unwrap(), written, "{folder}");
+    }
+}
+
+#[test]
+fn below_the_top_an_update_and_the_user_scope_still_work() {
+    let machine = Machine::new();
+    machine.register(
+        "repo/sub/.claude/settings.json",
+        &["atelier git guard write"],
+    );
+    let updated = machine.setup("repo/sub", &and(PROJECT, &["--existing-only"]));
+    assert_eq!(updated.code, 0, "{}", updated.stderr);
+    assert_eq!(updated.json()["changes"].as_array().unwrap().len(), 1);
+
+    let user = machine.setup("repo/sub", &USER);
+    assert_eq!(user.code, 0, "{}", user.stderr);
+    assert_eq!(machine.commands("home/.claude/settings.json").len(), 2);
+}

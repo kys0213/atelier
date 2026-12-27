@@ -77,7 +77,9 @@ pub enum Commands {
 pub enum SetupCommand {
     /// Register the write/commit guard hooks and bring older registrations up to date
     Guard {
-        /// Repository the guards protect — anchors warm-up and detection
+        /// Repository the guards protect — anchors warm-up and detection. To add
+        /// guards to `--scope project` it must be the top folder of a repository
+        /// or in none
         #[arg(long = "project-dir")]
         project_dir: String,
         /// Settings file to write: `user` (`$HOME/.claude`) or `project`

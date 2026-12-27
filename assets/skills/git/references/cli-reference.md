@@ -101,6 +101,7 @@ Write/Edit·Commit guard 2종의 감지·마이그레이션·등록을 한 번�
 수행 순서:
 
 0. `$HOME/.local/bin/atelier --version` 이 성공하는지 확인한다. 실패하거나 `HOME` 이 없거나 절대 경로가 아니면 아무것도 바꾸지 않고 exit 1 로 끝난다.
+   `--scope project` 로 새로 등록할 때 project-dir 가 저장소의 최상위가 아니면, 최상위 경로를 알리고 아무것도 바꾸지 않은 채 exit 1 로 끝난다(`--dry-run` 포함). Claude Code 는 프로젝트 설정을 연 폴더의 `.claude/settings.json` 에서 읽기 때문이다. worktree·submodule 의 최상위, 최상위를 가리키는 심볼릭 링크, git 저장소가 아닌 폴더는 등록한다. `--existing-only` 는 하위 폴더에서도 동작한다.
 1. `git remote set-head origin --auto` (project-dir 기준) — `origin/HEAD` warm-up. 실패해도 계속 진행하고
    `originHeadWarmed: false` 로 보고한다.
 2. 기본 브랜치 감지 — `gh repo view --json defaultBranchRef` → 실패 시 readonly 감지. 값이 없거나 공백이면

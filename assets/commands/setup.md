@@ -70,6 +70,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/ensure-binary.sh"
    ```
    - `changes` 에 `before` 가 있는 항목이 있으면 이미 켠 guard 를 바꾸는 것입니다. `before` 와 `after` 를 보여 주고 AskUserQuestion 으로 동의를 받습니다. 동의하지 않거나 물을 수 없으면 등록하지 않습니다.
    - `--scope project` 로 등록할 때는 항상 먼저 묻습니다. `.claude/settings.json` 을 커밋하면 팀원에게도 적용되기 때문입니다. **`~/.local/bin/atelier` 가 없는 팀원은 경고만 보고 보호 없이 계속 작업합니다. atelier 를 다른 위치에 설치한 팀원도 같습니다. 설치한 CLI 가 고장 난 팀원은 편집과 Bash 가 막힙니다.** 이 내용을 함께 알립니다.
+   - `--scope project` 의 `--project-dir` 가 저장소의 하위 폴더면 아무것도 바꾸지 않고 exit 1 로 끝납니다. `--dry-run` 도 같습니다. 오류에 나온 저장소의 최상위와 함께 두 방법을 알리고 고르게 합니다: Claude Code 를 최상위에서 열면 최상위를 `--project-dir` 로 넘겨 다시 실행하고, 하위 폴더에서 열면 `--scope user` 로 등록합니다.
 
    그다음 `--dry-run` 을 빼고 실행합니다:
    ```bash
@@ -221,6 +222,7 @@ alias git-utils='atelier git'
 
 - **Claude Code 2.1.295 미만은 시간 초과를 막지 못합니다.** `onFailure` 설정을 모르기 때문입니다. 다른 실패는 막습니다.
 - **다른 프로젝트의 옛 등록은 그대로입니다.** 현재 프로젝트와 개인 설정만 봅니다. 프로젝트마다 `/atelier:update` 를 실행합니다.
+- **하위 폴더에서 Claude Code 를 여는 사용자는 프로젝트 설정에 새로 등록할 수 없습니다.** Claude Code 는 프로젝트 설정을 연 폴더의 `.claude/settings.json` 에서 읽으므로, 저장소의 최상위에 등록한 guard 는 하위 폴더에서 연 세션에 적용되지 않습니다. 개인 설정에 등록합니다.
 - **`HOME` 이 다른 환경**(devcontainer, 클라우드 세션 등)에는 그 환경의 `~/.local/bin/atelier` 가 필요합니다. 없으면 프로젝트 설정은 경고하고 진행하고, 개인 설정을 그 환경에 복사했으면 막습니다.
 - **`CLAUDE_CONFIG_DIR` 을 쓰면** `--scope user` 등록이 적용되지 않습니다. setup 은 `~/.claude/settings.json` 에 쓰지만 Claude Code 는 그 폴더의 `settings.json` 을 읽습니다.
 
@@ -242,6 +244,9 @@ EOF
 **설치한 CLI 를 실행하지 못하는 경우** (`Error: ...` 에 `~/.local/bin/atelier` 가 나옴):
 - guard 를 등록하지 않고 exit 1 로 끝납니다. 등록하면 모든 편집이 막히기 때문입니다. Step 0 을 다시 실행하도록 안내합니다
 - 오류에 `HOME` 이 나오면 환경 변수 `HOME` 이 없거나 절대 경로가 아닌 것입니다. 아무것도 실행하지 않고 끝났습니다. `HOME` 을 바로잡고 다시 실행하도록 안내합니다
+
+**저장소의 하위 폴더에서 `--scope project` 로 실행한 경우** (`Error: ...` 에 "최상위 폴더가 아니라서" 가 나옴):
+- 아무것도 바꾸지 않고 exit 1 로 끝납니다. Step 2a 의 3번에 적은 두 방법을 알립니다. 사용자가 고르기 전에 다른 폴더나 범위로 등록하지 않습니다
 
 **ensure-binary 실패 (cargo 미설치 등):**
 - 이후 Step 을 중단하고 Rust toolchain 설치를 안내합니다 (`rustup`)
