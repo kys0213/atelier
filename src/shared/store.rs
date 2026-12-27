@@ -144,12 +144,27 @@ impl AtelierHome {
         }
     }
 
+    /// Held until it is dropped or the process ends. It is apart from the locks
+    /// of the documents.
+    pub fn lock(&self, name: &str, wait: Duration) -> Result<Lock, StoreError> {
+        prepare_folder(&self.folder).map_err(io_error(&self.folder))?;
+        let path = self.folder.join(format!("{name}.lock"));
+        let file = lock_file(path, Instant::now() + wait)?;
+        Ok(Lock { _file: file })
+    }
+
     pub fn stamp(&self, folder: &str, name: &str) -> Stamp {
         Stamp {
             folder: self.folder.clone(),
             path: self.folder.join(folder).join(name),
         }
     }
+}
+
+#[must_use]
+#[derive(Debug)]
+pub struct Lock {
+    _file: File,
 }
 
 /// An empty file that records a time as its modification time.
@@ -362,7 +377,10 @@ fn lock_target(
 /// The lock lasts as long as the returned file is open. The lock file stays
 /// behind: deleting it would let two processes lock different inodes.
 fn lock(target: &Path, deadline: Instant) -> Result<File, StoreError> {
-    let path = own_file(target, "lock");
+    lock_file(own_file(target, "lock"), deadline)
+}
+
+fn lock_file(path: PathBuf, deadline: Instant) -> Result<File, StoreError> {
     let file = OpenOptions::new()
         .write(true)
         .create(true)

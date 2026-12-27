@@ -479,3 +479,24 @@ fn every_failure_has_its_code_and_class() {
         assert_eq!((failure.code.as_str(), failure.class), (code, class));
     }
 }
+
+#[test]
+fn the_login_is_one_word_or_a_failure() {
+    let saying = |answer: &str| {
+        let fx = Fixture::new(ANSWER);
+        std::fs::write(fx.at("bin/-.json"), answer).unwrap();
+        fx
+    };
+    let fx = saying("octo-cat\n");
+    assert_eq!(fx.gh().login(&ample()), Ok("octo-cat".to_string()));
+    assert_eq!(
+        fx.read("bin/gh.args"),
+        "api\n--hostname=github.com\n--jq=.login\nuser\n"
+    );
+    for answer in ["", "\n", "null value", "a\nb", "-x", "\u{1b}[2J"] {
+        let found = saying(answer).gh().login(&ample());
+        assert_eq!(found, Err(GhError::UnexpectedFormat), "{answer:?}");
+    }
+    let refused = Fixture::new("echo 'gh auth login' >&2; exit 4");
+    assert_eq!(refused.gh().login(&ample()), Err(GhError::Auth));
+}

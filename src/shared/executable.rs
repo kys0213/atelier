@@ -3,7 +3,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-const PATH_WHEN_UNSET: &str = "/usr/bin:/bin";
+pub const PATH_WHEN_UNSET: &str = "/usr/bin:/bin";
 
 /// A program and the PATH to start it with. `#!/usr/bin/env` and the program
 /// itself look other programs up in that PATH.

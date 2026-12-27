@@ -1,0 +1,833 @@
+//! `ade plugin install` with Orca, GitHub and the installed program in memory.
+
+mod ade_support;
+
+use ade_support::orca::{bot, exited, Fault, Killed, World};
+use ade_support::{unrelated, AT};
+use atelier::ade::commands::install::{run, Call, Mode, Options};
+use atelier::ade::commands::output::{Ask, Output};
+use atelier::ade::core::install::Installer;
+use atelier::ade::core::outside::{Action, End};
+use atelier::ade::core::texts::texts;
+use atelier::config::core::key::Job;
+use atelier::sources::gh::GhError;
+use atelier::sources::orca::Automation;
+use serde_json::{json, Value};
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
+
+const REPO: &str = "example-org/app";
+const INTAKE: Job = Job::Intake;
+const HEALTH: Job = Job::Health;
+
+/// Gives the answers in turn, and acts on the world before each.
+struct Answers<'a> {
+    given: Vec<&'a str>,
+    before: &'a dyn Fn(),
+}
+
+impl Ask for Answers<'_> {
+    fn answer(&mut self) -> Option<String> {
+        (self.before)();
+        (!self.given.is_empty()).then(|| self.given.remove(0).to_string())
+    }
+}
+
+struct Said {
+    code: i32,
+    out: String,
+    err: String,
+}
+
+fn act(world: &World, options: Options, answers: &mut dyn Ask) -> Said {
+    let (outside, files) = (world.outside(), world.files());
+    let call = Call {
+        installer: Installer {
+            outside: &outside,
+            files: &files,
+        },
+        options,
+        gh: Some(PathBuf::from("/opt/tools/gh")),
+        orca: Some(PathBuf::from("/opt/tools/orca")),
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run(&call, answers, &mut Output::new(&mut out, &mut err));
+    let text = |bytes| String::from_utf8(bytes).unwrap();
+    Said {
+        code,
+        out: text(out),
+        err: text(err),
+    }
+}
+
+fn options(mode: Mode, repos: &[&str], bot: Option<&str>) -> Options {
+    Options {
+        mode,
+        bot: bot.map(str::to_string),
+        repos: repos.iter().map(|repo| repo.to_string()).collect(),
+    }
+}
+
+fn answering(world: &World, options: Options, given: &[&str]) -> Said {
+    let mut answers = Answers {
+        given: given.to_vec(),
+        before: &|| {},
+    };
+    act(world, options, &mut answers)
+}
+
+fn apply(world: &World, repos: &[&str], bot: Option<&str>) -> Said {
+    answering(world, options(Mode::Apply, repos, bot), &[])
+}
+
+fn shown(world: &World, repos: &[&str], bot: Option<&str>) -> Said {
+    answering(world, options(Mode::Show, repos, bot), &[])
+}
+
+/// A world with both automations on.
+fn ready() -> World {
+    let world = World::new();
+    let said = apply(&world, &[REPO], None);
+    assert_eq!(said.code, 0, "{}", said.out);
+    world.changes();
+    world
+}
+
+fn enabled(world: &World) -> Vec<(String, bool)> {
+    let automations = world.automations.borrow();
+    let states = automations.iter().map(|a| (a.name.clone(), a.enabled));
+    states.collect()
+}
+
+fn on(jobs: [bool; 2]) -> Vec<(String, bool)> {
+    let names = Job::ALL.map(|job| texts(job).name.to_string());
+    names.into_iter().zip(jobs).collect()
+}
+
+fn entry(world: &World, job: Job) -> Value {
+    world.json("install.json")["jobs"][job.name()].clone()
+}
+
+/// Everything an install can change.
+fn state(world: &World) -> (Value, Value, Vec<Automation>) {
+    (
+        world.json("config.json"),
+        world.json("install.json"),
+        world.automations.borrow().clone(),
+    )
+}
+
+#[track_caller]
+fn assert_says(said: &Said, code: i32, parts: &[&str]) {
+    assert_eq!(said.code, code, "{}{}", said.out, said.err);
+    for part in parts {
+        let all = said.out.contains(part) || said.err.contains(part);
+        assert!(all, "no {part:?} in\n{}{}", said.out, said.err);
+    }
+}
+
+#[test]
+fn a_first_install_creates_tests_and_turns_on_in_that_order() {
+    let world = World::new();
+    let said = apply(&world, &[REPO], None);
+    assert_says(&said, 0, &["atelier/intake: 켜짐", "atelier/health: 켜짐"]);
+    assert!(!said.out.contains("할 일:") && !said.out.contains("실패:"));
+    assert_eq!(
+        world.changes(),
+        [
+            "create atelier/intake",
+            "baseline intake",
+            "run intake",
+            "on auto-1",
+            "create atelier/health",
+            "run health",
+            "on auto-2",
+        ]
+    );
+    assert_eq!(
+        world.json("config.json"),
+        json!({"schema": 1, "repos": [REPO], "account": "octocat",
+               "paths": {"gh": "/opt/tools/gh", "orca": "/opt/tools/orca"},
+               "jobs": {"intake": {"bot": "bot-1"}, "health": {"bot": "bot-1"}}})
+    );
+    for (job, id) in [(INTAKE, "auto-1"), (HEALTH, "auto-2")] {
+        let entry = entry(&world, job);
+        assert_eq!(
+            (&entry["id"], &entry["claimed_at"], &entry["armed_at"]),
+            (&json!(id), &json!(AT), &json!(AT))
+        );
+        assert_eq!(entry["written"].as_object().unwrap().len(), 6);
+    }
+}
+
+#[test]
+fn the_plan_shows_everything_that_is_then_applied() {
+    let world = World::new();
+    world.automations.borrow_mut().push(Automation {
+        enabled: true,
+        ..unrelated()
+    });
+    let said = shown(&world, &[REPO], None);
+    let parts = [
+        "repos = example-org/app",
+        "account = octocat",
+        "paths.gh = /opt/tools/gh",
+        "jobs.intake.bot = bot-1 (assistant)",
+        "봇: assistant",
+        "*/10 * * * * (하루 최대 144회",
+        "0 * * * * (하루 최대 24회",
+        "봇의 권한",
+        "my review",
+        "아무것도 바꾸지 않았습니다",
+    ];
+    assert_says(&said, 0, &parts);
+    for job in Job::ALL {
+        assert!(said.out.contains(texts(job).precheck));
+        let lines = texts(job).prompt.lines();
+        lines.for_each(|line| assert!(said.out.contains(line)));
+    }
+}
+
+#[test]
+fn nothing_changes_before_a_yes() {
+    let world = World::new();
+    let ask = |given: &[&str]| answering(&world, options(Mode::Ask, &[REPO], None), given);
+    for given in [&[][..], &[""], &["n"], &["maybe"]] {
+        assert_says(&ask(given), 1, &["계속할까요? [y/N]", "바꾸지 않았습니다"]);
+    }
+    assert_says(&shown(&world, &[REPO], None), 0, &["바꾸지 않았습니다"]);
+    assert_eq!(world.changes(), [""; 0]);
+    assert!(!world.path("").exists());
+    assert_says(&ask(&["y"]), 0, &["atelier/intake: 켜짐"]);
+}
+
+#[test]
+fn a_second_install_has_nothing_to_do_and_does_not_ask() {
+    let world = ready();
+    let before = state(&world);
+    let said = answering(&world, options(Mode::Ask, &[REPO], Some("assistant")), &[]);
+    assert_says(&said, 0, &["바꿀 것이 없습니다", "atelier/intake: 켜짐"]);
+    assert_eq!((world.changes(), state(&world)), (vec![], before));
+}
+
+#[test]
+fn an_automation_that_changes_while_the_question_waits_stops_the_install() {
+    let world = World::new();
+    let before = || {
+        let mut automations = world.automations.borrow_mut();
+        automations.push(unrelated());
+    };
+    let mut answers = Answers {
+        given: vec!["y"],
+        before: &before,
+    };
+    let said = act(&world, options(Mode::Ask, &[REPO], None), &mut answers);
+    assert_says(&said, 1, &["실패:", "바꾸지 않았습니다"]);
+    assert_eq!(world.changes(), [""; 0]);
+    assert!(!world.path("config.json").exists());
+}
+
+#[test]
+fn settings_that_change_while_the_question_waits_stop_the_install() {
+    let world = World::new();
+    let theirs = json!({"schema": 1, "account": "someone"});
+    let before = || world.write("config.json", &theirs);
+    let mut answers = Answers {
+        given: vec!["y"],
+        before: &before,
+    };
+    let said = act(&world, options(Mode::Ask, &[REPO], None), &mut answers);
+    assert_says(&said, 1, &["file_changed", "바꾸지 않았습니다"]);
+    assert_eq!(world.changes(), [""; 0]);
+    assert_eq!(world.json("config.json"), theirs);
+}
+
+#[test]
+fn the_bot_comes_from_the_argument_the_settings_the_only_one_or_an_answer() {
+    let two = || {
+        let world = World::new();
+        *world.bots.borrow_mut() = vec![bot(1, "assistant"), bot(2, "helper")];
+        world
+    };
+    let bots = |world: &World| {
+        let config = world.json("config.json");
+        [INTAKE, HEALTH].map(|job| config["jobs"][job.name()]["bot"].clone())
+    };
+
+    let world = two();
+    let said = apply(&world, &[REPO], None);
+    assert_says(&said, 2, &["--bot", "assistant, helper"]);
+    assert!(!world.path("").exists());
+    let said = shown(&world, &[REPO], None);
+    assert_says(&said, 0, &["봇: 정하지 않았습니다"]);
+
+    let world = two();
+    assert_says(&apply(&world, &[REPO], Some("helper")), 0, &[]);
+    assert_eq!(bots(&world), ["bot-2", "bot-2"]);
+
+    let world = two();
+    let config =
+        json!({"schema": 1, "jobs": {"intake": {"bot": "bot-2"}, "health": {"bot": "bot-1"}}});
+    world.write("config.json", config);
+    assert_says(&apply(&world, &[REPO], None), 0, &[]);
+    assert_eq!(bots(&world), ["bot-2", "bot-1"]);
+
+    let world = two();
+    let given = ["", "0", "3", "helper", "2", "y"];
+    let said = answering(&world, options(Mode::Ask, &[REPO], None), &given);
+    assert_says(&said, 0, &["2) helper", "1부터 2까지"]);
+    assert_eq!(bots(&world), ["bot-2", "bot-2"]);
+
+    let world = two();
+    let said = answering(&world, options(Mode::Ask, &[REPO], None), &[]);
+    assert_says(&said, 1, &["바꾸지 않았습니다"]);
+}
+
+#[test]
+fn a_bot_of_the_settings_that_is_gone_is_not_replaced_silently() {
+    let world = World::new();
+    world.write(
+        "config.json",
+        json!({"schema": 1, "jobs": {"intake": {"bot": "bot-9"}}}),
+    );
+    assert_says(&apply(&world, &[REPO], None), 2, &["assistant"]);
+    assert_eq!(world.changes(), [""; 0]);
+}
+
+#[test]
+fn a_name_that_does_not_lead_to_one_bot_is_a_wrong_argument() {
+    let world = World::new();
+    *world.bots.borrow_mut() = vec![
+        bot(1, "twin"),
+        bot(2, "twin"),
+        bot(3, "-dash"),
+        bot(4, "ok"),
+    ];
+    for name in ["twin", "-dash", "nobody", ""] {
+        for mode in [Mode::Apply, Mode::Show, Mode::Ask] {
+            let said = answering(&world, options(mode, &[], Some(name)), &["y"]);
+            assert_says(&said, 2, &["고를 수 있는 봇: ok"]);
+        }
+    }
+    assert!(!world.path("").exists());
+}
+
+#[test]
+fn text_of_a_bot_cannot_reach_the_terminal() {
+    let world = World::new();
+    *world.bots.borrow_mut() = vec![bot(1, "a\u{1b}[2J"), bot(2, "b")];
+    let said = apply(&world, &[], None);
+    assert_says(&said, 2, &["a\\u{1b}[2J"]);
+    assert!(!said.err.contains('\u{1b}'));
+}
+
+#[test]
+fn without_a_usable_bot_there_is_something_to_do_first() {
+    for bots in [vec![], vec![bot(1, "-dash")]] {
+        let world = World::new();
+        *world.bots.borrow_mut() = bots;
+        assert_says(&apply(&world, &[REPO], None), 1, &["할 일:", "다시 실행"]);
+        assert!(!world.path("").exists());
+    }
+}
+
+#[test]
+fn a_repo_is_added_and_never_removed() {
+    let world = ready();
+    let said = apply(&world, &["example-org/other", "Example-Org/App"], None);
+    assert_says(
+        &said,
+        0,
+        &["example-org/app, example-org/other", "더합니다"],
+    );
+    let repos = json!(["example-org/app", "example-org/other"]);
+    assert_eq!(world.json("config.json")["repos"], repos);
+    assert_eq!(world.changes(), ["baseline intake"]);
+    assert_eq!(enabled(&world), on([true, true]));
+
+    world.fail(usize::MAX, Fault::NotDone);
+    *world.ends.borrow_mut() = Box::new(|_, _| exited(5));
+    let said = apply(&world, &["example-org/third"], None);
+    assert_says(&said, 1, &["실패:", "check baseline intake", "종료 코드 5"]);
+    assert_eq!(enabled(&world), on([true, true]));
+}
+
+#[test]
+fn without_a_repo_or_a_login_only_health_is_turned_on() {
+    type Case = (
+        &'static [&'static str],
+        Result<&'static str, GhError>,
+        &'static str,
+    );
+    let cases: [Case; 3] = [
+        (&[], Ok("octocat"), "--repo"),
+        (&[REPO], Err(GhError::Auth), "gh auth login"),
+        (&[REPO], Err(GhError::Network), "잠시 뒤"),
+    ];
+    for (repos, login, told) in cases {
+        let world = World::new();
+        *world.login.borrow_mut() = login.map(str::to_string);
+        assert_says(
+            &apply(&world, repos, None),
+            1,
+            &["할 일:", told, "다시 실행"],
+        );
+        assert_eq!(enabled(&world), on([false, true]));
+        assert_eq!(entry(&world, INTAKE)["armed_at"], Value::Null);
+
+        *world.login.borrow_mut() = Ok("octocat".to_string());
+        world.changes();
+        assert_says(&apply(&world, &[REPO], None), 0, &[]);
+        assert_eq!(enabled(&world), on([true, true]));
+        assert_eq!(
+            world.changes(),
+            ["baseline intake", "run intake", "on auto-1"]
+        );
+    }
+}
+
+#[test]
+fn a_repo_is_asked_for_when_none_is_known() {
+    let world = World::new();
+    let given = ["not a repo", REPO, "y"];
+    let said = answering(&world, options(Mode::Ask, &[], None), &given);
+    assert_says(&said, 0, &["owner/repo"]);
+    assert_eq!(world.json("config.json")["repos"], json!([REPO]));
+
+    let world = World::new();
+    let said = answering(&world, options(Mode::Ask, &[], None), &["", "y"]);
+    assert_says(&said, 1, &["할 일:"]);
+    assert_eq!(enabled(&world), on([false, true]));
+}
+
+#[test]
+fn the_account_is_filled_in_once_and_never_replaced() {
+    let world = World::new();
+    *world.login.borrow_mut() = Err(GhError::Auth);
+    let said = apply(&world, &[], None);
+    assert_says(&said, 1, &["account", "모든 새 이슈"]);
+    assert_eq!(world.json("config.json")["account"], Value::Null);
+
+    for (login, told) in [
+        (Ok("someone-else"), true),
+        (Ok("Octocat"), false),
+        (Err(GhError::Auth), false),
+    ] {
+        let world = ready();
+        *world.login.borrow_mut() = login.map(str::to_string);
+        let said = apply(&world, &[], None);
+        assert_says(&said, 0, &[]);
+        assert_eq!(said.out.contains("이 다릅니다"), told, "{}", said.out);
+        assert_eq!(world.json("config.json")["account"], "octocat");
+    }
+}
+
+#[test]
+fn another_bot_is_told_and_does_not_stop_the_rest() {
+    let world = ready();
+    world.bots.borrow_mut().push(bot(2, "helper"));
+    world.change(HEALTH, |a| a.bot.as_mut().unwrap().id = "bot-2".to_string());
+    let said = apply(&world, &["example-org/other"], Some("helper"));
+    assert_says(&said, 1, &["할 일: 등록된 봇이 --bot과 다릅니다"]);
+    assert_eq!(said.out.matches("등록된 봇이").count(), 1);
+    assert_eq!(world.changes(), ["baseline intake"]);
+    let config = world.json("config.json");
+    assert_eq!(config["jobs"]["intake"]["bot"], "bot-1");
+    assert_eq!(config["repos"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn an_automation_of_another_bot_is_not_turned_on_for_the_first_time() {
+    let world = World::new();
+    world
+        .stores
+        .set(|a| a.bot.as_mut().unwrap().id = "far".to_string());
+    for _ in 0..2 {
+        assert_says(
+            &apply(&world, &[REPO], None),
+            1,
+            &["할 일:", "봇을 바꾸세요"],
+        );
+        assert_eq!(enabled(&world), on([false, false]));
+    }
+    assert!(entry(&world, INTAKE)["id"].is_string());
+    let mut automations = world.automations.borrow_mut();
+    automations
+        .iter_mut()
+        .for_each(|a| a.bot.as_mut().unwrap().id = "bot-1".to_string());
+    drop(automations);
+    assert_says(&apply(&world, &[REPO], None), 0, &[]);
+}
+
+#[test]
+fn an_automation_is_turned_on_only_after_a_test_that_works() {
+    for code in [0, 1] {
+        let world = World::new();
+        *world.ends.borrow_mut() = Box::new(move |action, _| match action {
+            Action::Baseline => exited(0),
+            Action::Run => exited(code),
+        });
+        assert_says(&apply(&world, &[REPO], None), 0, &[]);
+    }
+    let failed = |end: fn() -> End| {
+        let world = World::new();
+        *world.ends.borrow_mut() = Box::new(move |action, job| match (action, job) {
+            (Action::Run, Job::Intake) => end(),
+            _ => exited(0),
+        });
+        let said = apply(&world, &[REPO], None);
+        assert_eq!(enabled(&world), on([false, true]));
+        assert_eq!(entry(&world, INTAKE)["armed_at"], Value::Null);
+        said
+    };
+    let said = failed(|| End::Exited {
+        code: Some(5),
+        stderr: "실패: \u{1b}reason\n".to_string(),
+    });
+    assert_says(&said, 1, &["종료 코드 5", "\\u{1b}reason"]);
+    assert_says(&failed(|| End::TimedOut), 1, &["60초"]);
+    assert_says(&failed(|| exited(2)), 1, &["종료 코드 2"]);
+}
+
+#[test]
+fn issues_that_cannot_be_marked_keep_the_automation_off() {
+    let world = World::new();
+    *world.ends.borrow_mut() = Box::new(|action, _| match action {
+        Action::Baseline => exited(5),
+        Action::Run => exited(1),
+    });
+    let said = apply(&world, &[REPO], None);
+    assert_says(&said, 1, &["check baseline intake"]);
+    assert_eq!(enabled(&world), on([false, true]));
+    assert!(!world.changes().contains(&"run intake".to_string()));
+}
+
+#[test]
+fn a_text_that_orca_only_tidied_is_told_and_goes_on() {
+    let tidy: [fn(&mut Automation); 3] = [
+        |a| a.prompt = a.prompt.replace('\n', "\r\n"),
+        |a| a.prompt += "\n\n",
+        |a| a.precheck.as_mut().unwrap().command += " ",
+    ];
+    for stores in tidy {
+        let world = World::new();
+        world.stores.set(stores);
+        assert_says(&apply(&world, &[REPO], None), 0, &["뜻은 같습니다"]);
+        world.changes();
+        assert_says(&apply(&world, &[REPO], None), 0, &["바꿀 것이 없습니다"]);
+        assert_eq!(world.changes(), [""; 0]);
+    }
+}
+
+#[test]
+fn a_text_that_orca_distorted_stays_off_and_is_known_as_ours() {
+    let distort: [fn(&mut Automation); 2] = [
+        |a| a.prompt.insert(0, 'x'),
+        |a| a.precheck.as_mut().unwrap().command.push(';'),
+    ];
+    for stores in distort {
+        let world = World::new();
+        world.stores.set(stores);
+        assert_says(&apply(&world, &[REPO], None), 1, &["실패:", "다르게 저장"]);
+        assert_eq!(enabled(&world), on([false, false]));
+        assert!(entry(&world, INTAKE)["written"].is_object());
+
+        world.stores.set(|_| {});
+        assert_says(&apply(&world, &[REPO], None), 0, &["새 글로 바꿨습니다"]);
+        assert_eq!(enabled(&world), on([true, true]));
+    }
+}
+
+#[test]
+fn an_automation_that_lost_its_mark_is_not_made_twice() {
+    let world = World::new();
+    world.stores.set(|a| a.prompt = "no mark".to_string());
+    assert_says(
+        &apply(&world, &[REPO], None),
+        1,
+        &["실패:", "auto-1", "auto-2"],
+    );
+    world.stores.set(|_| {});
+    assert_says(
+        &apply(&world, &[REPO], None),
+        1,
+        &["할 일:", "auto-1", "auto-2"],
+    );
+    assert_eq!(enabled(&world), on([false, false]));
+}
+
+#[test]
+fn an_automation_that_starts_as_on_is_turned_off() {
+    let world = World::new();
+    world.stores.set(|a| a.enabled = true);
+    assert_says(&apply(&world, &[REPO], None), 1, &["실패:", "켜진 채로"]);
+    assert_eq!(enabled(&world), on([false, false]));
+    for job in Job::ALL {
+        let entry = entry(&world, job);
+        assert!(entry["id"].is_string() && entry["armed_at"].is_null());
+    }
+    assert_says(&apply(&world, &[REPO], None), 0, &[]);
+}
+
+/// Turns the automations into ones that an older version wrote.
+fn outdate(world: &World) {
+    let mut record = world.json("install.json");
+    for job in Job::ALL {
+        world.change(job, |a| {
+            a.prompt = format!("an older prompt\n{}", texts(job).mark);
+            a.precheck.as_mut().unwrap().command = "exit 1".to_string();
+        });
+        let automations = world.automations.borrow();
+        let stored = automations.iter().find(|a| a.name == texts(job).name);
+        let known = ade_support::armed(job, stored.unwrap()).into_document();
+        let written = &known["jobs"][job.name()]["written"];
+        record["jobs"][job.name()]["written"] = written.clone();
+    }
+    world.write("install.json", record);
+}
+
+#[test]
+fn an_older_text_is_replaced_and_what_the_user_changed_stays() {
+    let world = ready();
+    outdate(&world);
+    world.change(INTAKE, |a| a.rrule = Some("theirs".to_string()));
+    world.change(HEALTH, |a| a.prompt.insert(0, 'x'));
+    let written = entry(&world, INTAKE)["written"]["schedule"].clone();
+    let said = apply(&world, &[], None);
+    assert_says(&said, 0, &["새 글로 바꿨습니다", "직접 고친"]);
+    assert_eq!(
+        world.changes(),
+        ["edit auto-1 prompt+precheck", "edit auto-2 precheck"]
+    );
+    let automations = world.automations.borrow();
+    assert_eq!(automations[0].prompt, texts(INTAKE).prompt);
+    assert_eq!(automations[0].rrule.as_deref(), Some("theirs"));
+    assert!(automations[1].prompt.starts_with('x'));
+    assert_eq!(entry(&world, INTAKE)["written"]["schedule"], written);
+}
+
+#[test]
+fn a_running_automation_is_turned_off_when_its_new_text_is_distorted() {
+    let world = ready();
+    outdate(&world);
+    world
+        .stores
+        .set(|a| a.precheck.as_mut().unwrap().command.push(';'));
+    assert_says(&apply(&world, &[], None), 1, &["실패:", "다르게 저장"]);
+    assert_eq!(enabled(&world), on([false, false]));
+    assert_eq!(entry(&world, INTAKE)["armed_at"], Value::Null);
+    world.stores.set(|_| {});
+    assert_says(&apply(&world, &[], None), 0, &[]);
+    assert_eq!(enabled(&world), on([true, true]));
+}
+
+#[test]
+fn what_the_user_turned_off_or_removed_is_left_as_it_is() {
+    let world = ready();
+    world.change(INTAKE, |a| a.enabled = false);
+    world.automations.borrow_mut().retain(|a| a.enabled);
+    let said = apply(&world, &[], None);
+    assert_says(&said, 0, &["지운 것이라", "uninstall"]);
+
+    let world = ready();
+    outdate(&world);
+    world.change(INTAKE, |a| a.enabled = false);
+    let said = apply(&world, &[], None);
+    assert_says(&said, 0, &["끈 것이라"]);
+    assert_eq!(enabled(&world), on([false, true]));
+    assert_eq!(world.automations.borrow()[0].prompt, texts(INTAKE).prompt);
+}
+
+#[test]
+fn what_is_not_known_as_ours_is_told_and_the_other_job_goes_on() {
+    let theirs = |world: &World, change: fn(&mut Automation)| {
+        let mut automation = ade_support::stored(INTAKE);
+        change(&mut automation);
+        world.automations.borrow_mut().push(automation);
+    };
+    type Case = (&'static [fn(&mut Automation)], &'static str);
+    let cases: [Case; 3] = [
+        (&[|_| {}], "auto-intake"),
+        (
+            &[|_| {}, |a| a.id = "copy".to_string()],
+            "auto-intake, copy",
+        ),
+        (&[|a| a.prompt = "none".to_string()], "auto-intake"),
+    ];
+    for (changes, ids) in cases {
+        let world = World::new();
+        changes.iter().for_each(|change| theirs(&world, *change));
+        let said = apply(&world, &[REPO], None);
+        assert_says(&said, 1, &["할 일:", ids, "atelier/health: 켜짐"]);
+        let created = |call: &&String| call.starts_with("create");
+        let changes = world.changes();
+        let created: Vec<_> = changes.iter().filter(created).collect();
+        assert_eq!(created, ["create atelier/health"]);
+    }
+}
+
+#[test]
+fn a_changed_text_is_not_turned_on_for_the_first_time() {
+    let world = World::new();
+    apply(&world, &[], None);
+    world.change(INTAKE, |a| a.prompt.insert(0, 'x'));
+    let said = apply(&world, &[REPO], None);
+    assert_says(&said, 1, &["할 일:", "직접 켜세요"]);
+    assert_eq!(enabled(&world), on([false, true]));
+}
+
+#[test]
+fn a_refused_automation_can_be_made_by_hand_and_is_then_taken_over() {
+    let world = World::new();
+    // status, bots, automations, automations, create
+    world.fail(5, Fault::Refused);
+    let said = apply(&world, &[REPO], None);
+    let command = [
+        "할 일:",
+        "no: not now",
+        "orca automations create --name 'atelier/intake'",
+        "--disabled",
+    ];
+    assert_says(&said, 1, &command);
+    assert_eq!(enabled(&world), [("atelier/health".to_string(), true)]);
+
+    world.recover();
+    let by_hand = Automation {
+        id: "by-hand".to_string(),
+        ..ade_support::stored(INTAKE)
+    };
+    world.automations.borrow_mut().push(by_hand);
+    assert_says(&apply(&world, &[REPO], None), 0, &["이어받음"]);
+    assert_eq!(entry(&world, INTAKE)["id"], "by-hand");
+}
+
+#[test]
+fn nothing_is_planned_from_what_cannot_be_read() {
+    type Case = (fn(&World), &'static str);
+    let cases: [Case; 6] = [
+        (|world| world.running.set(false), "할 일: Orca가 실행 중이"),
+        (|world| world.installed.set(false), "install.sh"),
+        (|world| world.fail(1, Fault::NotDone), "실패:"),
+        (|world| world.write("config.json", "{"), "실패:"),
+        (|world| world.write("install.json", "{"), "실패:"),
+        (
+            |world| world.write("install.json", json!({"schema": 2})),
+            "업데이트",
+        ),
+    ];
+    for (spoil, told) in cases {
+        for mode in [Mode::Apply, Mode::Ask, Mode::Show] {
+            let world = World::new();
+            spoil(&world);
+            let before = state(&world);
+            let said = answering(&world, options(mode, &[REPO], None), &["y"]);
+            assert_says(&said, 1, &[told, "바꾸지 않았습니다", "다시 실행"]);
+            assert_eq!((world.changes(), state(&world)), (vec![], before));
+        }
+    }
+}
+
+#[test]
+fn an_entry_in_another_form_stops_the_install() {
+    let world = World::new();
+    world.write(
+        "install.json",
+        json!({"schema": 1, "jobs": {"intake": {"id": "a"}}}),
+    );
+    assert_says(&apply(&world, &[REPO], None), 1, &["형식이 틀렸습니다"]);
+    assert!(!world.path("config.json").exists());
+}
+
+fn assert_one_each(world: &World) {
+    let automations = world.automations.borrow();
+    for job in Job::ALL {
+        let name = texts(job).name;
+        assert!(automations.iter().filter(|a| a.name == name).count() <= 1);
+    }
+}
+
+/// Runs an install in which each call in turn has `fault`, and then plain ones.
+fn after_each(prepare: fn() -> World, repos: &[&str], fault: Fault) {
+    let whole = prepare();
+    whole.fail(usize::MAX, fault);
+    assert_eq!(apply(&whole, repos, None).code, 0);
+    let calls = whole.calls();
+    assert!(calls >= 6, "{calls}");
+    for call in 1..=calls {
+        let world = prepare();
+        world.fail(call, fault);
+        let ended = catch_unwind(AssertUnwindSafe(|| apply(&world, repos, None)));
+        if let Err(cause) = ended {
+            if !cause.is::<Killed>() {
+                resume_unwind(cause);
+            }
+        }
+        assert_one_each(&world);
+        world.recover();
+        let said = apply(&world, repos, None);
+        assert_says(&said, 0, &[]);
+        assert_one_each(&world);
+        assert_eq!(enabled(&world).len(), 2, "{fault:?} at {call}");
+        assert!(enabled(&world).iter().all(|(_, on)| *on));
+        for job in Job::ALL {
+            assert_eq!(entry(&world, job)["armed_at"], json!(AT));
+        }
+        world.changes();
+        assert_says(&apply(&world, repos, None), 0, &["바꿀 것이 없습니다"]);
+        assert_eq!(world.changes(), [""; 0]);
+    }
+}
+
+const FAULTS: [Fault; 5] = [
+    Fault::Refused,
+    Fault::NotDone,
+    Fault::AnswerLost,
+    Fault::KilledBefore,
+    Fault::KilledAfter,
+];
+
+#[test]
+fn a_first_install_goes_on_wherever_it_was_cut() {
+    for fault in FAULTS {
+        after_each(World::new, &[REPO], fault);
+    }
+}
+
+#[test]
+fn an_update_goes_on_wherever_it_was_cut() {
+    let outdated = || {
+        let world = ready();
+        outdate(&world);
+        world
+    };
+    for fault in FAULTS {
+        after_each(outdated, &[], fault);
+    }
+}
+
+#[test]
+fn a_lost_answer_does_not_create_again_in_the_same_install() {
+    let world = World::new();
+    world.fail(5, Fault::NotDone);
+    let said = apply(&world, &[REPO], None);
+    assert_says(&said, 1, &["실패:", "제한 시간"]);
+    let changes = world.changes();
+    let intake = changes
+        .iter()
+        .filter(|call| call.contains("atelier/intake"));
+    assert_eq!(intake.count(), 1);
+    assert!(entry(&world, INTAKE)["claimed_at"].is_number());
+
+    let world = World::new();
+    world.fail(5, Fault::AnswerLost);
+    assert_says(&apply(&world, &[REPO], None), 0, &[]);
+}
+
+#[test]
+fn an_automation_is_not_created_without_a_record_of_it() {
+    let world = World::new();
+    std::fs::create_dir_all(world.path("install.json.atelier.tmp")).unwrap();
+    let said = apply(&world, &[REPO], None);
+    assert_says(&said, 1, &["실패: 설치 기록을 쓰지 못했습니다"]);
+    assert_eq!(world.changes(), [""; 0]);
+}

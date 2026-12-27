@@ -18,6 +18,11 @@ pub const PAST: u64 = 1_700_000_000;
 
 /// Answers with the files that `Home::lists` and `Home::fails` write.
 pub const GH: &str = r#"
+if [ "$1" = api ]; then
+    cat "$0.answers/login" && exit 0
+    echo "To get started with GitHub CLI, run: gh auth login" >&2
+    exit 4
+fi
 for argument in "$@"; do
     case $argument in
         --repo=github.com/*) repo=${argument#--repo=github.com/} ;;

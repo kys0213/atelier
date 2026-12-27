@@ -8,7 +8,7 @@ use clap::Parser;
 #[command(
     name = "atelier",
     version,
-    about = "Unified development workflow CLI (check, config, drift, code-style, git, session, orchestrator, status)"
+    about = "Unified development workflow CLI (ade, check, config, drift, code-style, git, session, orchestrator, status)"
 )]
 pub struct AtelierCli {
     #[command(subcommand)]
@@ -17,6 +17,13 @@ pub struct AtelierCli {
 
 #[derive(clap::Subcommand)]
 pub enum AtelierCommand {
+    /// Automations in Orca that run the checks (plugin install)
+    #[command(disable_help_flag = true)]
+    Ade {
+        /// Arguments forwarded verbatim to the ade subsystem
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Scheduled checks that answer with the exit code (run / baseline / preview / due / ack / guide)
     #[command(disable_help_flag = true)]
     Check {
@@ -79,6 +86,10 @@ pub enum AtelierCommand {
 pub fn run() -> i32 {
     let cli = AtelierCli::parse();
     match cli.command {
+        AtelierCommand::Ade { args } => {
+            let argv = std::iter::once("ade".to_string()).chain(args);
+            crate::ade::run_from(argv)
+        }
         AtelierCommand::Check { args } => {
             let argv = std::iter::once("check".to_string()).chain(args);
             crate::check::run_from(argv)

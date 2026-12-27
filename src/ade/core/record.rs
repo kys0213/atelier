@@ -184,6 +184,11 @@ impl Registration {
         self.armed_at = Some(at);
     }
 
+    /// Lets a later install arm it again.
+    pub fn disarm(&mut self) {
+        self.armed_at = None;
+    }
+
     /// Only for a field that this program has just written: recording one that
     /// the user changed would make it look like this program's own.
     pub fn record(&mut self, field: Field, stored: &Automation) {
@@ -233,6 +238,10 @@ impl Field {
             Field::Bot => "bot",
             Field::Model => "model",
         }
+    }
+
+    pub fn is_same(self, one: &Automation, other: &Automation) -> bool {
+        self.digest(one) == self.digest(other)
     }
 
     fn digest(self, stored: &Automation) -> String {
