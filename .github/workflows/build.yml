@@ -54,7 +54,15 @@ jobs:
           toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
           rustup toolchain install "$toolchain" --profile minimal
           rustup target add --toolchain "$toolchain" "$TARGET"
-      - run: cargo build --release --locked --target "$TARGET"
+      - name: Build for macOS
+        if: runner.os == 'macOS'
+        run: cargo build --release --locked --target "$TARGET"
+      - name: Build for Linux with a link map
+        if: runner.os == 'Linux'
+        run: cargo rustc --release --locked --target "$TARGET" --bin atelier -- -C "link-arg=-Wl,-Map=$RUNNER_TEMP/link.map"
+      - name: Refuse code whose license is not confirmed
+        if: runner.os == 'Linux'
+        run: python3 scripts/release/link_map.py --map "$RUNNER_TEMP/link.map" --binary "target/$TARGET/release/atelier"
       - run: python3 scripts/release/package.py pack --target "$TARGET" --dir dist
       - run: python3 scripts/release/package.py check --target "$TARGET" --dir dist ${{ matrix.check }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
