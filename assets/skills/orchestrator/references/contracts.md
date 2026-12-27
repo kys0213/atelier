@@ -65,6 +65,7 @@ sub-agent 는 메인 대화 히스토리를 보지 못하므로 prompt 는 자�
 ## 기록 위치와 형식
 
 - 위치는 `log_dir` (§예산과 가드레일 값). repo 밖이라 커밋 대상이 아니고 메인 워킹 트리 clean 판정도 건드리지 않는다. append-only `log.md` 또는 결정별 `NNNN-<slug>.md` 로 두고 런마다 디렉토리를 분리한다. run-id 는 epic 이름의 `/` 를 `-` 로 치환해 만든다(경량 런은 §예산과 가드레일 값 의 경량 런 식별자).
+- `<repo-id>` 는 `d=$(git -C "$(git rev-parse --git-common-dir)" rev-parse --absolute-git-dir || pwd -P); n=${d%/.git}; printf '%s-%s\n' "${n##*/}" "$(printf %s "$d" | git hash-object --stdin | cut -c1-12)"` 의 출력이다. 같은 저장소의 모든 worktree 에서 값이 같고, 이름이 같은 다른 저장소와는 다르다. 저장소 밖에서는 git 오류가 보여도 현재 디렉토리로 만든 값이 나오므로 그대로 쓴다. 이름에 공백이 있을 수 있으니 경로는 따옴표로 감싼다.
 - 형식(한 결정 = 한 항목): `## <ISO timestamp> · <결정 요약>` 아래 상황 / 참고 / 결정 / 근거 / 대안 / 영향. 상세 근거는 `log_dir` 과 worktree 에 남기고 메인은 경로만 보유한다.
 - 참고 소스로 무엇을 봤는지 함께 적는다 — 대화(요구·제약·우선순위), `CLAUDE.md`, `.claude/rules/*`, spec·설계 문서, 코드·git 상태.
 - 필수 등급 경로의 기록에는 `실행 형태: teammate | subagent` 와 `판정 근거: 왕복(이름 파라미터) | 왕복(반환 식별자) | 환경` 을 더한다 — 두 필드가 없으면 폴백 여부를 사후에 판별할 수 없어 필수 등급 경로의 기록으로 인정하지 않는다. `적극` 자문 신호에 닿은 결정에는 `자문 판정: 소집(관점) | 생략(사유)` 을 더한다 — 사유는 `SKILL.md §기본값 표` 표 1 의 생략 사유 중 하나다.
@@ -109,7 +110,7 @@ sub-agent 는 메인 대화 히스토리를 보지 못하므로 prompt 는 자�
 | `spec_resolved` | 스캔한 spec 경로 목록 + 미결 0. spec 입력이 아니면 `해당 없음` | 생략은 판정이 아니다 |
 | `integration_verify` | `command` + `run_at` (`before_merge` \| `after_merge`). 최종 통합 검증 게이트는 `run_at` 과 무관하게 epic 최종 HEAD 에서 같은 `command` 를 한 번 더 돈다. tracked 변경이 있는 런은 필수, 없으면 해당 없음 | — |
 | `hard_stops` | 멈추는 조건 목록. spec 입력 런이면 "spec 미결 발견"이 기본 포함 | 예산과 무관하게 즉시 |
-| `log_dir` | repo 밖 세션 scratchpad `<scratchpad>/orchestrator/<run-id>/` — run-id 는 epic 이름 또는 경량 런 식별자. scratchpad 경로를 받지 못한 세션은 `${TMPDIR:-/tmp}/atelier-orchestrator/<repo 디렉토리명>/<run-id>/` | — |
+| `log_dir` | repo 밖 세션 scratchpad `<scratchpad>/orchestrator/<run-id>/` — run-id 는 epic 이름 또는 경량 런 식별자. scratchpad 경로를 받지 못한 세션은 `${TMPDIR:-/tmp}/atelier-orchestrator/<repo-id>/<run-id>/` (`<repo-id>` 는 §기록 위치와 형식) | — |
 | `max_loops` (+ 가능하면 시간·턴 상한) | 기본 10 · 런마다 계약에 고정 | 멈추고 보고 |
 | `max_redispatch_per_task` — 실패와 게이트 reject 후 수정 재위임 | 2~3 | 해당 작업 hard stop |
 | `max_council_rounds` | 2 | 협의체 종료 후 보고 |
@@ -126,11 +127,12 @@ sub-agent 는 메인 대화 히스토리를 보지 못하므로 prompt 는 자�
 등록 여부의 판정은 `SKILL.md §기본값 표` 의 표 7 이 갖는다. 이 절은 등록하기로 한 뒤의 위치와 형식이다.
 
 - **위치**: `<log_dir>/tasks.md` 한 파일이고 메인만 쓴다. 경량 런도 등록 대상이면 만든다. 하네스에 작업 목록 도구가 있어도 런의 작업 상태는 거기 싣지 않고 이 파일에만 적는다.
-- **상태 표** (파일 맨 위, 한 task = 한 행): `| id | 상태 | 담당 | 선행 | 브랜치 |`. id 는 숫자이고 1 부터 늘리며 다시 쓰지 않는다 — gap task 도 이어서 낸다. 이미 쓰던 epic 에 이 파일도 요약에 남은 id 도 없이 들어오면 `<epic>-t*` 브랜치의 가장 큰 번호 다음부터 낸다. 상태는 `pending | in_progress | completed` 뿐이다.
+- **첫 줄**: `저장소: <repo-id> · epic: <epic>`. 경량 런은 epic 자리에 run-id 를 적고, 이어받은 런은 이전 run-id 를 그대로 쓴다. `log_dir` 을 정할 때와 이 파일을 읽거나 쓰기 전에 이 런의 값과 대조한다. 다르면 그 파일의 상태를 쓰지 않고 파일도 고치지 않는다 → 대신 디렉토리 이름 뒤에 `-2`, `-3` 을 차례로 붙여, 첫 줄이 같거나 `tasks.md` 가 없는 첫 디렉토리를 `log_dir` 로 쓰고 보고에 적는다. 첫 줄이 없는 파일은 `브랜치` 열의 이름이 이 저장소의 브랜치나 epic 의 커밋에 있을 때만 첫 줄을 더해 이어 쓰고, 없으면 다른 것으로 본다.
+- **상태 표** (첫 줄 아래, 한 task = 한 행): `| id | 상태 | 담당 | 선행 | 브랜치 |`. id 는 숫자이고 1 부터 늘리며 다시 쓰지 않는다 — gap task 도 이어서 낸다. 이미 쓰던 epic 에 이 파일도 요약에 남은 id 도 없이 들어오면 `<epic>-t*` 브랜치의 가장 큰 번호 다음부터 낸다. 상태는 `pending | in_progress | completed` 뿐이다.
 - **task 블록** (표 아래, `## t<id> · <목적>`): `- 범위:` · `- 예상 변경 파일:` · `- 위험도:` · `- 검증 기준:` · `- 게이트 관점:` — `§task 도출 계약` 의 나머지 항목이다. 도출 때 한 번 쓴다.
 - **의존성**: 선행 task id 를 `선행` 열에 적는다. `pending` 이고 선행이 전부 `completed` 인 행이 작업 가능이다 — 막힘은 따로 적지 않는다.
 - **상태 전이**: dispatch 시 `in_progress` 와 담당 · 브랜치를 적고, 머지·완료 시 `completed`. 재위임은 같은 행의 담당 · 브랜치를 새 값으로 바꾼다.
-- **다시 읽기**: 대화가 요약된 뒤와 재진입 시 이 파일을 먼저 읽고, 요약의 상태와 다르면 파일을 믿는다. 파일이 없으면 요약의 상태를 `<epic>-t*` 브랜치 · epic 의 커밋과 대조한 뒤 같은 id 로 파일을 다시 만든다. 새 세션은 `log_dir` 이 다르므로, 종료 보고나 사용자가 알려 준 이전 `log_dir` 의 파일이 있으면 그 내용을 새 `log_dir` 로 옮겨 이어 쓴다.
+- **다시 읽기**: 대화가 요약된 뒤와 재진입 시 이 파일을 먼저 읽고, 요약의 상태와 다르면 파일을 믿는다. 파일이 없으면 요약의 상태를 `<epic>-t*` 브랜치 · epic 의 커밋과 대조한 뒤 같은 id 로 파일을 다시 만든다. 새 세션은 `log_dir` 이 다르므로, 종료 보고나 사용자가 알려 준 이전 `log_dir` 의 파일이 있고 첫 줄 대조를 통과하면 첫 줄까지 새 `log_dir` 로 옮겨 이어 쓴다. 통과하지 못하면 옮기지 않고, 파일이 없을 때처럼 다시 만든다.
 - **추적 범위**: 작업 상태만 적고 산출 내용은 적지 않는다.
 
 ## task 도출 계약
