@@ -1,7 +1,8 @@
 //! What the engine asks of a rule. One file for each rule.
 
-use crate::check::core::engine::{Deadline, Failure, Scan};
+use crate::check::core::engine::{Failure, Scan};
 use crate::config::core::checks::Rule;
+use crate::shared::clock::Deadline;
 use serde_json::Value;
 
 /// `unit` in the queries is the id that [`Rule::unit_id`] gives.

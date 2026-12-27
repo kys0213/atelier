@@ -2,11 +2,10 @@ mod check_engine_mocks;
 
 use atelier::check::commands::output::{guarded, Output};
 use atelier::check::commands::round::conclude;
-use atelier::check::core::engine::{
-    Class, Clock, Exit, Failure, Ledger, Round, Runner, Scan, Verdict,
-};
+use atelier::check::core::engine::{Class, Exit, Failure, Ledger, Round, Runner, Scan, Verdict};
 use atelier::check::core::rules::{CheckRule, ScanContext};
 use atelier::config::core::checks::Rule;
+use atelier::shared::clock::Clock;
 use atelier::shared::store::{AtelierHome, Document, StoreError};
 use check_engine_mocks::*;
 use serde_json::{json, Value};

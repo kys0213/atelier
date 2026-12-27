@@ -1,9 +1,9 @@
-use super::clock::{Clock, Deadline};
 use super::ledger::{Ledger, ScopeId};
 use super::transitions::{
     Class, CommitReport, Failure, Outcome, Ticket, TicketScope, UnknownRound,
 };
 use crate::check::core::rules::{CheckRule, ScanContext};
+use crate::shared::clock::{Clock, Deadline};
 use crate::shared::store::{Document, StoreError, Updated};
 use std::collections::BTreeMap;
 use std::io;
