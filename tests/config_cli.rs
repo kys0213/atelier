@@ -536,3 +536,67 @@ fn a_linked_config_is_written_through_even_when_the_disk_is_in_doubt() {
     assert!(home.path().is_symlink());
     assert_eq!(home.json()["account"], "octocat");
 }
+
+#[test]
+fn a_new_settings_file_is_announced_once() {
+    let home = Home::new();
+    let first = home.run(&["set", "account", "octocat"]);
+    let path = home.path().display().to_string();
+    let announced = format!("새 설정 파일을 만들었습니다: {path}\n");
+    assert!(first.stderr.contains(&announced), "{}", first.stderr);
+    assert_eq!(first.stdout, "");
+    let second = home.run(&["set", "account", "hubot"]);
+    assert!(!second.stderr.contains("새 설정"), "{}", second.stderr);
+}
+
+#[test]
+fn a_mistake_in_the_file_is_shown_with_its_path() {
+    let home = Home::with_config(json!({"schema": 1, "account": 5, "jobs": []}));
+    let path = home.path().display().to_string();
+    for args in [
+        &["list"][..],
+        &["set", "jobs.intake.checks", "new"],
+        &["set", "repos", "example-org/app"],
+    ] {
+        let stderr = home.run(args).stderr;
+        let place = format!("{path}: jobs: JSON 객체가 아닙니다");
+        assert!(stderr.contains(&place), "{args:?}: {stderr}");
+    }
+    let argument = home.run(&["set", "repos", "not-a-repo"]);
+    assert!(!argument.stderr.contains(&path), "{}", argument.stderr);
+}
+
+#[test]
+fn a_refusal_names_the_overlap_to_fix_first() {
+    let hint = "이미 겹친 점검부터 고치세요";
+    let home = Home::with_config(json!({
+        "schema": 1, "repos": ["example-org/a", "example-org/b"],
+        "jobs": {"health": {"checks": ["health", "new"]}}
+    }));
+    let add = [
+        "set",
+        "repos",
+        "example-org/a",
+        "example-org/b",
+        "example-org/c",
+        "example-org/d",
+    ];
+    let refused = home.run(&add);
+    assert_eq!(refused.code, 3);
+    let last = refused.stderr.lines().last().unwrap();
+    for part in [
+        hint,
+        "new.issue",
+        "jobs.intake.checks",
+        "jobs.health.checks",
+    ] {
+        assert!(last.contains(part), "{part}: {}", refused.stderr);
+    }
+    assert_eq!(refused.stderr.matches(hint).count(), 1);
+    assert_eq!(home.code(&["set", "jobs.health.checks", "health"]), 0);
+    assert_eq!(home.code(&add), 0);
+
+    let first_overlap = home.run(&["set", "jobs.health.checks", "health", "new"]);
+    assert_eq!(first_overlap.code, 3);
+    assert!(!first_overlap.stderr.contains(hint));
+}

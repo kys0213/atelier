@@ -1,10 +1,11 @@
 use crate::config::commands::{ConfigError, ConfigService};
 use crate::config::core::key::Key;
-use crate::config::core::settings::{Setting, Settings, SCHEMA};
+use crate::config::core::settings::{Problem, Setting, Settings, SCHEMA};
 use crate::shared::store::{AtelierHome, StoreError};
 use clap::{CommandFactory as _, Parser, Subcommand};
 use std::io::{self, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
 
 const OK: i32 = 0;
 const NO_VALUE: i32 = 1;
@@ -73,13 +74,18 @@ pub fn run(cli: Cli) -> i32 {
             return USAGE;
         }
     }
-    let service = AtelierHome::new(std::env::var_os("HOME"))
-        .map(|home| ConfigService::new(home.document("config.json", SCHEMA)))
-        .map_err(ConfigError::from);
-    match service.and_then(|service| execute(&service, cli.command)) {
+    let home = match AtelierHome::new(std::env::var_os("HOME")) {
+        Ok(home) => home,
+        Err(error) => {
+            say(&store_error_line(&error));
+            return BAD_CONFIG;
+        }
+    };
+    let service = ConfigService::new(home.document("config.json", SCHEMA));
+    match execute(&service, cli.command) {
         Ok(code) => code,
         Err(error) => {
-            for line in error_lines(&error) {
+            for line in error_lines(&error, service.path()) {
                 say(&line);
             }
             BAD_CONFIG
@@ -87,15 +93,42 @@ pub fn run(cli: Cli) -> i32 {
     }
 }
 
-/// Scripts look for `lock_busy` to tell that trying again is enough.
-fn error_lines(error: &ConfigError) -> Vec<String> {
+fn error_lines(error: &ConfigError, file: &Path) -> Vec<String> {
     match error {
-        ConfigError::Store(busy @ StoreError::LockBusy { .. }) => {
-            vec![format!("오류[lock_busy]: {busy}")]
+        ConfigError::Store(error) => vec![store_error_line(error)],
+        ConfigError::Invalid(problems) => problems
+            .iter()
+            .map(|problem| format!("오류: {}", in_file(problem, file)))
+            .collect(),
+        ConfigError::Refused(refusal) => {
+            let added = refusal.added.iter().map(|problem| match problem {
+                Problem::NotAnObject { .. } => format!("오류: {}", in_file(problem, file)),
+                Problem::BadValue { .. } | Problem::Overlap { .. } => format!("오류: {problem}"),
+            });
+            let hints = refusal.fix_first.iter().map(|([first, second], rule)| {
+                format!(
+                    "이미 겹친 점검부터 고치세요: {}와 {} 가운데 하나에서 {}를 빼고 다시 실행하세요",
+                    Key::Checks(*first).name(),
+                    Key::Checks(*second).name(),
+                    rule.name()
+                )
+            });
+            added.chain(hints).collect()
         }
-        ConfigError::Store(error) => vec![format!("오류: {error}")],
-        ConfigError::Invalid(problems) => problems.iter().map(|p| format!("오류: {p}")).collect(),
     }
+}
+
+/// Scripts look for these names to tell that trying again is enough.
+fn store_error_line(error: &StoreError) -> String {
+    match error {
+        StoreError::LockBusy { .. } => format!("오류[lock_busy]: {error}"),
+        StoreError::FileChanged { .. } => format!("오류[file_changed]: {error}"),
+        _ => format!("오류: {error}"),
+    }
+}
+
+fn in_file(problem: &Problem, file: &Path) -> String {
+    format!("{}: {problem}", file.display())
 }
 
 fn execute(service: &ConfigService, command: Commands) -> Result<i32, ConfigError> {
@@ -126,12 +159,16 @@ fn execute(service: &ConfigService, command: Commands) -> Result<i32, ConfigErro
                 say(&format!("경고: {name}: 모르는 점검 {check:?}도 지웠습니다"));
             }
             for problem in updated.value.remaining {
+                let problem = in_file(&problem, service.path());
                 say(&format!("경고: 아직 고쳐야 할 오류가 있습니다: {problem}"));
             }
             if let Some(error) = updated.unsynced {
                 say(&format!(
                     "경고: 저장했지만 디스크까지 내려갔는지 확인하지 못했습니다 ({error})"
                 ));
+            }
+            if let Some(path) = updated.created {
+                say(&format!("새 설정 파일을 만들었습니다: {}", path.display()));
             }
             let done = if values.is_empty() {
                 "지웠습니다"
@@ -210,11 +247,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_busy_lock_is_named() {
+    fn only_failures_worth_another_try_are_named() {
         let path = std::path::PathBuf::from("/x");
-        let busy = ConfigError::Store(StoreError::LockBusy { path });
-        assert!(error_lines(&busy)[0].starts_with("오류[lock_busy]: "));
-        let other = ConfigError::Store(StoreError::Home);
-        assert!(error_lines(&other)[0].starts_with("오류: "));
+        let busy = StoreError::LockBusy { path: path.clone() };
+        assert!(store_error_line(&busy).starts_with("오류[lock_busy]: "));
+        let changed = store_error_line(&StoreError::FileChanged { path });
+        assert!(changed.starts_with("오류[file_changed]: ") && changed.contains("다시 실행"));
+        assert!(store_error_line(&StoreError::Home).starts_with("오류: "));
     }
 }
