@@ -14,6 +14,7 @@ use crate::git::types::{
     InvalidTimeout, OnFailure, OtherSettings,
 };
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
@@ -74,25 +75,29 @@ fn set_up(deps: &GuardSetupDeps, input: &GuardSetupInput) -> Result<GuardSetupOu
     }
 
     let origin_head_warmed = (!input.existing_only).then(|| deps.warmer.warm_origin_head());
-    let detected = if !input.existing_only && input.scope.pins_default_branch() {
-        detect_branch(deps)
-    } else {
-        None
-    };
-    let pin = match (&detected, input.scope) {
-        _ if input.existing_only => Pin::Keep,
-        (Some(branch), _) => Pin::Set(branch),
-        (None, HookScope::Project) => Pin::Keep,
-        (None, HookScope::User) => Pin::Remove,
-    };
+    let adds_with_branch = !input.existing_only && input.scope.pins_default_branch();
+    let for_new = adds_with_branch.then(|| detect_branch(deps)).flatten();
 
     let mut invalid_timeouts = Vec::new();
     let outcome = deps.hook.edit(&settings_path, input.dry_run, |settings| {
-        let outcome = rewrite(settings, input, &pin)?;
+        let outcome = rewrite(settings, input, for_new.as_ref())?;
         invalid_timeouts = invalid_timeouts_in(&settings_path, settings);
         Ok(outcome)
     })?;
     let elsewhere = elsewhere(deps.hook, input, &settings_path, &mut invalid_timeouts);
+
+    let current = match &for_new {
+        None if !adds_with_branch && !outcome.fixed_branches.is_empty() => detect_branch(deps),
+        detected => detected.clone(),
+    };
+    let warnings = current.map_or_else(Vec::new, |current| {
+        stale_branch_warnings(
+            &outcome.fixed_branches,
+            &current,
+            input.scope,
+            &settings_path,
+        )
+    });
 
     let removed = outcome
         .changes
@@ -105,7 +110,7 @@ fn set_up(deps: &GuardSetupDeps, input: &GuardSetupInput) -> Result<GuardSetupOu
         scope: input.scope,
         elsewhere,
         settings_path,
-        default_branch: detected.map(|branch| branch.as_str().to_string()),
+        default_branch: for_new.map(|branch| branch.as_str().to_string()),
         origin_head_warmed,
         commands: outcome.commands,
         removed,
@@ -113,6 +118,7 @@ fn set_up(deps: &GuardSetupDeps, input: &GuardSetupInput) -> Result<GuardSetupOu
         left_as_is: outcome.left_as_is,
         invalid_timeouts,
         dry_run: input.dry_run,
+        warnings,
     })
 }
 
@@ -144,27 +150,43 @@ fn detect_branch(deps: &GuardSetupDeps) -> Option<DetectedBranch> {
     })
 }
 
-/// What happens to `--default-branch` in the registrations.
-enum Pin<'a> {
-    Keep,
-    Set(&'a DetectedBranch),
-    Remove,
-}
-
-impl Pin<'_> {
-    fn apply(&self, command: &mut GuardCommand) {
-        match self {
-            Pin::Keep => {}
-            Pin::Set(branch) => command.set_default_branch(Some(branch.as_str())),
-            Pin::Remove => command.set_default_branch(None),
-        }
-    }
+/// One for each branch that guards protect as the default while `current`, the
+/// default of this repository, is left without protection by them.
+fn stale_branch_warnings(
+    fixed_branches: &[(String, GuardCommand)],
+    current: &DetectedBranch,
+    scope: HookScope,
+    settings_path: &str,
+) -> Vec<String> {
+    let current = current.as_str();
+    let stale: BTreeSet<&str> = fixed_branches
+        .iter()
+        .filter(|(fixed, command)| !command.protects_beside(fixed, current))
+        .map(|(fixed, _)| fixed.as_str())
+        .collect();
+    let advice = match scope {
+        HookScope::User => "개인 설정은 여러 저장소에 쓰입니다. 편집기로 이 파일의 hooks.PreToolUse 에서 `--default-branch` 와 그 값을 지우면 저장소마다 기본 브랜치를 찾습니다.".to_string(),
+        HookScope::Project => format!(
+            "감지한 이름이 맞으면 편집기로 이 파일의 hooks.PreToolUse 에서 `--default-branch` 의 값을 `{current}` 로 바꾸세요."
+        ),
+    };
+    stale
+        .into_iter()
+        .map(|fixed| {
+            format!(
+                "{settings_path} 의 guard 등록은 기본 브랜치를 `{}` 로 정해 두었습니다. 이 저장소에서 감지한 기본 브랜치는 `{current}` 이고, 이 등록은 `{current}` 를 보호하지 않습니다. 등록의 값은 바꾸지 않았습니다. {advice}",
+                fixed.escape_debug()
+            )
+        })
+        .collect()
 }
 
 struct Outcome {
     commands: Vec<String>,
     changes: Vec<GuardChange>,
     left_as_is: Vec<String>,
+    /// The guards that were there and stay with a fixed default branch.
+    fixed_branches: Vec<(String, GuardCommand)>,
 }
 
 /// Claude Code gives a command hook this many seconds unless it has a `timeout`.
@@ -178,9 +200,12 @@ struct GuardHook {
 }
 
 impl GuardHook {
-    fn own(target: GuardTargetKind, scope: HookScope, pin: &Pin) -> Self {
-        let mut command = GuardCommand::new(target);
-        pin.apply(&mut command);
+    fn own(
+        target: GuardTargetKind,
+        scope: HookScope,
+        default_branch: Option<&DetectedBranch>,
+    ) -> Self {
+        let command = GuardCommand::new(target, default_branch);
         GuardHook {
             matcher: Some(own_matcher(target).to_string()),
             hook: json!({
@@ -233,14 +258,25 @@ struct Foreign {
     guard: Option<GuardHook>,
 }
 
-fn rewrite(settings: &mut Value, input: &GuardSetupInput, pin: &Pin) -> Result<Outcome, String> {
+/// `for_new` is the default branch that added registrations get.
+fn rewrite(
+    settings: &mut Value,
+    input: &GuardSetupInput,
+    for_new: Option<&DetectedBranch>,
+) -> Result<Outcome, String> {
     let (mut found, foreign) = find_guards(settings);
     for entry in &mut found {
-        pin.apply(&mut entry.guard.command);
         entry.after["command"] = json!(entry.guard.command.render(input.scope));
         entry.after["onFailure"] = json!(OnFailure::Block);
     }
     drop_redundant(&mut found);
+
+    let kept = found.iter().filter(|entry| !entry.dropped);
+    let fixed_branches = kept
+        .map(|entry| &entry.guard)
+        .chain(foreign.iter().filter_map(|entry| entry.guard.as_ref()))
+        .filter_map(|guard| Some((guard.command.fixed_default_branch()?, guard.command.clone())))
+        .collect();
 
     let mut changes: Vec<GuardChange> = found
         .iter()
@@ -271,7 +307,7 @@ fn rewrite(settings: &mut Value, input: &GuardSetupInput, pin: &Pin) -> Result<O
 
     if !input.existing_only {
         for target in INSTALLED_GUARDS {
-            let own = GuardHook::own(target, input.scope, pin);
+            let own = GuardHook::own(target, input.scope, for_new);
             if found
                 .iter()
                 .any(|entry| entry.guard.command.target == target)
@@ -302,6 +338,7 @@ fn rewrite(settings: &mut Value, input: &GuardSetupInput, pin: &Pin) -> Result<O
             .collect(),
         changes,
         left_as_is: foreign.into_iter().map(|entry| entry.command).collect(),
+        fixed_branches,
     })
 }
 

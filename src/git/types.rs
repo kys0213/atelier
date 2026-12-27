@@ -310,7 +310,8 @@ impl HookScope {
 pub struct GuardSetupOutput {
     pub scope: HookScope,
     pub settings_path: String,
-    /// `None` when none was detected or the scope has no pin.
+    /// What added registrations get. `None` when none was detected, or when the
+    /// scope has no pin or nothing is added.
     pub default_branch: Option<String>,
     /// `None` when it was not tried.
     pub origin_head_warmed: Option<bool>,
@@ -325,6 +326,9 @@ pub struct GuardSetupOutput {
     /// In the settings file afterwards and in the others.
     pub invalid_timeouts: Vec<InvalidTimeout>,
     pub dry_run: bool,
+    /// For stderr.
+    #[serde(skip)]
+    pub warnings: Vec<String>,
 }
 
 /// The whole hook entry on each side; `None` where there is none.

@@ -107,18 +107,19 @@ Write/Edit·Commit guard 2종의 감지·마이그레이션·등록을 한 번�
    `originHeadWarmed: false` 로 보고한다.
 2. 기본 브랜치 감지 — `gh repo view --json defaultBranchRef` → 실패 시 readonly 감지. 값이 없거나 공백이면
    **`--default-branch` 플래그를 통째로 생략**한다 (값 없는 플래그는 hook 실행 시 clap 파싱 실패 → exit 2 →
-   모든 편집 차단). `project` 에서 감지하지 못하면 이미 있던 값을 유지한다. 셸에서 따옴표가 필요한 이름은
+   모든 편집 차단). 감지한 값은 `project` 의 **새 등록에만** 쓴다. 셸에서 따옴표가 필요한 이름은
    명령에 넣지 않는다.
-3. 그 scope 의 settings.json 에 있는 `write`·`commit`·`pr` guard 등록을 새 형식으로 **제자리에서** 바꾼다. matcher, `timeout`, 그 밖의 필드와 명령 인자를 유지한다. legacy `pr-guard` 는 `guard pr` 로 바꾼다. 다른 등록에 완전히 덮이는 중복은 지운다.
+3. 그 scope 의 settings.json 에 있는 `write`·`commit`·`pr` guard 등록을 새 형식으로 **제자리에서** 바꾼다. matcher, `timeout`, 그 밖의 필드와 명령 인자(`--default-branch` 포함)를 유지한다. legacy `pr-guard` 는 `guard pr` 로 바꾼다. 다른 등록에 완전히 덮이는 중복은 지운다.
    남는 등록이 지우는 등록보다 약하지 않을 때만 덮는 것으로 본다. `commit` 의 `--opaque-exec ask|allow`, 다른 `--project-dir`, 다른 `--default-branch`(한쪽에만 있는 것 포함), 모르는 인자가 있는 등록은 기본 등록을 덮지 않아 둘 다 남는다. `timeout` 이 더 짧거나 숫자가 아닌 등록도 덮지 않는다(없으면 Claude Code 의 기본값 600초로 비교한다). 2.1.295 보다 낮은 Claude Code 는 시간 초과를 통과시키기 때문이다.
 4. 없는 `write`(`Write|Edit`)·`commit`(`Bash`) 를 등록한다. `pr` 은 새로 등록하지 않는다. 3과 4를 **단일 쓰기**로 저장하고, 바뀐 것이 없으면 쓰지 않는다.
 
 - **등록되는 명령**: `"$HOME"/.local/bin/atelier git guard <대상> …` 뒤에 실패 처리를 붙이고 `"onFailure": "block"` 을 함께 기록한다. POSIX sh 에서 동작한다. `user` 는 atelier 를 실행하지 못하면 막는다. `project` 는 CLI 가 없으면 경고(`systemMessage`)하고 통과하고, 설치됐는데 실패하면 막는다.
-- `--existing-only` 는 3만 한다. 1·2 를 건너뛰고 있던 `--default-branch` 값을 유지한다.
+- `--existing-only` 는 3만 하고 1·2 를 건너뛴다. 아래 경고에 필요할 때만 기본 브랜치를 감지한다.
+- **남은 `--default-branch` 의 경고**: 있는 등록의 값은 어느 범위에서도 바꾸지 않는다. 이 파일에 남은 `write`·`commit` 등록의 값 때문에 2의 방법으로 감지한 기본 브랜치가 보호되지 않으면 stderr 에 `경고:` 로 두 이름과 고치는 방법을 알린다. 종료 코드와 stdout 은 그대로다. 감지하지 못하거나, 그 브랜치가 `develop` 이거나 `--protected-branches` 에 있으면 경고하지 않는다. 경고를 위한 감지는 저장소를 바꾸지 않는다. 명령으로 감싼 등록과 `--project-dir` 가 절대 경로인 등록은 보지 않는다.
 - 다른 명령으로 감싸거나 셸 연산자를 더한 등록은 바꾸지 않고 `leftAsIs` 로 알린다. `"$HOME/.local/bin/atelier" git guard write` 처럼 경로 전체를 따옴표로 감싸거나 공백이 더 있는 등록도 같다. 이렇게 표기만 다른 단순한 호출이면, 3 의 기준으로 기본 등록을 덮을 때만 같은 guard 를 새로 등록하지 않는다. matcher 가 좁거나, `if`·`async` 가 있거나, 인자나 `timeout` 이 보호를 약하게 하면 기본 등록을 더한다.
 - 다른 scope 의 settings.json 과 프로젝트의 settings.local.json 은 바꾸지 않고, guard 가 있으면 `elsewhere` 로 알린다. `CLAUDE_CONFIG_DIR` 이 다른 폴더를 가리키면 `$HOME/.claude/settings.json` 에 남은 guard 도 형식과 관계없이 모두 알린다. 이 파일은 그 변수 없이 연 Claude Code 만 읽는다.
 
-- `--scope user` 는 `--default-branch` 를 박지 않고, 있던 값도 지운다 — 전역 pin 하나가 모든 프로젝트에 한 repo 의 기본
+- `--scope user` 는 새 등록에 `--default-branch` 를 박지 않는다 — 전역 pin 하나가 모든 프로젝트에 한 repo 의 기본
   브랜치를 강요하기 때문(#810). 1단계 warm-up 이 런타임 감지로 대체한다. pin 이 필요하면 `--scope project`.
 - `--project-dir` 는 **보호 대상 repo** 다 (warm-up·감지의 앵커). settings.json 경로는 scope 가 정한다:
   `user` → `$CLAUDE_CONFIG_DIR/settings.json`, `project` → `<project-dir>/.claude/settings.json`. `CLAUDE_CONFIG_DIR` 이 없거나 비었으면 `user` 는
@@ -161,6 +162,7 @@ Write/Edit·Commit guard 2종의 감지·마이그레이션·등록을 한 번�
 | `leftAsIs` | 알아볼 수 없어서 그대로 둔 guard 명령 |
 | `elsewhere` | 다른 설정 파일의 guard. 새 형식의 등록은 빼고, `CLAUDE_CONFIG_DIR` 때문에 Claude Code 가 읽지 않는 `$HOME/.claude/settings.json` 은 모두 넣는다. 읽지 못한 파일은 `error` 가 붙는다 |
 | `invalidTimeouts` | `timeout` 이 0 이하이거나 숫자가 아닌 guard. 이 파일의 실행 뒤 상태와 다른 설정 파일을 모두 본다. 고치지 않고 알리며 exit 0 이다. Claude Code 2.1.358 은 이런 hook 이 하나라도 있는 설정 파일을 통째로 적용하지 않는다 |
+| `defaultBranch` | 새 등록에 쓰는 감지값. `user` 이거나 `--existing-only` 이거나 감지하지 못하면 `null` |
 | `originHeadWarmed` | `--existing-only` 면 `null` |
 
 > guard hook 의 비활성화·재설정·되돌리기와 실패할 때의 동작은 통합 setup 의 hook 관리 모드가 담당한다.

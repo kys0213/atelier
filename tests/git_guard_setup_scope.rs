@@ -9,6 +9,8 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+const OWN_ARGS: &str = r#"--project-dir "${CLAUDE_PROJECT_DIR:-.}""#;
+
 /// `repo` is a clone whose remote has `trunk` as its default branch. `gh` prints
 /// what is in `gh-branch` and fails without that file.
 struct Machine {
@@ -121,6 +123,10 @@ impl Machine {
             stdout: String::from_utf8(stdout).unwrap(),
             stderr: String::from_utf8(stderr).unwrap(),
         }
+    }
+
+    fn forge_says(&self, branch: &str) {
+        std::fs::write(self.at("gh-branch"), format!("{branch}\n")).unwrap();
     }
 
     /// Registers `commands` for `Write|Edit` in the settings file at `rel`.
@@ -346,5 +352,183 @@ fn the_usual_folder_under_another_name_is_not_another_file() {
             (&again["changes"], &again["elsewhere"]),
             (&json!([]), &json!([]))
         );
+    }
+}
+
+// ---- --default-branch ----
+
+fn pinned(branch: &str) -> String {
+    format!("atelier git guard write {OWN_ARGS} --default-branch {branch}")
+}
+
+#[test]
+fn a_registered_default_branch_is_never_changed_and_a_stale_one_is_told() {
+    let machine = Machine::new();
+    machine.forge_says("trunk");
+    for (scope, file) in [
+        (PROJECT, "repo/.claude/settings.json"),
+        (USER, "home/.claude/settings.json"),
+    ] {
+        for more in [&["--dry-run"][..], &["--existing-only"], &[]] {
+            machine.register(file, &[&pinned("old")]);
+            let out = machine.setup("repo", &and(scope, more));
+            assert_eq!(out.code, 0, "{}", out.stderr);
+            let report = out.json();
+            let kept = report["commands"][0].as_str().unwrap();
+            assert!(kept.contains("--default-branch old"), "{kept}");
+            let place = machine.at(file).display().to_string();
+            for part in [
+                "경고",
+                "old",
+                "trunk",
+                "보호하지 않습니다",
+                "편집기",
+                &place,
+            ] {
+                assert!(
+                    out.stderr.contains(part),
+                    "{scope:?} {more:?}: no {part} in {}",
+                    out.stderr
+                );
+            }
+            assert_eq!(
+                report["defaultBranch"].is_null(),
+                scope == USER || more == ["--existing-only"]
+            );
+            assert!(machine.commands(file)[0].contains("--default-branch old"));
+        }
+        std::fs::remove_file(machine.at(file)).unwrap();
+    }
+}
+
+#[test]
+fn only_a_new_project_registration_gets_the_detected_branch() {
+    let machine = Machine::new();
+    machine.forge_says("trunk");
+    let project = "repo/.claude/settings.json";
+    machine.register(project, &[&pinned("old")]);
+    assert_eq!(machine.setup("repo", &PROJECT).code, 0);
+    let [write, commit] = &machine.commands(project)[..] else {
+        panic!("two guards");
+    };
+    assert!(write.contains("--default-branch old"), "{write}");
+    assert!(commit.contains("--default-branch trunk"), "{commit}");
+    let again = machine.setup("repo", &PROJECT);
+    assert_eq!(again.json()["changes"], json!([]));
+
+    let unpinned = format!("atelier git guard write {OWN_ARGS}");
+    machine.register(project, &[&unpinned]);
+    assert_eq!(machine.setup("repo", &PROJECT).code, 0);
+    assert!(!machine.commands(project)[0].contains("--default-branch"));
+
+    assert_eq!(machine.setup("repo", &USER).code, 0);
+    let user = machine.commands("home/.claude/settings.json");
+    assert!(user
+        .iter()
+        .all(|command| !command.contains("--default-branch")));
+}
+
+#[test]
+fn no_warning_without_a_branch_left_unprotected() {
+    let write = |args: &str| format!("atelier git guard write {OWN_ARGS} {args}");
+    for (forge, command) in [
+        (Some("trunk"), pinned("trunk")),
+        (Some("trunk"), pinned("'trunk'")),
+        (Some("trunk"), write("--default-branch=trunk")),
+        (Some("trunk"), write("--opaque-exec ask")),
+        (Some("trunk"), pinned("''")),
+        (Some("trunk"), pinned("\"$BRANCH\"")),
+        (Some("develop"), pinned("old")),
+        (
+            Some("trunk"),
+            write("--default-branch old --protected-branches=stage,trunk"),
+        ),
+        (
+            Some("trunk"),
+            "atelier git guard write --project-dir /other --default-branch old".into(),
+        ),
+        (
+            Some("trunk"),
+            format!("atelier git guard pr {OWN_ARGS} --default-branch old"),
+        ),
+    ] {
+        let machine = Machine::new();
+        if let Some(branch) = forge {
+            machine.forge_says(branch);
+        }
+        for (scope, file) in [
+            (PROJECT, "repo/.claude/settings.json"),
+            (USER, "home/.claude/settings.json"),
+        ] {
+            machine.register(file, &[&command]);
+            for more in [&["--existing-only"][..], &[]] {
+                let out = machine.setup("repo", &and(scope, more));
+                assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{command}");
+            }
+        }
+    }
+}
+
+#[test]
+fn nothing_is_said_when_no_branch_is_detected() {
+    let machine = Machine::new();
+    for project in ["plain", "repo"] {
+        machine.register("home/.claude/settings.json", &[&pinned("old")]);
+        let out = machine.setup(project, &and(USER, &["--existing-only"]));
+        assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{project}");
+    }
+}
+
+#[test]
+fn a_stale_branch_in_a_guard_spelled_by_the_user_is_told_too() {
+    let machine = Machine::new();
+    machine.forge_says("trunk");
+    let command =
+        format!("/opt/.local/bin/atelier git guard write {OWN_ARGS} --default-branch=old");
+    machine.register(
+        "repo/.claude/settings.json",
+        &[&command, &pinned("old"), &pinned("older")],
+    );
+    let out = machine.setup("repo", &and(PROJECT, &["--existing-only"]));
+    assert_eq!(out.json()["leftAsIs"], json!([command]));
+    assert_eq!(
+        out.stderr
+            .lines()
+            .filter(|line| line.starts_with("경고"))
+            .count(),
+        2
+    );
+    for part in ["`old`", "`older`"] {
+        assert!(out.stderr.contains(part), "{}", out.stderr);
+    }
+}
+
+#[test]
+fn looking_for_a_stale_branch_changes_nothing_in_the_repository() {
+    for forge in [Some("trunk"), None] {
+        let machine = Machine::new();
+        machine.sh(
+            "git update-ref refs/remotes/origin/main refs/remotes/origin/trunk",
+            "repo",
+        );
+        if let Some(branch) = forge {
+            machine.forge_says(branch);
+        }
+        machine.register("home/.claude/settings.json", &[&pinned("old")]);
+        assert_eq!(
+            machine.setup("repo", &and(USER, &["--existing-only"])).code,
+            0
+        );
+        let before = machine.snapshot();
+        for more in [&["--existing-only"][..], &["--existing-only", "--dry-run"]] {
+            let out = machine.setup("repo", &and(USER, more));
+            assert!(
+                out.stderr.contains(forge.unwrap_or("main")),
+                "{}",
+                out.stderr
+            );
+            assert_eq!(out.json()["originHeadWarmed"], Value::Null);
+        }
+        assert_eq!(machine.snapshot(), before);
     }
 }

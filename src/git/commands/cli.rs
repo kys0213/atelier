@@ -86,7 +86,7 @@ pub enum SetupCommand {
         /// `$HOME/.claude` when that is not set) or `project`
         #[arg(long = "scope", value_enum)]
         scope: HookScope,
-        /// Only rewrite the registrations that are there: add none, detect nothing
+        /// Only rewrite the registrations that are there and add none
         #[arg(long = "existing-only")]
         existing_only: bool,
         /// Report the planned change without writing settings.json
@@ -295,7 +295,13 @@ pub fn run(cli: Cli) -> i32 {
                     home: std::env::var_os("HOME"),
                     claude_config_dir: std::env::var_os("CLAUDE_CONFIG_DIR"),
                 };
-                output(commands::guard_setup::run(&deps, &input))
+                let result = commands::guard_setup::run(&deps, &input);
+                if let CmdResult::Ok(done) = &result {
+                    for warning in &done.warnings {
+                        eprintln!("경고: {warning}");
+                    }
+                }
+                output(result)
             }
         },
     }

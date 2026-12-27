@@ -290,17 +290,9 @@ fn a_name_that_is_blank_or_needs_quoting_is_not_pinned() {
 }
 
 #[test]
-fn a_pin_follows_detection_and_survives_its_failure() {
-    for (scenario, expected) in [
-        (
-            Scenario::default(),
-            " --default-branch main --opaque-exec ask",
-        ),
-        (
-            without_detection(),
-            " --default-branch old --opaque-exec ask",
-        ),
-    ] {
+fn a_pin_stays_with_and_without_detection() {
+    let expected = " --default-branch old --opaque-exec ask";
+    for scenario in [Scenario::default(), without_detection()] {
         let command =
             format!("atelier git guard write {ARGS} --default-branch old --opaque-exec ask");
         let fs = with_groups(PROJECT_SETTINGS, &[group("Write|Edit", &[hook(&command)])]);
@@ -315,9 +307,9 @@ fn a_pin_follows_detection_and_survives_its_failure() {
 }
 
 #[test]
-fn user_scope_drops_a_pin_and_an_update_keeps_it() {
+fn user_scope_keeps_a_pin() {
     let command = format!("atelier git guard write {ARGS} --default-branch main");
-    for (existing_only, pinned) in [(false, false), (true, true)] {
+    for existing_only in [false, true] {
         let fs = with_groups(USER_SETTINGS, &[group("Write|Edit", &[hook(&command)])]);
         let out = setup(
             &fs,
@@ -326,7 +318,7 @@ fn user_scope_drops_a_pin_and_an_update_keeps_it() {
                 ..user_scope()
             },
         );
-        assert_eq!(out.commands[0].contains("--default-branch main"), pinned);
+        assert!(out.commands[0].contains("--default-branch main"));
     }
 }
 
