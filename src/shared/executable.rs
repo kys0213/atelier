@@ -1,28 +1,62 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-/// A PATH value without its relative and empty entries, which name the current
-/// folder and may lead to files that are not trusted. Give it to child
-/// processes too: `#!/usr/bin/env` looks its interpreter up in PATH.
-pub fn absolute_entries(path: &OsStr) -> OsString {
-    std::env::join_paths(absolute_dirs(path)).expect("entries split from a PATH have no separator")
+/// A program and the PATH to start it with. `#!/usr/bin/env` and the program
+/// itself look other programs up in that PATH.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedCommand {
+    pub program: PathBuf,
+    pub path: OsString,
 }
 
-/// Finds `name` in the absolute entries of a PATH value.
-pub fn find_executable(name: &str, path: &OsStr) -> Option<PathBuf> {
-    absolute_dirs(path)
-        .map(|dir| dir.join(name))
-        .find(|candidate| is_executable_file(candidate))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookupError {
+    /// PATH is unset, or names nothing but the current folder.
+    NoAbsoluteEntry,
+    NotFound,
 }
 
-fn absolute_dirs(path: &OsStr) -> impl Iterator<Item = PathBuf> + '_ {
-    std::env::split_paths(path).filter(|dir| dir.is_absolute())
+/// Looks `name` up in the absolute entries of a PATH value. The others depend
+/// on the current folder, whose files may not be trusted. A `name` with a slash
+/// is used as it is.
+pub fn resolve_command(name: &str, path: Option<&OsStr>) -> Result<ResolvedCommand, LookupError> {
+    let dirs: Vec<PathBuf> = path.map(absolute_dirs).unwrap_or_default();
+    if dirs.is_empty() {
+        return Err(LookupError::NoAbsoluteEntry);
+    }
+    let program = if name.contains('/') {
+        PathBuf::from(name)
+    } else {
+        dirs.iter()
+            .map(|dir| dir.join(name))
+            .find(|candidate| is_executable_file(candidate))
+            .ok_or(LookupError::NotFound)?
+    };
+    let path = std::env::join_paths(dirs).expect("entries split from a PATH have no separator");
+    Ok(ResolvedCommand { program, path })
+}
+
+fn absolute_dirs(path: &OsStr) -> Vec<PathBuf> {
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .collect()
 }
 
 fn is_executable_file(path: &Path) -> bool {
+    // macOS may grant X_OK to root for a file that has no execute bit at all.
     std::fs::metadata(path)
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        && may_execute(path)
+}
+
+fn may_execute(path: &Path) -> bool {
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `path` is a NUL-terminated string that outlives the call.
+    unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
 }
 
 #[cfg(test)]
@@ -52,7 +86,11 @@ mod tests {
 
         fn find(&self) -> Option<PathBuf> {
             let path = std::env::join_paths([self.at("a"), self.at("b")]).unwrap();
-            find_executable("tool", &path)
+            match resolve_command("tool", Some(&path)) {
+                Ok(command) => Some(command.program),
+                Err(LookupError::NotFound) => None,
+                Err(e) => panic!("{e:?}"),
+            }
         }
     }
 
@@ -61,10 +99,23 @@ mod tests {
         for (path, expected) in [
             (".:/b/:/a:/b/", "/b/:/a:/b/"),
             (":/a//x::bin:../y:/c d:", "/a//x:/c d"),
-            ("", ""),
-            (".", ""),
         ] {
-            assert_eq!(absolute_entries(OsStr::new(path)), expected, "{path:?}");
+            let command = resolve_command("./tool", Some(OsStr::new(path))).unwrap();
+            assert_eq!(command.path, expected, "{path:?}");
+            assert_eq!(command.program, Path::new("./tool"));
+        }
+    }
+
+    #[test]
+    fn a_path_without_an_absolute_entry_resolves_nothing() {
+        for path in [None, Some(""), Some("."), Some(":"), Some("bin:../x")] {
+            for name in ["tool", "/bin/sh"] {
+                assert_eq!(
+                    resolve_command(name, path.map(OsStr::new)),
+                    Err(LookupError::NoAbsoluteEntry),
+                    "{path:?} {name}"
+                );
+            }
         }
     }
 
@@ -83,6 +134,19 @@ mod tests {
         assert_eq!(dirs.find(), None);
         dirs.file("b/tool", 0o755);
         assert_eq!(dirs.find(), Some(dirs.at("b/tool")));
+    }
+
+    #[test]
+    fn a_file_only_others_may_execute_is_passed_over_unless_root() {
+        let dirs = Dirs::new();
+        dirs.file("a/tool", 0o601);
+        dirs.file("b/tool", 0o755);
+        let id = std::process::Command::new("/usr/bin/id").arg("-u").output();
+        let expected = match id.unwrap().stdout.as_slice() {
+            b"0\n" => "a/tool",
+            _ => "b/tool",
+        };
+        assert_eq!(dirs.find(), Some(dirs.at(expected)));
     }
 
     #[test]
