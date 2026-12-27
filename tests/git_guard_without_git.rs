@@ -119,6 +119,50 @@ fn every_guard_blocks_when_git_starts_but_gives_no_answer() {
     }
 }
 
+fn git_without_show_current(version: &str) -> Machine {
+    Machine::with_git(&format!(
+        "case \"$*\" in\n\
+         --version) {version} ;;\n\
+         branch*) echo \"error: unknown option 'show-current'\" >&2\n\
+         echo 'usage: git branch [<options>]' >&2; exit 129 ;;\n\
+         'rev-parse --git-dir') echo .git ;;\n\
+         *) exit 0 ;;\n\
+         esac"
+    ))
+}
+
+#[test]
+fn a_git_that_is_too_old_is_named_with_the_version_to_reach() {
+    for version in ["2.20.4", "1.8.3.1", "2.21.0 (Apple Git-122)"] {
+        let machine = git_without_show_current(&format!("echo 'git version {version}'"));
+        let output = machine.guard("write", "repo", &machine.bin());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        for part in [version, "2.22 이상으로 올리세요", "hooks.PreToolUse"] {
+            assert!(stderr.contains(part), "no {part:?} in {stderr}");
+        }
+        assert!(!stderr.contains("usage:"), "{stderr}");
+    }
+}
+
+#[test]
+fn a_usage_error_of_another_git_is_not_called_too_old() {
+    for version in [
+        "echo 'git version 2.22.0'",
+        "echo 'git version 3.0.1'",
+        "echo what",
+        "exit 1",
+    ] {
+        let machine = git_without_show_current(version);
+        let output = machine.guard("write", "repo", &machine.bin());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(stderr.contains("unknown option 'show-current'"), "{stderr}");
+        assert!(stderr.contains("2.22 이상이 필요"), "{version}: {stderr}");
+        assert!(!stderr.contains("올리세요") && !stderr.contains("usage:"));
+    }
+}
+
 #[test]
 fn a_git_killed_after_the_first_answer_blocks() {
     for killed in ["symbolic-ref", "show-ref", "branch", "rev-parse --git-dir"] {
