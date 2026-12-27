@@ -66,8 +66,11 @@ impl CheckRule for HealthCheck {
         _unit: &str,
         _recorded: &[Map<String, Value>],
         _context: &ScanContext,
-    ) -> Result<Option<Value>, Failure> {
-        Ok(None)
+    ) -> Result<super::Seen, Failure> {
+        Ok(super::Seen {
+            memo: None,
+            amount: None,
+        })
     }
 
     fn describe_baseline(&self, _memo: Option<&Value>) -> Option<String> {

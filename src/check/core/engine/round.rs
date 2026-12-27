@@ -1,9 +1,9 @@
 use super::handout::{Acked, Due};
 use super::ledger::{AckResult, Ledger, ScopeId};
 use super::transitions::{
-    BaselineMark, CommitReport, Failure, Outcome, Ticket, TicketScope, UnknownRound,
+    BaselineMark, CommitReport, Failure, Forgotten, Outcome, Ticket, TicketScope, UnknownRound,
 };
-use crate::check::core::rules::{CheckRule, ScanContext};
+use crate::check::core::rules::{CheckRule, ScanContext, Seen};
 use crate::shared::clock::{Clock, Deadline};
 use crate::shared::store::{Document, StoreError, Updated};
 use crate::shared::text::escape_unprintable;
@@ -25,20 +25,24 @@ pub struct Runner<'a> {
     pub clock: &'a dyn Clock,
 }
 
-/// `created` and `unsynced` tell what happened to the file even when the round
+/// Everything but `result` tells what happened to the file even when the round
 /// could not end.
 #[derive(Debug)]
 pub struct Round<T = CommitReport> {
     pub created: Option<PathBuf>,
     pub unsynced: Option<io::Error>,
+    /// Work that left the ledger with a unit that left the settings.
+    pub forgotten: Vec<Forgotten>,
     pub result: Result<T, RoundError>,
 }
 
-/// What a baseline did for a unit. The memo is the one in the ledger now.
+/// What a baseline did for a unit. The memo is the one in the ledger now, and
+/// `amount` is there when this baseline marked something.
 #[derive(Debug)]
 pub struct MarkedUnit {
     pub scope: ScopeId,
     pub result: Result<(BaselineMark, Option<Value>), Failure>,
+    pub amount: Option<String>,
 }
 
 /// What a round would leave behind.
@@ -114,21 +118,28 @@ impl Runner<'_> {
             |ticket| self.read_baselines(ticket),
             |ledger, ticket, read, now| {
                 let mark = |(scope, read)| {
+                    let mut amount = None;
                     let result = match read {
                         BaselineRead::AlreadyMarked(memo) => {
                             Ok((BaselineMark::AlreadyMarked, memo))
                         }
                         BaselineRead::Failed(failure) => Err(failure),
-                        BaselineRead::First(memo) => {
-                            let mark = ledger.mark_baseline(ticket, &scope, memo, now)?;
+                        BaselineRead::First(seen) => {
+                            let mark = ledger.mark_baseline(ticket, &scope, seen.memo, now)?;
+                            amount = seen.amount.filter(|_| mark == BaselineMark::Marked);
                             Ok((mark, ledger.memo(&scope).cloned()))
                         }
-                        BaselineRead::Again(memo) => {
-                            let mark = ledger.remake_baseline(ticket, &scope, memo, now)?;
+                        BaselineRead::Again(seen) => {
+                            let mark = ledger.remake_baseline(ticket, &scope, seen.memo, now)?;
+                            amount = seen.amount.filter(|_| mark == BaselineMark::Remade);
                             Ok((mark, ledger.memo(&scope).cloned()))
                         }
                     };
-                    Ok(MarkedUnit { scope, result })
+                    Ok(MarkedUnit {
+                        scope,
+                        result,
+                        amount,
+                    })
                 };
                 let marked = read.into_iter().map(mark).collect::<Result<_, _>>()?;
                 ledger.finish_baseline(ticket)?;
@@ -152,11 +163,13 @@ impl Runner<'_> {
             Ok(changed) => Round {
                 created: changed.created,
                 unsynced: changed.unsynced,
+                forgotten: Vec::new(),
                 result: Ok(changed.value),
             },
             Err(error) => Round {
                 created: None,
                 unsynced: None,
+                forgotten: Vec::new(),
                 result: Err(error),
             },
         }
@@ -189,6 +202,7 @@ impl Runner<'_> {
                 return Round {
                     created: None,
                     unsynced: None,
+                    forgotten: Vec::new(),
                     result: Err(error),
                 }
             }
@@ -202,6 +216,7 @@ impl Runner<'_> {
         Round {
             created: begun.created,
             unsynced: unsynced.or(begun.unsynced),
+            forgotten: ticket.into_forgotten(),
             result,
         }
     }
@@ -214,16 +229,16 @@ impl Runner<'_> {
             let read = if self.can_scan(scope) {
                 BaselineRead::AlreadyMarked(scope.memo().cloned())
             } else {
-                let memo = self.context(&deadline).and_then(|context| {
+                let seen = self.context(&deadline).and_then(|context| {
                     let rule = self.rule_of(scope);
                     unless_it_panics(|| {
                         rule.baseline(scope.id().unit(), scope.recorded(), &context)
                     })?
                 });
-                match memo {
+                match seen {
                     Err(failure) => BaselineRead::Failed(failure),
-                    Ok(memo) if scope.has_baseline() => BaselineRead::Again(memo),
-                    Ok(memo) => BaselineRead::First(memo),
+                    Ok(seen) if scope.has_baseline() => BaselineRead::Again(seen),
+                    Ok(seen) => BaselineRead::First(seen),
                 }
             };
             (scope.id().clone(), read)
@@ -325,8 +340,8 @@ impl Runner<'_> {
 
 enum BaselineRead {
     AlreadyMarked(Option<Value>),
-    First(Option<Value>),
-    Again(Option<Value>),
+    First(Seen),
+    Again(Seen),
     Failed(Failure),
 }
 

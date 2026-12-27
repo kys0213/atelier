@@ -14,9 +14,9 @@ use std::time::Duration;
 const CALL_LIMIT: Duration = Duration::from_secs(20);
 /// The most open issues that a repo can have.
 pub const OPEN_LIMIT: usize = 1000;
-/// Newest issues among which the largest number is looked for.
-const NEWEST: usize = 1000;
-const FIELDS: &str = "number,url,title,author,labels,createdAt";
+/// The most issues that [`Gh::newest_issues`] gives.
+pub const NEWEST: usize = 1000;
+const FIELDS: &str = "number,url,title,author,labels,createdAt,state";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GhError {
@@ -50,6 +50,7 @@ pub struct Issue {
     pub labels: Vec<String>,
     /// Seconds since the epoch.
     pub created_at: u64,
+    pub open: bool,
 }
 
 pub struct Gh {
@@ -88,11 +89,10 @@ impl Gh {
         Ok(issues)
     }
 
-    /// The largest number among the newest issues, closed ones included; 0
-    /// without issues.
-    pub fn latest_issue(&self, repo: &str, deadline: &Deadline) -> Result<u64, GhError> {
-        let issues = self.list(repo, "all", NEWEST, deadline)?;
-        Ok(issues.first().map_or(0, |issue| issue.number))
+    /// The issues that were made last, closed ones included, largest number
+    /// first.
+    pub fn newest_issues(&self, repo: &str, deadline: &Deadline) -> Result<Vec<Issue>, GhError> {
+        self.list(repo, "all", NEWEST, deadline)
     }
 
     fn list(
@@ -211,6 +211,14 @@ struct RawIssue {
     author: RawAuthor,
     labels: Vec<RawLabel>,
     created_at: String,
+    state: RawState,
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "UPPERCASE")]
+enum RawState {
+    Open,
+    Closed,
 }
 
 #[derive(Deserialize)]
@@ -236,6 +244,7 @@ fn parse(stdout: &[u8], repo: &str, limit: usize) -> Option<Vec<Issue>> {
         is_issue_url(&issue.url, repo, issue.number).then_some(())?;
         Some(Issue {
             created_at: epoch_seconds(&issue.created_at)?,
+            open: issue.state == RawState::Open,
             number: issue.number,
             url: issue.url,
             title: issue.title,

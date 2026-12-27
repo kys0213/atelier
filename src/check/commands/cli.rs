@@ -19,7 +19,7 @@ use std::io;
     name = "check",
     version,
     about = "Find work without an AI agent (exit 0: work waits, 1: no change, 2 or more: failure)",
-    after_help = "Limits:\n  A GitHub repo with more than 1000 open issues is not supported in 1.0. It fails with too_many_issues, and the other repos are still checked.",
+    after_help = "Limits:\n  A GitHub repo with more than 1000 open issues is not supported in 1.0. It fails with too_many_issues, and the other repos are still checked.\n\nRemoving a repo from the settings:\n  Finish its waiting items first: the next run or baseline drops its records. After you add it back, `baseline` marks every open issue as seen, so look at those yourself.",
     arg_required_else_help = true
 )]
 struct Cli {
@@ -246,7 +246,13 @@ fn baseline(session: &Session, output: &mut Output) -> Exit {
             }
         };
         let seen = unit.rule.describe_baseline(memo.as_ref());
-        let seen = seen.map(|seen| format!(" ({seen})")).unwrap_or_default();
+        let amount = marked.amount.clone();
+        let seen: Vec<_> = seen.into_iter().chain(amount).collect();
+        let seen = if seen.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", seen.join(", "))
+        };
         output.answer(&format!("{}: {done}{seen}\n", unit.label()));
     }
     exit
