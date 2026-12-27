@@ -10,20 +10,27 @@ pub trait InstalledCli {
 }
 
 pub struct RealInstalledCli {
-    home: PathBuf,
+    /// `None` when the folder would depend on where atelier was started.
+    home: Option<PathBuf>,
 }
 
 impl RealInstalledCli {
     pub fn new(home: Option<OsString>) -> Self {
         RealInstalledCli {
-            home: home.unwrap_or_default().into(),
+            home: home.map(PathBuf::from).filter(|home| home.is_absolute()),
         }
     }
 }
 
 impl InstalledCli for RealInstalledCli {
     fn check(&self) -> Result<(), String> {
-        let program = self.home.join(".local/bin/atelier");
+        let Some(home) = &self.home else {
+            return Err(
+                "환경 변수 HOME 이 없거나 절대 경로가 아닙니다. 홈 폴더의 절대 경로로 정하고 다시 실행하세요"
+                    .to_string(),
+            );
+        };
+        let program = home.join(".local/bin/atelier");
         if !program.is_file() {
             return Err("파일이 없습니다".to_string());
         }

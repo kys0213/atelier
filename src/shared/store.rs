@@ -368,7 +368,8 @@ fn write(
 /// Puts `content` in place of `found`, the content that was read from `target`,
 /// or fails with `FileChanged` when `target` no longer holds it or `asked` no
 /// longer leads there. `target` is what `resolve` gave for `asked` before the
-/// read. No other process may use `temporary`. Without `permissions` the file gets the ones of any new file.
+/// read. No other process may use `temporary`. Without `permissions` the file
+/// gets the ones of any new file.
 pub fn put(
     temporary: &Path,
     asked: &Path,
@@ -636,6 +637,29 @@ mod tests {
         });
         assert!(matches!(result, Err(StoreError::Io { .. })));
         assert!(!target.exists());
+    }
+
+    #[test]
+    fn a_link_moved_after_taking_the_place_leaves_no_empty_file() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let real = folder.path().canonicalize().unwrap();
+        let [old, new, link] = ["old", "new", "link"].map(|name| real.join(name));
+        fs::create_dir(&old).unwrap();
+        fs::create_dir(&new).unwrap();
+        std::os::unix::fs::symlink(&old, &link).unwrap();
+        let [temporary, target] = ["new.tmp", "new.json"].map(|name| old.join(name));
+        fs::write(&temporary, "ours").unwrap();
+        fs::write(new.join("new.json"), "theirs").unwrap();
+
+        let result = create(&temporary, &link.join("new.json"), &target, |from, to| {
+            fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(&new, &link).unwrap();
+            no_hard_links(from, to)
+        });
+
+        assert!(matches!(result, Err(StoreError::FileChanged { .. })));
+        assert!(!target.exists());
+        assert_eq!(fs::read_to_string(link.join("new.json")).unwrap(), "theirs");
     }
 
     #[test]

@@ -589,3 +589,17 @@ fn a_document_in_a_subfolder_is_as_private_as_the_others() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn a_new_file_in_a_linked_folder_is_reported_at_the_asked_path() {
+    let shared = TempDir::new().unwrap();
+    let fx = Fixture::new();
+    symlink(shared.path(), fx.folder()).unwrap();
+
+    let updated = fx.document().update(SHORT, |document| {
+        document.insert("account".into(), "octocat".into());
+        Ok::<_, StoreError>(())
+    });
+
+    assert_eq!(updated.unwrap().created, Some(fx.path()));
+}

@@ -58,6 +58,8 @@ elif args[:3] == ["api", "--method", "POST"]:
 elif args[:2] == ["release", "create"]:
     if "--verify-tag" not in args:
         sys.exit("without --verify-tag gh would make a missing tag")
+    if "--notes-file" in args:
+        shutil.copy(value("--notes-file"), home / "notes.md")
     releases.append({"tag_name": args[2], "draft": "--draft" in args, "prerelease": "--prerelease" in args})
 elif args[:2] == ["release", "upload"]:
     draft_or_release(args[2])
