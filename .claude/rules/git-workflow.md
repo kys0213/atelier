@@ -20,7 +20,7 @@ paths:
 | `docs`, `test`, `ci`, `chore`, `perf`, `style`, `build`, `revert` | 이름 그대로 |
 
 - **scope** (권장): 바뀐 영역의 이름. CLI 는 모듈 이름(`git`, `drift`, `session`), 산출물은 스킬이나 디렉토리 이름(`orchestrator`, `hooks`, `rules`)
-- **description**: 영어 소문자로 시작, 마침표 없음, 명령형 현재 시제, 50자 이내 권장
+- **description**: 영어 소문자로 시작, 마침표 없음, 명령형 현재 시제, 50자 이내 권장. 버전 PR 만 예외로 버전을 그대로 적는다
 - 커밋 본문에는 상세 설명을, footer 에는 `Closes #<번호>`, `BREAKING CHANGE:`, `Co-Authored-By:` 를 둘 수 있다
 
 ```
@@ -30,6 +30,19 @@ paths:
 ```
 
 커밋 메시지에서 분리 전 저장소의 PR 과 이슈는 `kys-claude-plugin PR <번호>` 로 적는다. `#번호` 는 이 저장소의 항목으로 이어진다.
+
+## 버전 PR
+
+`chore(release): <버전>` 타이틀은 버전을 올리는 PR 에만 쓴다. 병합하면 그 버전이 바로 공개된다.
+
+- 바꾸는 파일은 `Cargo.toml` 과 `Cargo.lock` 뿐이다. 다른 PR 에서는 버전을 바꾸지 않는다
+- 병합과 릴리즈가 이어지므로 사용자의 승인을 받고 병합한다. 태그와 릴리즈를 손으로 만들지 않는다
+
+```
+✅ chore(release): 1.0.0-rc.1
+❌ chore(release): bump version       # 버전 없음
+❌ feat(drift): add report and bump   # 다른 변경과 섞임
+```
 
 ## 브랜치 이름
 
