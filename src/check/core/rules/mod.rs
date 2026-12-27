@@ -1,5 +1,6 @@
 //! What the engine asks of a rule. One file for each rule.
 
+pub mod health_check;
 pub mod new_issue;
 
 use crate::check::core::engine::{Failure, Scan};
@@ -45,9 +46,10 @@ pub struct ScanContext<'a> {
     pub deadline: &'a Deadline<'a>,
 }
 
-/// The key of an item. `identity` holds no NUL.
-fn item_key(rule: Rule, unit: &str, identity: &str) -> String {
-    let digest = Sha256::digest([rule.name(), unit, identity].join("\0"));
+/// The key of an item. No part of `identity` holds NUL.
+fn item_key(rule: Rule, unit: &str, identity: &[&str]) -> String {
+    let parts = [&[rule.name(), unit], identity].concat();
+    let digest = Sha256::digest(parts.join("\0"));
     let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     hex[..24].to_string()
 }

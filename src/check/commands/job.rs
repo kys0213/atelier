@@ -1,3 +1,5 @@
+use crate::check::core::engine::ScopeId;
+use crate::check::core::rules::health_check::{HealthCheck, WatchedJob, WatchedUnit};
 use crate::check::core::rules::new_issue::NewIssue;
 use crate::check::core::rules::CheckRule;
 use crate::config::commands::cli::error_lines;
@@ -41,10 +43,7 @@ impl JobChecks {
             .map_err(|error| error_lines(&error, config.path()))?;
         let rules = settings.rules(job).into_iter().map(|rule| match rule {
             Rule::NewIssue => new_issue(&settings, &home, path.clone()),
-            Rule::HealthCheck => Err(format!(
-                "오류: 이 버전에는 {} 점검이 없습니다",
-                Rule::HealthCheck.name()
-            )),
+            Rule::HealthCheck => Ok(health_check(&settings, &home)),
         });
         let rules: Vec<_> = rules.collect::<Result<_, _>>().map_err(|line| vec![line])?;
         if rules.is_empty() {
@@ -55,11 +54,38 @@ impl JobChecks {
         }
         Ok(JobChecks {
             job,
-            ledger: home.document(&format!("state/{}.json", job.name()), LEDGER_SCHEMA),
+            ledger: ledger(&home, job),
             rules,
             warnings: settings.warnings().to_vec(),
         })
     }
+}
+
+fn ledger(home: &AtelierHome, job: Job) -> Document {
+    home.document(&format!("state/{}.json", job.name()), LEDGER_SCHEMA)
+}
+
+/// Watches every job but the one that does the watching.
+fn health_check(settings: &Settings, home: &AtelierHome) -> Box<dyn CheckRule> {
+    let watched = |job| {
+        let units = |rule| {
+            let names = settings.units(rule).into_iter();
+            names.map(move |name| WatchedUnit {
+                scope: ScopeId::new(rule, &name),
+                name,
+            })
+        };
+        WatchedJob {
+            job,
+            ledger: ledger(home, job),
+            units: settings.rules(job).into_iter().flat_map(units).collect(),
+        }
+    };
+    let jobs = Job::ALL.into_iter();
+    let others = jobs.filter(|job| !settings.rules(*job).contains(&Rule::HealthCheck));
+    Box::new(HealthCheck {
+        jobs: others.map(watched).collect(),
+    })
 }
 
 fn new_issue(

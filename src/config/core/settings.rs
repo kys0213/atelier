@@ -182,7 +182,8 @@ impl Settings {
         rules
     }
 
-    fn units(&self, rule: Rule) -> Vec<String> {
+    /// The names of what a rule checks.
+    pub fn units(&self, rule: Rule) -> Vec<String> {
         match rule {
             Rule::NewIssue => self.values(Key::Repos),
             Rule::HealthCheck => Job::ALL.map(|job| job.name().to_string()).to_vec(),

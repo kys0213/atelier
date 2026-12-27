@@ -1,0 +1,516 @@
+mod check_engine_mocks;
+
+use atelier::check::core::engine::{Acked, Class, Due, Exit, Ledger, Runner, ScopeId, Ticket};
+use atelier::check::core::rules::health_check::{HealthCheck, WatchedJob, WatchedUnit};
+use atelier::check::core::rules::CheckRule;
+use atelier::config::core::checks::Rule;
+use atelier::config::core::key::Job;
+use atelier::shared::clock::Clock;
+use atelier::shared::store::{AtelierHome, Document};
+use check_engine_mocks::*;
+use serde_json::{json, Value};
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::time::{Duration, Instant};
+use tempfile::TempDir;
+
+struct FakeClock {
+    start: Instant,
+    now: Cell<u64>,
+}
+
+impl Clock for FakeClock {
+    fn now(&self) -> u64 {
+        self.now.get()
+    }
+
+    fn instant(&self) -> Instant {
+        self.start
+    }
+}
+
+struct Fixture {
+    home: TempDir,
+    clock: FakeClock,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        Fixture {
+            home: TempDir::new().unwrap(),
+            clock: FakeClock {
+                start: Instant::now(),
+                now: Cell::new(NOW),
+            },
+        }
+    }
+
+    /// The ledger that `health` watches.
+    fn watching(ledger: Value) -> Self {
+        let fx = Self::new();
+        fx.write(ledger);
+        fx
+    }
+
+    fn document(&self, job: Job) -> Document {
+        let home = AtelierHome::new(Some(self.home.path().into())).unwrap();
+        home.document(&format!("state/{}.json", job.name()), 1)
+    }
+
+    fn json(&self, job: Job) -> Value {
+        serde_json::from_slice(&fs::read(self.document(job).path()).unwrap()).unwrap()
+    }
+
+    fn write(&self, ledger: Value) {
+        let path = self.document(Job::Intake).path().to_path_buf();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, ledger.to_string()).unwrap();
+    }
+
+    fn wait(&self, seconds: u64) {
+        self.clock.now.set(self.clock.now() + seconds);
+    }
+
+    fn change<T>(&self, change: impl FnOnce(&mut Ledger, u64) -> T) -> T {
+        let now = self.clock.now();
+        let document = self.document(Job::Intake).read().unwrap();
+        let document = document.unwrap_or_else(|| object(json!({"schema": 1})));
+        let mut ledger = Ledger::from_document(document, now).unwrap();
+        let value = change(&mut ledger, now);
+        self.write(json_of(&ledger));
+        value
+    }
+
+    /// A round that is killed unless the ticket is used.
+    fn begin(&self) -> Ticket {
+        self.change(|ledger, now| ledger.begin(&[scope(APP)], now))
+    }
+
+    fn end(&self, ticket: &Ticket, keys: &[&str]) {
+        let outcomes = BTreeMap::from([(scope(APP), complete(keys))]);
+        self.change(|ledger, now| ledger.commit(ticket, outcomes, now).unwrap());
+    }
+
+    fn round(&self, keys: &[&str]) {
+        self.end(&self.begin(), keys);
+    }
+
+    fn failing_round(&self, code: &str) {
+        let ticket = self.begin();
+        let outcomes = BTreeMap::from([(scope(APP), failed(code, Class::of(code)))]);
+        self.change(|ledger, now| ledger.commit(&ticket, outcomes, now).unwrap());
+    }
+
+    fn with_runner<T>(&self, act: impl FnOnce(&Runner) -> T) -> T {
+        let unit = WatchedUnit {
+            scope: ScopeId::new(Rule::NewIssue, APP),
+            name: "Example-Org/App".to_string(),
+        };
+        let rule = HealthCheck {
+            jobs: vec![WatchedJob {
+                job: Job::Intake,
+                ledger: self.document(Job::Intake),
+                units: vec![unit],
+            }],
+        };
+        act(&Runner {
+            ledger: &self.document(Job::Health),
+            lock_wait: Duration::ZERO,
+            rules: &[&rule as &dyn CheckRule],
+            clock: &self.clock,
+        })
+    }
+
+    /// Runs `health` and returns what waits then, by key.
+    fn check(&self) -> BTreeMap<String, Value> {
+        let report = self.with_runner(|runner| runner.run()).result.unwrap();
+        let ledger = self.json(Job::Health);
+        let items = ledger["scopes"]["health.check"]["intake"]["items"].clone();
+        let mut items = object(items);
+        items.retain(|_, item| item["state"] == "pending");
+        let exit = Exit::of_round(&report.verdict).code();
+        assert_eq!(exit, u8::from(items.is_empty()));
+        let facts = items.into_iter();
+        facts
+            .map(|(key, item)| (key, item["facts"].clone()))
+            .collect()
+    }
+
+    fn codes(&self) -> Vec<String> {
+        let found = self.check();
+        let codes = found.values().map(|facts| facts["code"].as_str().unwrap());
+        codes.map(str::to_string).collect()
+    }
+
+    /// The key and the facts of the only item that waits.
+    fn only(&self) -> (String, Value) {
+        let mut found = self.check();
+        assert_eq!(found.len(), 1, "{found:?}");
+        found.pop_first().unwrap()
+    }
+
+    fn due(&self) -> Due {
+        self.with_runner(|runner| runner.claim()).result.unwrap()
+    }
+
+    fn ack(&self, key: &str) -> Vec<Acked> {
+        let keys = [key.to_string()];
+        self.with_runner(|runner| runner.ack(&keys, None))
+            .result
+            .unwrap()
+    }
+}
+
+fn open(rounds: &[(u64, u64)]) -> Value {
+    let open: BTreeMap<_, _> = rounds
+        .iter()
+        .map(|(gen, at)| (gen.to_string(), json!({"at": at})))
+        .collect();
+    json!({"schema": 1, "gen": 9, "runs": {"open": open}})
+}
+
+fn unit_failure(code: &str, since: u64, count: u64) -> Value {
+    json!({"schema": 1, "scopes": {"new.issue": {APP:
+        {"fail": {"code": code, "since": since, "count": count}}}}})
+}
+
+fn unclaimed(rounds: u64, waiting_since: &[u64]) -> Value {
+    let items: BTreeMap<_, _> = waiting_since
+        .iter()
+        .map(|first| {
+            let item = item(json!({"state": "pending", "first": first}));
+            (format!("item {first}"), item)
+        })
+        .collect();
+    json!({"schema": 1, "runs": {"unclaimed": rounds},
+           "scopes": {"new.issue": {APP: {"items": items}}}})
+}
+
+#[test]
+fn rounds_that_keep_dying_are_one_failure_that_grows_older_by_the_day() {
+    let fx = Fixture::new();
+    let mut keys = BTreeSet::new();
+    let mut days = BTreeSet::new();
+    for hour in 0..=25 {
+        fx.begin();
+        fx.wait(10 * MINUTE);
+        let (key, facts) = fx.only();
+        assert_eq!(
+            (&facts["code"], &facts["since"]),
+            (&json!("round_unfinished"), &json!(NOW))
+        );
+        keys.insert(key);
+        days.insert(facts["days"].as_u64().unwrap());
+        assert_eq!(keys.len(), days.len(), "hour {hour}");
+        fx.wait(50 * MINUTE);
+    }
+    let first = &fx.json(Job::Intake)["runs"]["open"]["1"];
+    assert_eq!((first, days.len()), (&Value::Null, 2));
+}
+
+#[test]
+fn a_round_has_ten_minutes_to_end() {
+    for (age, codes) in [(599, vec![]), (600, vec!["round_unfinished"])] {
+        let fx = Fixture::watching(open(&[(1, NOW - age)]));
+        assert_eq!(fx.codes(), codes, "{age}");
+    }
+}
+
+#[test]
+fn a_dead_round_is_over_once_a_later_one_ended() {
+    let fx = Fixture::new();
+    fx.begin();
+    fx.wait(HOUR);
+    assert_eq!(fx.codes(), ["round_unfinished"]);
+    fx.round(&[]);
+    assert!(fx.check().is_empty());
+
+    let slow = fx.begin();
+    fx.begin();
+    fx.wait(HOUR);
+    assert_eq!(fx.codes(), ["round_unfinished"]);
+    fx.round(&[]);
+    fx.end(&slow, &[]);
+    assert!(fx.check().is_empty());
+}
+
+#[test]
+fn rounds_that_die_after_a_long_pause_are_the_same_failure() {
+    let fx = Fixture::new();
+    fx.begin();
+    fx.wait(HOUR);
+    fx.check();
+    fx.wait(2 * DAY);
+    fx.begin();
+    assert_eq!(fx.only().1["since"], NOW);
+    fx.wait(HOUR);
+    assert_eq!(fx.only().1["since"], NOW);
+}
+
+#[test]
+fn rounds_that_die_after_a_recovery_are_a_new_failure() {
+    let fx = Fixture::new();
+    fx.begin();
+    fx.wait(HOUR);
+    let (first, _) = fx.only();
+    fx.round(&[]);
+    fx.begin();
+    fx.wait(HOUR);
+    let (second, facts) = fx.only();
+    assert_ne!(first, second);
+    assert_eq!(facts["since"], NOW + HOUR);
+}
+
+#[test]
+fn a_failed_unit_is_told_when_waiting_does_not_help() {
+    let half_hour = 30 * MINUTE;
+    let cases = [
+        ("timeout", 1, DAY, false),
+        ("timeout", 2, half_hour - 1, false),
+        ("timeout", 2, half_hour, true),
+        ("network", 9, half_hour, true),
+        ("budget_exhausted", 1, half_hour, false),
+        ("auth", 1, 0, true),
+        ("a_code_of_a_later_version", 1, 0, true),
+    ];
+    for (code, count, age, told) in cases {
+        let fx = Fixture::watching(unit_failure(code, NOW - age, count));
+        let codes: &[&str] = if told { &[code] } else { &[] };
+        assert_eq!(fx.codes(), codes, "{code} {count} {age}");
+    }
+}
+
+#[test]
+fn a_failure_that_turns_into_another_is_still_one_item() {
+    let fx = Fixture::new();
+    fx.failing_round("timeout");
+    fx.wait(HOUR);
+    fx.failing_round("timeout");
+    let (first, facts) = fx.only();
+    assert_eq!(
+        (&facts["code"], &facts["class"]),
+        (&json!("timeout"), &json!("transient"))
+    );
+    fx.failing_round("auth");
+    let (second, facts) = fx.only();
+    assert_ne!(first, second);
+    assert_eq!(
+        (&facts["code"], &facts["class"]),
+        (&json!("auth"), &json!("fix"))
+    );
+    assert_eq!(facts["since"], NOW);
+}
+
+#[test]
+fn a_unit_that_fails_again_after_a_recovery_is_a_new_failure() {
+    let fx = Fixture::new();
+    fx.failing_round("auth");
+    let (first, _) = fx.only();
+    fx.wait(HOUR);
+    fx.round(&[]);
+    assert!(fx.check().is_empty());
+    fx.failing_round("auth");
+    assert_ne!(fx.only().0, first);
+}
+
+#[test]
+fn nothing_is_remembered_of_a_failure_that_is_over() {
+    let ended = json!({"gen": 9, "at": NOW, "end": NOW, "exit": 1});
+    let recoveries: [fn(&Fixture, Value); 2] = [
+        |fx, ended| fx.write(json!({"schema": 1, "runs": {"done": ended}})),
+        |fx, _| fs::remove_file(fx.document(Job::Intake).path()).unwrap(),
+    ];
+    for recover in recoveries {
+        for ledger in [
+            open(&[(1, NOW - HOUR)]),
+            unclaimed(3, &[NOW - HOUR]),
+            json!({"schema": 1, "runs": 3}),
+        ] {
+            let fx = Fixture::watching(ledger);
+            let memo = || fx.json(Job::Health)["scopes"]["health.check"]["intake"]["memo"].clone();
+            fx.only();
+            assert_ne!(memo(), json!({}));
+            recover(&fx, ended.clone());
+            assert!(fx.check().is_empty());
+            assert_eq!(memo(), json!({}));
+        }
+    }
+}
+
+#[test]
+fn a_ledger_that_breaks_twice_is_two_failures() {
+    let fx = Fixture::new();
+    let mut keys = BTreeSet::new();
+    for _ in 0..2 {
+        fx.write(json!({"schema": 1, "scopes": 3}));
+        let (key, facts) = fx.only();
+        assert_eq!(facts["code"], "ledger_unreadable");
+        assert_eq!(facts["since"], fx.clock.now());
+        fx.wait(HOUR);
+        assert_eq!(fx.only(), (key.clone(), facts));
+        keys.insert(key);
+        fx.write(json!({"schema": 1}));
+        assert!(fx.check().is_empty());
+    }
+    assert_eq!(keys.len(), 2);
+}
+
+#[test]
+fn work_that_nobody_takes_is_told_after_three_rounds_and_an_hour() {
+    let cases = [(3, HOUR - 1, false), (2, HOUR, false), (3, HOUR, true)];
+    for (rounds, age, told) in cases {
+        let fx = Fixture::watching(unclaimed(rounds, &[NOW - age, NOW]));
+        let codes: &[&str] = if told { &["items_unclaimed"] } else { &[] };
+        assert_eq!(fx.codes(), codes, "{rounds} {age}");
+    }
+}
+
+#[test]
+fn work_that_was_taken_does_not_count_as_waiting() {
+    let claimed = item(json!({"state": "claimed", "claimed": NOW, "first": NOW - DAY}));
+    let mut ledger = unclaimed(3, &[NOW]);
+    ledger["scopes"]["new.issue"][APP]["items"]["taken"] = claimed;
+    assert!(Fixture::watching(ledger).check().is_empty());
+}
+
+#[test]
+fn work_that_nobody_takes_stays_one_failure_while_items_come_and_go() {
+    let fx = Fixture::watching(unclaimed(3, &[NOW - 2 * HOUR, NOW - HOUR]));
+    let (key, facts) = fx.only();
+    assert_eq!(facts["since"], NOW - 2 * HOUR);
+    fx.write(unclaimed(4, &[NOW - HOUR]));
+    assert_eq!(fx.only(), (key, facts));
+}
+
+#[test]
+fn work_that_waits_again_after_it_was_taken_is_a_new_failure() {
+    let fx = Fixture::new();
+    for _ in 0..7 {
+        fx.round(&["k"]);
+        fx.wait(10 * MINUTE);
+    }
+    let (first, facts) = fx.only();
+    assert_eq!(
+        (&facts["code"], &facts["since"]),
+        (&json!("items_unclaimed"), &json!(NOW))
+    );
+    fx.change(|ledger, now| ledger.claim(now));
+    assert!(fx.check().is_empty());
+    for _ in 0..7 {
+        fx.round(&["later"]);
+        fx.wait(10 * MINUTE);
+    }
+    assert_ne!(fx.only().0, first);
+}
+
+#[test]
+fn work_taken_between_two_checks_starts_a_new_failure() {
+    let fx = Fixture::watching(unclaimed(3, &[NOW - 2 * HOUR]));
+    let (first, _) = fx.only();
+    fx.write(unclaimed(9, &[NOW - 2 * HOUR]));
+    assert_eq!(fx.only().0, first);
+    fx.write(unclaimed(4, &[NOW - HOUR]));
+    let (second, facts) = fx.only();
+    assert_ne!(first, second);
+    assert_eq!(facts["since"], NOW - HOUR);
+}
+
+#[test]
+fn a_failure_that_goes_on_is_told_again_the_next_day() {
+    let fx = Fixture::watching(unit_failure("auth", NOW, 1));
+    let (key, _) = fx.only();
+    fx.due();
+    assert_eq!(fx.ack(&key), [Acked::Done(None)]);
+    fx.wait(DAY - 1);
+    assert!(fx.check().is_empty());
+    fx.wait(1);
+    let (next, facts) = fx.only();
+    assert_ne!(next, key);
+    assert_eq!(facts["days"], 1);
+}
+
+#[test]
+fn a_failure_handed_out_and_left_alone_is_handed_out_again() {
+    let fx = Fixture::watching(unit_failure("auth", NOW, 1));
+    fx.check();
+    assert_eq!(fx.due().items[0].attempt, 1);
+    fx.wait(HOUR - 1);
+    assert!(fx.check().is_empty());
+    fx.wait(1);
+    fx.only();
+    assert_eq!(fx.due().items[0].attempt, 2);
+}
+
+#[test]
+fn a_failure_that_ends_while_someone_looks_at_it_can_be_closed() {
+    let fx = Fixture::watching(unit_failure("auth", NOW, 1));
+    let (key, _) = fx.only();
+    fx.due();
+    fx.write(json!({"schema": 1}));
+    assert!(fx.check().is_empty());
+    assert_eq!(fx.ack(&key), [Acked::Done(None)]);
+}
+
+#[test]
+fn a_failure_is_described_with_verified_facts_only() {
+    let fx = Fixture::watching(open(&[(1, NOW - HOUR)]));
+    let (digest, facts) = fx.only();
+    assert_eq!(
+        facts,
+        json!({"job": "intake", "rule": null, "failed_unit": null, "code": "round_unfinished",
+               "class": "fix", "since": NOW - HOUR, "days": 0})
+    );
+    assert_eq!(digest, "6f4e1df55a91e7187c9ce270");
+
+    let fx = Fixture::watching(unit_failure("auth", NOW - 2 * DAY - HOUR, 1));
+    let (digest, facts) = fx.only();
+    assert_eq!(
+        facts,
+        json!({"job": "intake", "rule": "new.issue", "failed_unit": "Example-Org/App",
+               "code": "auth", "class": "fix", "since": NOW - 2 * DAY - HOUR, "days": 2})
+    );
+    assert_eq!(digest, "82babd9ca1efd061932e696d");
+    let due = fx.due();
+    assert!(due.items[0].untrusted.is_empty() && due.items[0].truncated.is_empty());
+}
+
+#[test]
+fn only_units_in_the_settings_are_told() {
+    let fail = json!({"fail": {"code": "auth", "since": NOW, "count": 1}});
+    let fx = Fixture::watching(json!({"schema": 1, "scopes": {
+        "new.issue": {"example-org/removed": fail}, "pr.ready": {APP: fail}}}));
+    assert!(fx.check().is_empty());
+}
+
+#[test]
+fn times_ahead_of_the_clock_are_zero_days_old() {
+    let ahead = NOW + 3 * DAY;
+    let fx = Fixture::watching(unit_failure("auth", ahead, 1));
+    assert_eq!(fx.only().1["days"], 0);
+
+    let fx = Fixture::watching(open(&[(1, NOW - HOUR)]));
+    let (key, _) = fx.only();
+    fx.clock.now.set(NOW - DAY);
+    assert_eq!(fx.only().0, key);
+
+    let fx = Fixture::watching(json!({"schema": 1, "runs": 3}));
+    fx.check();
+    fx.clock.now.set(NOW - DAY);
+    assert_eq!(fx.only().1["days"], 0);
+}
+
+#[test]
+fn a_memo_in_another_form_is_ignored() {
+    for memo in [
+        json!("text"),
+        json!({"round_unfinished": {"after": "x"}}),
+        json!([1]),
+    ] {
+        let fx = Fixture::watching(open(&[(1, NOW - HOUR)]));
+        let health = fx.document(Job::Health);
+        let ledger = json!({"schema": 1, "scopes": {"health.check": {"intake": {"memo": memo}}}});
+        fs::write(health.path(), ledger.to_string()).unwrap();
+        assert_eq!(fx.only().1["since"], NOW - HOUR);
+    }
+}
