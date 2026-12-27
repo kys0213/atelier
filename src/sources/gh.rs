@@ -1,0 +1,290 @@
+//! The edge to the `gh` executable.
+
+use crate::shared::clock::Deadline;
+use crate::shared::exec::{self, Finished, Stopped};
+use crate::shared::executable::{resolve_command, LookupError};
+use serde::Deserialize;
+use std::ffi::OsString;
+use std::io::ErrorKind;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::Duration;
+
+const CALL_LIMIT: Duration = Duration::from_secs(20);
+const PAGES: [usize; 2] = [100, 1000];
+const FIELDS: &str = "number,url,title,author,labels,createdAt";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GhError {
+    PathUnusable,
+    NotFound,
+    TimedOut,
+    OutputTooLarge,
+    Auth,
+    RepoNotFound,
+    Incompatible,
+    Network,
+    RateLimited,
+    ServerError,
+    Forbidden,
+    IssuesDisabled,
+    UnexpectedFormat,
+    /// More open issues above the floor than the largest page holds.
+    Truncated,
+    /// The time ended before the call.
+    BudgetExhausted,
+    Unknown,
+}
+
+/// `title`, `author` and `labels` are text that other people wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Issue {
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+    pub author: String,
+    pub labels: Vec<String>,
+    /// Seconds since the epoch.
+    pub created_at: u64,
+}
+
+pub struct Gh {
+    configured: Option<String>,
+    path: Option<OsString>,
+    folder: PathBuf,
+}
+
+impl Gh {
+    /// `configured` is the path in the settings, and the only one used when it
+    /// is there. `path` is the PATH value. `gh` runs in `folder`.
+    pub fn new(configured: Option<String>, path: Option<OsString>, folder: PathBuf) -> Self {
+        Gh {
+            configured,
+            path,
+            folder,
+        }
+    }
+
+    /// The open issues numbered above `floor`, newest first.
+    pub fn open_issues(
+        &self,
+        repo: &str,
+        floor: u64,
+        deadline: &Deadline,
+    ) -> Result<Vec<Issue>, GhError> {
+        for page in PAGES {
+            let mut issues = self.list(repo, "open", page, deadline)?;
+            let read_to_floor = issues.last().is_some_and(|issue| issue.number <= floor);
+            if issues.len() < page || read_to_floor {
+                issues.retain(|issue| issue.number > floor);
+                return Ok(issues);
+            }
+        }
+        Err(GhError::Truncated)
+    }
+
+    /// The largest issue number, closed issues included; 0 without issues.
+    pub fn latest_issue(&self, repo: &str, deadline: &Deadline) -> Result<u64, GhError> {
+        let issues = self.list(repo, "all", 1, deadline)?;
+        Ok(issues.first().map_or(0, |issue| issue.number))
+    }
+
+    fn list(
+        &self,
+        repo: &str,
+        state: &str,
+        limit: usize,
+        deadline: &Deadline,
+    ) -> Result<Vec<Issue>, GhError> {
+        let mut command = self.command()?;
+        command.args(["issue", "list"]).args([
+            format!("--repo=github.com/{repo}"),
+            format!("--state={state}"),
+            format!("--limit={limit}"),
+            format!("--json={FIELDS}"),
+        ]);
+        let remaining = deadline.remaining().ok_or(GhError::BudgetExhausted)?;
+        let finished =
+            exec::run(&mut command, &self.folder, call_limit(remaining)).map_err(|stopped| {
+                match stopped {
+                    Stopped::NotStarted(e) => match e.kind() {
+                        ErrorKind::NotFound | ErrorKind::PermissionDenied => GhError::NotFound,
+                        _ => GhError::Unknown,
+                    },
+                    Stopped::TimedOut => GhError::TimedOut,
+                    Stopped::TooMuchOutput => GhError::OutputTooLarge,
+                    Stopped::Io(_) => GhError::Unknown,
+                }
+            })?;
+        match finished {
+            Finished {
+                code: Some(0),
+                stdout,
+                ..
+            } => parse(&stdout, repo, limit).ok_or(GhError::UnexpectedFormat),
+            Finished { code, stderr, .. } => Err(classify(code, &String::from_utf8_lossy(&stderr))),
+        }
+    }
+
+    fn command(&self) -> Result<Command, GhError> {
+        let name = self.configured.as_deref().unwrap_or("gh");
+        let resolved =
+            resolve_command(name, self.path.as_deref()).map_err(|error| match error {
+                LookupError::NoAbsoluteEntry => GhError::PathUnusable,
+                LookupError::NotFound => GhError::NotFound,
+            })?;
+        let mut command = Command::new(resolved.program);
+        command.current_dir(&self.folder).env("PATH", resolved.path);
+        for name in [
+            "GH_HOST",
+            "GH_REPO",
+            "GH_DEBUG",
+            "DEBUG",
+            "GH_FORCE_TTY",
+            "CLICOLOR_FORCE",
+        ] {
+            command.env_remove(name);
+        }
+        for name in ["GH_PROMPT_DISABLED", "GH_NO_UPDATE_NOTIFIER", "NO_COLOR"] {
+            command.env(name, "1");
+        }
+        Ok(command)
+    }
+}
+
+fn call_limit(remaining: Duration) -> Duration {
+    remaining.min(CALL_LIMIT)
+}
+
+/// `gh` ends with 1 for most failures, so only its text tells them apart.
+fn classify(code: Option<i32>, stderr: &str) -> GhError {
+    let has = |text: &str| stderr.contains(text);
+    let line_starts = |text: &str| stderr.lines().any(|line| line.starts_with(text));
+    let rate_limit = stderr.to_ascii_lowercase().contains("rate limit");
+    if code == Some(4) || has("HTTP 401") {
+        GhError::Auth
+    } else if has("Could not resolve to a Repository") {
+        GhError::RepoNotFound
+    } else if has("Unknown JSON field") {
+        GhError::Incompatible
+    } else if ["Post \"https://", "Get \"https://", "error connecting to "]
+        .into_iter()
+        .any(line_starts)
+    {
+        GhError::Network
+    } else if (has("HTTP 403") || has("HTTP 429")) && rate_limit {
+        GhError::RateLimited
+    } else if has("HTTP 5") {
+        GhError::ServerError
+    } else if has("HTTP 403") || has(" SAML ") {
+        GhError::Forbidden
+    } else if has("has disabled issues") {
+        GhError::IssuesDisabled
+    } else {
+        GhError::Unknown
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawIssue {
+    number: u64,
+    url: String,
+    title: String,
+    author: RawAuthor,
+    labels: Vec<RawLabel>,
+    created_at: String,
+}
+
+#[derive(Deserialize)]
+struct RawAuthor {
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct RawLabel {
+    name: String,
+}
+
+/// `None` for anything but at most `limit` issues of `repo`, newest first.
+fn parse(stdout: &[u8], repo: &str, limit: usize) -> Option<Vec<Issue>> {
+    let raw: Vec<RawIssue> = serde_json::from_slice(stdout).ok()?;
+    let newest_first = raw.windows(2).all(|pair| pair[0].number > pair[1].number);
+    if raw.len() > limit || !newest_first {
+        return None;
+    }
+    let issues = raw.into_iter().map(|issue| {
+        is_issue_url(&issue.url, repo, issue.number).then_some(())?;
+        Some(Issue {
+            created_at: epoch_seconds(&issue.created_at)?,
+            number: issue.number,
+            url: issue.url,
+            title: issue.title,
+            author: issue.author.login,
+            labels: issue.labels.into_iter().map(|label| label.name).collect(),
+        })
+    });
+    issues.collect()
+}
+
+fn is_issue_url(url: &str, repo: &str, number: u64) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let expected = format!("github.com/{repo}");
+    let Some((place, issue)) = rest.split_at_checked(expected.len()) else {
+        return false;
+    };
+    place.eq_ignore_ascii_case(&expected) && issue == format!("/issues/{number}")
+}
+
+/// Reads the one form that GitHub writes: `2026-12-27T09:30:00Z`.
+fn epoch_seconds(text: &str) -> Option<u64> {
+    let digits = text.as_bytes();
+    let form = b"dddd-dd-ddTdd:dd:ddZ";
+    let matches = digits.len() == form.len()
+        && digits.iter().zip(form).all(|(digit, form)| match form {
+            b'd' => digit.is_ascii_digit(),
+            _ => digit == form,
+        });
+    if !matches {
+        return None;
+    }
+    let part = |range: std::ops::Range<usize>| text[range].parse::<u64>().ok();
+    let (year, month, day) = (part(0..4)?, part(5..7)?, part(8..10)?);
+    let (hour, minute, second) = (part(11..13)?, part(14..16)?, part(17..19)?);
+    let leap = |year: u64| {
+        year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
+    };
+    let february = if leap(year) { 29 } else { 28 };
+    let months = [31, february, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let days_in_month = *months.get(month.checked_sub(1)? as usize)?;
+    let valid = year >= 1970
+        && (1..=days_in_month).contains(&day)
+        && hour < 24
+        && minute < 60
+        && second < 60;
+    if !valid {
+        return None;
+    }
+    let days = (1970..year)
+        .map(|y| if leap(y) { 366 } else { 365 })
+        .sum::<u64>()
+        + months[..month as usize - 1].iter().sum::<u64>()
+        + day
+        - 1;
+    Some(((days * 24 + hour) * 60 + minute) * 60 + second)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_gets_20_seconds_or_what_is_left() {
+        for (remaining, limit) in [(45, 20), (20, 20), (7, 7)] {
+            let limit = Duration::from_secs(limit);
+            assert_eq!(call_limit(Duration::from_secs(remaining)), limit);
+        }
+    }
+}
