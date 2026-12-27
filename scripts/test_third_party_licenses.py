@@ -1,6 +1,8 @@
 """Tests for third-party-licenses.py."""
 import contextlib
+import functools
 import importlib.util
+import json
 import re
 import shutil
 import sys
@@ -128,6 +130,29 @@ class ToolchainComponents(unittest.TestCase):
         with self.subTest("folder"), self.musl_copy() as (copy, musl):
             shutil.copytree(musl, musl.parent / "extra-1.0.0")
             self.assert_rejected(copy, r"differ: extra-1\.0\.0$")
+
+    def test_names_the_component_with_an_incomplete_record(self):
+        def without(path, key):
+            return lambda musl: functools.reduce(dict.get, path, musl).pop(key)
+
+        def empty(path, key):
+            return lambda musl: functools.reduce(dict.get, path, musl).update({key: ""})
+
+        file = ("files", "COPYRIGHT")
+        for change, message in (
+            (without((), "source"), r"no source for musl \S+$"),
+            (empty((), "source"), r"no source for musl \S+$"),
+            (without((), "files"), r"no files for musl \S+$"),
+            (without(file, "source"), r"no source for musl \S+ COPYRIGHT$"),
+            (empty(file, "source"), r"no source for musl \S+ COPYRIGHT$"),
+            (without(file, "sha256"), r"no sha256 for musl \S+ COPYRIGHT$"),
+        ):
+            with self.subTest(message), self.musl_copy() as (copy, musl):
+                record = musl.parent / "components.json"
+                components = json.loads(record.read_text(encoding="utf-8"))
+                change(next(c for c in components if c["name"] == "musl"))
+                record.write_text(json.dumps(components), encoding="utf-8")
+                self.assert_rejected(copy, message)
 
     def test_rejects_a_recorded_file_that_is_missing(self):
         with self.musl_copy() as (copy, musl):

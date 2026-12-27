@@ -126,6 +126,12 @@ def recorded_text(path, source, sha256):
     return normalized(data.decode("utf-8"))
 
 
+def require(record, keys, owner):
+    for key in keys:
+        if not record.get(key):
+            sys.exit(f"components.json has no {key} for {owner}")
+
+
 def toolchain_components(version, licenses=ROOT / "LICENSES"):
     """Read the parts of the toolchain that COPYRIGHT-library.html leaves out."""
     folder = licenses / f"rust-{version}"
@@ -140,8 +146,12 @@ def toolchain_components(version, licenses=ROOT / "LICENSES"):
     if listed != present:
         sys.exit(f"components.json and the notices in {folder} differ: {', '.join(sorted(listed ^ present))}")
     for component in components:
+        owner = f"{component['name']} {component['version']}"
+        require(component, ("source", "files"), owner)
         home = folder / f"{component['name']}-{component['version']}"
         recorded = component["files"]
+        for file, record in recorded.items():
+            require(record, ("source", "sha256"), f"{owner} {file}")
         present = {f.relative_to(home).as_posix() for f in home.rglob("*") if f.is_file() and f.name != ".DS_Store"}
         if present - recorded.keys():
             sys.exit(f"{home} has files that are not in components.json: {', '.join(sorted(present - recorded.keys()))}")
