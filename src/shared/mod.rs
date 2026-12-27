@@ -1,6 +1,7 @@
-//! Helpers shared by the subsystems.
+//! Helpers used by more than one subsystem.
 
 pub mod executable;
 pub mod path;
 pub mod process;
 pub mod shell;
+pub mod store;
