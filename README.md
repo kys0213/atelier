@@ -63,7 +63,7 @@ python3 scripts/release/test_release.py
 1. 이 저장소의 최신 main 에서 `release/<버전>` 브랜치를 만들어요. fork 의 브랜치는 버전을 바꿀 수 없어요.
 2. `Cargo.toml` 의 `version` 을 올리고 `cargo update --workspace` 로 `Cargo.lock` 을 맞춰요. 버전은 `X.Y.Z` 나 `X.Y.Z-rc.N` 이고, 이미 있는 모든 `v*` 태그보다 높아야 해요.
 3. 이 두 파일만 바꾼 PR 을 `chore(release): <버전>` 타이틀로 main 에 열어요. 브랜치, 타이틀, `Cargo.toml` 의 버전이 모두 같아야 해요.
-4. `version` 검사와 두 대상의 빌드가 통과했는지 보고 병합한 뒤 브랜치를 지워요.
+4. `version` 검사와 두 대상의 빌드가 통과했는지 보고 squash 로 병합한 뒤 브랜치를 지워요. 여러 커밋을 rebase 로 병합하면 실패한 배포를 직접 실행으로 이어 가지 못할 수 있어요.
 5. Release workflow 가 태그를 만들고, 빌드하고, 자산을 모두 검증한 뒤 공개해요. rc 는 prerelease 로 공개해요.
 
 ### 실패한 배포 이어 가기
@@ -71,6 +71,7 @@ python3 scripts/release/test_release.py
 먼저 Actions 에서 실패한 job 을 다시 실행해요. 실행이 없거나 다시 실행할 수 없으면 main 에서 Release workflow 를 그 버전으로 직접 실행해요. 이미 공개한 버전은 바꾸지 않아요. 직접 실행은 아래를 모두 만족할 때만 돼요.
 
 - 이 저장소의 `release/<버전>` 브랜치에서 main 으로 연 PR 이 병합됐어요. 마지막으로 병합된 PR 의 커밋을 배포하고, 그 뒤에 병합된 변경은 넣지 않아요.
+- 그 커밋이 바로 앞의 main 보다 버전을 올렸어요.
 - `v<버전>` 태그가 있으면 그 커밋에 있어요. 없으면 main 의 버전이 아직 그 버전이에요.
 
 ### 되돌리기
