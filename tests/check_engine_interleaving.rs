@@ -131,9 +131,10 @@ impl World {
 
         for ((name, unit), read) in UNITS.iter().zip(&mut self.units).zip(&started.reads) {
             let scope = at(&self.document, name);
-            let items = scope["items"].as_object().unwrap().keys();
-            unit.recorded
-                .extend(items.map(|key| key.parse::<u64>().unwrap()));
+            for (key, item) in scope["items"].as_object().unwrap() {
+                assert_eq!(item["state"], "pending", "nobody took {key}");
+                unit.recorded.insert(key.parse().unwrap());
+            }
             if matches!(report.verdict, Verdict::Quiet(_)) {
                 assert_eq!(scope["fail"], Value::Null, "quiet next to a failure");
             }
