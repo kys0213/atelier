@@ -191,11 +191,11 @@ impl Document {
                 created: None,
             });
         }
-        write(&target.path, found.as_deref(), document)?;
+        write(&self.path, &target.path, found.as_deref(), document)?;
         Ok(Updated {
             value,
             unsynced: sync_folder(&target.path).err(),
-            created: found.is_none().then(|| target.path.clone()),
+            created: found.is_none().then(|| self.path.clone()),
         })
     }
 
@@ -240,11 +240,7 @@ impl Document {
 
     fn target(&self) -> Result<Target, StoreError> {
         let linked = self.path.is_symlink();
-        let path = if linked {
-            fs::canonicalize(&self.path).map_err(|e| self.unusable(Unusable::Unreadable(e)))?
-        } else {
-            self.path.clone()
-        };
+        let path = resolve(&self.path).map_err(|e| self.unusable(Unusable::Unreadable(e)))?;
         Ok(Target { path, linked })
     }
 
@@ -256,6 +252,19 @@ impl Document {
             content => Ok(content),
         }
     }
+}
+
+/// The real path that `path` leads to now, through links of the file and of its
+/// folders. The file itself may be missing, but not behind a link.
+pub fn resolve(path: &Path) -> io::Result<PathBuf> {
+    if path.is_symlink() {
+        return fs::canonicalize(path);
+    }
+    let folder = match path.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => folder,
+        _ => Path::new("."),
+    };
+    Ok(fs::canonicalize(folder)?.join(path.file_name().unwrap_or_default()))
 }
 
 /// The real file behind a document. `linked` is decided together with `path`,
@@ -313,6 +322,7 @@ fn lock(target: &Path, deadline: Instant) -> Result<File, StoreError> {
 /// One fixed temporary name is enough because only the lock holder writes, and
 /// it lets the next write clear what a killed process left.
 fn write(
+    asked: &Path,
     target: &Path,
     found: Option<&[u8]>,
     document: Map<String, Value>,
@@ -321,6 +331,7 @@ fn write(
     let private = Permissions::from_mode(0o600);
     put(
         &own_file(target, "tmp"),
+        asked,
         target,
         found,
         content.as_bytes(),
@@ -328,11 +339,13 @@ fn write(
     )
 }
 
-/// Puts `content` in place of `found`, the content that was read, or fails with
-/// `FileChanged` when `target` no longer holds it. No other process may use
-/// `temporary`. Without `permissions` the file gets the ones of any new file.
+/// Puts `content` in place of `found`, the content that was read from `target`,
+/// or fails with `FileChanged` when `target` no longer holds it or `asked` no
+/// longer leads there. `target` is what `resolve` gave for `asked` before the
+/// read. No other process may use `temporary`. Without `permissions` the file gets the ones of any new file.
 pub fn put(
     temporary: &Path,
+    asked: &Path,
     target: &Path,
     found: Option<&[u8]>,
     content: &[u8],
@@ -342,8 +355,8 @@ pub fn put(
     let written = write_synced(temporary, content, permissions)
         .map_err(io_error(target))
         .and_then(|()| match found {
-            Some(found) => replace(temporary, target, found),
-            None => create(temporary, target, |from, to| fs::hard_link(from, to)),
+            Some(found) => replace(temporary, asked, target, found),
+            None => create(temporary, asked, target, |from, to| fs::hard_link(from, to)),
         });
     if written.is_err() || found.is_none() {
         let _ = fs::remove_file(temporary);
@@ -351,10 +364,11 @@ pub fn put(
     written
 }
 
-fn replace(temporary: &Path, target: &Path, found: &[u8]) -> Result<(), StoreError> {
+fn replace(temporary: &Path, asked: &Path, target: &Path, found: &[u8]) -> Result<(), StoreError> {
     if !still_holds(target, found).map_err(io_error(target))? {
         return Err(file_changed(target));
     }
+    still_leads(asked, target)?;
     fs::rename(temporary, target).map_err(io_error(target))
 }
 
@@ -362,6 +376,7 @@ fn replace(temporary: &Path, target: &Path, found: &[u8]) -> Result<(), StoreErr
 /// empty file takes the place first, so that content is never half written.
 fn create(
     temporary: &Path,
+    asked: &Path,
     target: &Path,
     link: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> Result<(), StoreError> {
@@ -369,17 +384,18 @@ fn create(
         ErrorKind::AlreadyExists => file_changed(target),
         _ => io_error(target)(e),
     };
+    still_leads(asked, target)?;
     match link(temporary, target) {
         Err(e) if has_no_hard_links(&e) => {}
         linked => return linked.map_err(taken),
     }
     new_file(target, 0o600).map_err(taken)?;
-    fill(temporary, target)
+    fill(temporary, asked, target)
 }
 
 /// Replaces the empty file this process has just made, or takes it away.
-fn fill(temporary: &Path, target: &Path) -> Result<(), StoreError> {
-    let replaced = replace(temporary, target, b"");
+fn fill(temporary: &Path, asked: &Path, target: &Path) -> Result<(), StoreError> {
+    let replaced = replace(temporary, asked, target, b"");
     if replaced.is_err() && still_holds(target, b"").unwrap_or(false) {
         let _ = fs::remove_file(target);
     }
@@ -402,6 +418,13 @@ fn still_holds(target: &Path, content: &[u8]) -> io::Result<bool> {
         Ok(current) => Ok(current == content && !target.is_symlink()),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
+    }
+}
+
+fn still_leads(asked: &Path, target: &Path) -> Result<(), StoreError> {
+    match resolve(asked) {
+        Ok(now) if now == target => Ok(()),
+        _ => Err(file_changed(asked)),
     }
 }
 
@@ -525,7 +548,8 @@ mod tests {
     const NO_HARD_LINKS: i32 = if cfg!(target_os = "macos") { 45 } else { 1 };
 
     fn temporary_in(folder: &tempfile::TempDir) -> [PathBuf; 2] {
-        let [temporary, target] = ["new.tmp", "new.json"].map(|name| folder.path().join(name));
+        let real = folder.path().canonicalize().unwrap();
+        let [temporary, target] = ["new.tmp", "new.json"].map(|name| real.join(name));
         fs::write(&temporary, "ours").unwrap();
         [temporary, target]
     }
@@ -538,7 +562,7 @@ mod tests {
     fn a_new_file_is_placed_without_hard_links() {
         let folder = tempfile::TempDir::new().unwrap();
         let [temporary, target] = temporary_in(&folder);
-        create(&temporary, &target, no_hard_links).unwrap();
+        create(&temporary, &target, &target, no_hard_links).unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "ours");
     }
 
@@ -547,7 +571,7 @@ mod tests {
         for theirs in ["theirs", ""] {
             let folder = tempfile::TempDir::new().unwrap();
             let [temporary, target] = temporary_in(&folder);
-            let result = create(&temporary, &target, |from, to| {
+            let result = create(&temporary, &target, &target, |from, to| {
                 fs::write(to, theirs).unwrap();
                 no_hard_links(from, to)
             });
@@ -561,7 +585,7 @@ mod tests {
         let folder = tempfile::TempDir::new().unwrap();
         let [temporary, target] = temporary_in(&folder);
         fs::write(&target, "theirs").unwrap();
-        let result = fill(&temporary, &target);
+        let result = fill(&temporary, &target, &target);
         assert!(matches!(result, Err(StoreError::FileChanged { .. })));
         assert_eq!(fs::read_to_string(&target).unwrap(), "theirs");
     }
@@ -570,7 +594,7 @@ mod tests {
     fn a_failure_after_taking_the_place_leaves_no_empty_file() {
         let folder = tempfile::TempDir::new().unwrap();
         let [temporary, target] = temporary_in(&folder);
-        let result = create(&temporary, &target, |from, to| {
+        let result = create(&temporary, &target, &target, |from, to| {
             fs::remove_file(from).unwrap();
             no_hard_links(from, to)
         });
@@ -583,7 +607,7 @@ mod tests {
         let folder = tempfile::TempDir::new().unwrap();
         let [temporary, target] = temporary_in(&folder);
         for kind in [ErrorKind::PermissionDenied, ErrorKind::StorageFull] {
-            let result = create(&temporary, &target, |_, _| Err(kind.into()));
+            let result = create(&temporary, &target, &target, |_, _| Err(kind.into()));
             assert!(matches!(result, Err(StoreError::Io { .. })), "{kind:?}");
             assert!(!target.exists());
         }
