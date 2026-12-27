@@ -1,12 +1,17 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # push-check.sh — Stop hook shim
 # 열린 PR 이 있는 브랜치에 push 되지 않은 커밋이 남아 있으면 Stop 을 block 합니다.
 #
 # 판정·출력은 전부 CLI 에 있습니다.
-# 이 shim 의 책임은 부트스트랩뿐입니다: atelier 미설치면 무음 종료.
+# 이 shim 의 책임은 부트스트랩뿐입니다: PATH 정리, atelier 미설치면 무음 종료.
 #
 # 트리거: Stop (글로벌 등록)
 
+# `.` 으로 읽지 못하면 sh 는 0 이 아닌 코드로 바로 끝난다. subshell 에서 먼저 읽어 원인만 stderr 에 남긴다.
+ABSOLUTE_PATH="${0%/*}/../scripts/absolute-path.sh"
+(. "$ABSOLUTE_PATH") || exit 0
+. "$ABSOLUTE_PATH"
+keep_absolute_path_entries || exit 0
 command -v atelier >/dev/null 2>&1 || exit 0
 
 # 구버전 바이너리(이 서브커맨드 이전)는 clap exit 2 → Stop hook 은 exit 2 를 block 으로

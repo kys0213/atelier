@@ -1,6 +1,8 @@
 mod status_fake_claude;
 
+use atelier::shared::executable::ResolvedCommand;
 use atelier::status::core::claude_cli::{ClaudeCli, ListError, PluginList};
+use status_fake_claude::fake_command::write_executable;
 use status_fake_claude::FakeClaude;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -9,7 +11,11 @@ const AMPLE: Duration = Duration::from_secs(30);
 const SHORT: Duration = Duration::from_millis(300);
 
 fn read(fake: &FakeClaude, timeout: Duration) -> Result<Vec<u8>, ListError> {
-    ClaudeCli::new(fake.program(), fake.dir("bin").into(), timeout).read()
+    let command = ResolvedCommand {
+        program: fake.program(),
+        path: fake.dir("bin").into(),
+    };
+    ClaudeCli::new(command, timeout).read()
 }
 
 fn assert_times_out_promptly(body: &str) {
@@ -46,6 +52,13 @@ fn a_missing_program_is_not_found() {
         read(&FakeClaude::absent(), AMPLE),
         Err(ListError::ClaudeNotFound)
     );
+}
+
+#[test]
+fn a_program_without_its_interpreter_is_not_reported_as_missing() {
+    let fake = FakeClaude::absent();
+    write_executable(&fake.program(), "#!/nonexistent/node\n");
+    assert_eq!(read(&fake, AMPLE), Err(ListError::InterpreterNotFound));
 }
 
 #[test]

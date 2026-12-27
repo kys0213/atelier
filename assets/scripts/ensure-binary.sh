@@ -1,6 +1,12 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # ensure-binary.sh — atelier CLI 바이너리 버전 확인 및 조건부 빌드/설치
 set -euo pipefail
+
+source "${BASH_SOURCE[0]%/*}/absolute-path.sh" || exit 1
+if ! keep_absolute_path_entries; then
+  echo "ERROR: PATH has no absolute entry. Set PATH to absolute folders such as /usr/bin." >&2
+  exit 1
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PLUGIN_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
