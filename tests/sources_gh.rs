@@ -189,12 +189,12 @@ fn the_newest_issues_have_closed_ones_and_start_with_the_largest_number() {
         (vec![], None, 0),
         (with_moved(42, 3, 43, 3), Some(43), 4),
         (with_moved(500, 300, 501, 300), Some(501), 301),
-        (issues(5000, 1500), Some(5000), 1000),
+        (issues(5000, 1500), Some(5000), 1001),
     ] {
         let fx = Fixture::listing("all", &listed);
         let newest = numbers(fx.gh().newest_issues(REPO, &ample()).unwrap());
         assert_eq!((newest.first().copied(), newest.len()), (latest, count));
-        assert!(fx.read("bin/gh.args").contains("\n--limit=1000\n"));
+        assert!(fx.read("bin/gh.args").contains("\n--limit=1001\n"));
     }
 }
 
