@@ -102,6 +102,14 @@ impl AtelierHome {
     }
 }
 
+/// `unsynced` tells why the new content, already in place, may not outlast a
+/// power failure.
+#[derive(Debug)]
+pub struct Updated<T> {
+    pub value: T,
+    pub unsynced: Option<io::Error>,
+}
+
 pub struct Document {
     folder: PathBuf,
     path: PathBuf,
@@ -111,11 +119,13 @@ pub struct Document {
 impl Document {
     /// `None` when the file does not exist.
     pub fn read(&self) -> Result<Option<Map<String, Value>>, StoreError> {
-        let content = match fs::read(&self.path) {
+        self.read_file(&self.path)
+    }
+
+    fn read_file(&self, path: &Path) -> Result<Option<Map<String, Value>>, StoreError> {
+        let content = match fs::read(path) {
             Ok(content) => content,
-            Err(e) if e.kind() == ErrorKind::NotFound && !self.path.is_symlink() => {
-                return Ok(None)
-            }
+            Err(e) if e.kind() == ErrorKind::NotFound && !path.is_symlink() => return Ok(None),
             Err(e) => return Err(self.unusable(Unusable::Unreadable(e))),
         };
         self.parse(&content)
@@ -129,18 +139,21 @@ impl Document {
         &self,
         wait: Duration,
         change: impl FnOnce(&mut Map<String, Value>) -> Result<T, E>,
-    ) -> Result<T, E> {
+    ) -> Result<Updated<T>, E> {
         self.prepare_folder().map_err(io_error(&self.folder))?;
-        let _lock = self.lock(wait)?;
+        let (target, _lock) = self.lock_target(wait)?;
         let before = self
-            .read()?
+            .read_file(&target)?
             .unwrap_or_else(|| Map::from_iter([("schema".to_string(), self.schema.into())]));
         let mut document = before.clone();
-        let outcome = change(&mut document)?;
-        if document != before {
-            self.replace(document).map_err(io_error(&self.path))?;
-        }
-        Ok(outcome)
+        let value = change(&mut document)?;
+        let unsynced = if document == before {
+            None
+        } else {
+            replace(&target, document).map_err(io_error(&target))?;
+            sync_folder(&target).err()
+        };
+        Ok(Updated { value, unsynced })
     }
 
     fn unusable(&self, reason: Unusable) -> StoreError {
@@ -168,65 +181,91 @@ impl Document {
             Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
             _ => {}
         }
-        if fs::metadata(&self.folder)?.permissions().mode() & 0o777 != 0o700 {
+        let metadata = fs::metadata(&self.folder)?;
+        if !metadata.is_dir() {
+            return Err(ErrorKind::NotADirectory.into());
+        }
+        if metadata.permissions().mode() & 0o777 != 0o700 {
             fs::set_permissions(&self.folder, Permissions::from_mode(0o700))?;
         }
         Ok(())
     }
 
-    /// The lock lasts as long as the returned file is open. The lock file stays
-    /// behind: deleting it would let two processes lock different inodes.
-    fn lock(&self, wait: Duration) -> Result<File, StoreError> {
-        let path = self.path.with_extension("lock");
-        let file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(&path)
-            .map_err(io_error(&path))?;
+    /// Locks next to the file a link leads to, because links in different
+    /// places can lead to the same file.
+    fn lock_target(&self, wait: Duration) -> Result<(PathBuf, File), StoreError> {
         let deadline = Instant::now() + wait;
         loop {
-            match file.try_lock() {
-                Ok(()) => return Ok(file),
-                Err(TryLockError::Error(source)) => {
-                    return Err(StoreError::LockFailed { path, source })
-                }
-                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
-                    std::thread::sleep(LOCK_POLL)
-                }
-                Err(TryLockError::WouldBlock) => return Err(StoreError::LockBusy { path }),
+            let target = self.target()?;
+            let lock = lock(&target, deadline)?;
+            if self.target()? == target {
+                return Ok((target, lock));
+            }
+            if Instant::now() >= deadline {
+                return Err(StoreError::LockBusy { path: target });
             }
         }
     }
 
-    fn replace(&self, document: Map<String, Value>) -> io::Result<()> {
-        let target = if self.path.is_symlink() {
-            fs::canonicalize(&self.path)?
+    fn target(&self) -> Result<PathBuf, StoreError> {
+        if self.path.is_symlink() {
+            fs::canonicalize(&self.path).map_err(|e| self.unusable(Unusable::Unreadable(e)))
         } else {
-            self.path.clone()
-        };
-        let temporary = temporary_path(&target);
-        remove_if_present(&temporary)?;
-        let content = format!("{:#}\n", Value::Object(document));
-        let replaced = write_synced(&temporary, content.as_bytes())
-            .and_then(|()| fs::rename(&temporary, &target));
-        if replaced.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        replaced?;
-        match target.parent() {
-            Some(folder) => File::open(folder)?.sync_all(),
-            None => Ok(()),
+            Ok(self.path.clone())
         }
     }
 }
 
-/// One fixed name is enough because only the lock holder writes, and it lets
-/// the next write clear what a killed process left.
-fn temporary_path(target: &Path) -> PathBuf {
+/// The lock lasts as long as the returned file is open. The lock file stays
+/// behind: deleting it would let two processes lock different inodes.
+fn lock(target: &Path, deadline: Instant) -> Result<File, StoreError> {
+    let path = own_file(target, "lock");
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&path)
+        .map_err(io_error(&path))?;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::Error(source)) => {
+                return Err(StoreError::LockFailed { path, source })
+            }
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(LOCK_POLL)
+            }
+            Err(TryLockError::WouldBlock) => return Err(StoreError::LockBusy { path }),
+        }
+    }
+}
+
+/// One fixed temporary name is enough because only the lock holder writes, and
+/// it lets the next write clear what a killed process left.
+fn replace(target: &Path, document: Map<String, Value>) -> io::Result<()> {
+    let temporary = own_file(target, "tmp");
+    remove_if_present(&temporary)?;
+    let content = format!("{:#}\n", Value::Object(document));
+    let replaced =
+        write_synced(&temporary, content.as_bytes()).and_then(|()| fs::rename(&temporary, target));
+    if replaced.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    replaced
+}
+
+fn sync_folder(target: &Path) -> io::Result<()> {
+    match target.parent() {
+        Some(folder) => File::open(folder)?.sync_all(),
+        None => Ok(()),
+    }
+}
+
+/// A name next to `target` that no one but atelier uses.
+fn own_file(target: &Path, kind: &str) -> PathBuf {
     let mut name = target.as_os_str().to_os_string();
-    name.push(".tmp");
+    name.push(format!(".atelier.{kind}"));
     name.into()
 }
 
@@ -258,8 +297,8 @@ mod tests {
             .unwrap()
             .document("config.json", 1);
         document.prepare_folder().unwrap();
-        fs::write(document.path.with_extension("lock"), "").unwrap();
-        let temporary = temporary_path(&document.path);
+        fs::write(own_file(&document.path, "lock"), "").unwrap();
+        let temporary = own_file(&document.path, "tmp");
         fs::write(&temporary, "{\"sch").unwrap();
 
         document
