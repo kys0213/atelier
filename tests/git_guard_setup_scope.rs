@@ -633,3 +633,15 @@ fn a_file_claude_code_does_not_read_is_not_told_for_its_timeouts() {
         assert_eq!(report["elsewhere"][0]["settingsPath"], json!(usual));
     }
 }
+
+#[test]
+fn a_registration_that_is_dropped_gives_no_warning() {
+    let machine = Machine::new();
+    machine.forge_says("trunk");
+    let kept = format!("{} --protected-branches trunk,develop", pinned("old"));
+    machine.register("repo/.claude/settings.json", &[&kept, &pinned("old")]);
+    let out = machine.setup("repo", &and(PROJECT, &["--existing-only"]));
+    assert_eq!(out.json()["removed"].as_array().unwrap().len(), 2);
+    assert_eq!(out.json()["commands"].as_array().unwrap().len(), 1);
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+}
