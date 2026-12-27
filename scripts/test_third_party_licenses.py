@@ -115,9 +115,19 @@ class ToolchainComponents(unittest.TestCase):
             self.assert_rejected(copy, r"musl-\S+/COPYRIGHT is not the text recorded from https://musl\.libc\.org/")
 
     def test_rejects_an_unrecorded_file(self):
-        with self.musl_copy() as (copy, musl):
-            (musl / "EXTRA").write_text("text", encoding="utf-8")
-            self.assert_rejected(copy, r"not in components\.json: EXTRA")
+        for name in ("EXTRA", ".DS_Store.txt"):
+            with self.subTest(name), self.musl_copy() as (copy, musl):
+                (musl / name).write_text("text", encoding="utf-8")
+                self.assert_rejected(copy, rf"not in components\.json: {re.escape(name)}$")
+
+    def test_rejects_an_unlisted_entry_next_to_the_components(self):
+        for name in ("NOTICE", ".DS_Store.txt"):
+            with self.subTest(name), self.musl_copy() as (copy, musl):
+                (musl.parent / name).write_text("text", encoding="utf-8")
+                self.assert_rejected(copy, rf"differ: {re.escape(name)}$")
+        with self.subTest("folder"), self.musl_copy() as (copy, musl):
+            shutil.copytree(musl, musl.parent / "extra-1.0.0")
+            self.assert_rejected(copy, r"differ: extra-1\.0\.0$")
 
     def test_rejects_a_recorded_file_that_is_missing(self):
         with self.musl_copy() as (copy, musl):

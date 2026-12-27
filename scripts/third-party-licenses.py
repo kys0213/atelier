@@ -136,7 +136,7 @@ def toolchain_components(version, licenses=ROOT / "LICENSES"):
         )
     components = json.loads((folder / "components.json").read_text(encoding="utf-8"))
     listed = {f"{c['name']}-{c['version']}" for c in components}
-    present = {f.name for f in folder.iterdir() if f.is_dir()}
+    present = {f.name for f in folder.iterdir()} - {"components.json", ".DS_Store"}
     if listed != present:
         sys.exit(f"components.json and the notices in {folder} differ: {', '.join(sorted(listed ^ present))}")
     for component in components:
