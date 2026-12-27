@@ -484,7 +484,7 @@ fn a_stale_branch_in_a_guard_spelled_by_the_user_is_told_too() {
     let machine = Machine::new();
     machine.forge_says("trunk");
     let command =
-        format!("/opt/.local/bin/atelier git guard write {OWN_ARGS} --default-branch=old");
+        format!("/opt/.local/bin/atelier git guard write {OWN_ARGS} --default-branch=oldest");
     machine.register(
         "repo/.claude/settings.json",
         &[&command, &pinned("old"), &pinned("older")],
@@ -496,9 +496,9 @@ fn a_stale_branch_in_a_guard_spelled_by_the_user_is_told_too() {
             .lines()
             .filter(|line| line.starts_with("경고"))
             .count(),
-        2
+        3
     );
-    for part in ["`old`", "`older`"] {
+    for part in ["`oldest`", "`old`", "`older`"] {
         assert!(out.stderr.contains(part), "{}", out.stderr);
     }
 }
