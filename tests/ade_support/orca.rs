@@ -94,6 +94,7 @@ pub struct World {
 pub fn exited(code: i32) -> End {
     End::Exited {
         code: Some(code),
+        stdout: String::new(),
         stderr: String::new(),
     }
 }

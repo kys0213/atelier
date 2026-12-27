@@ -12,7 +12,9 @@ const TITLE: &str = "TITLE of someone else";
 fn stderr_of(name: &str) -> String {
     let home = TempDir::new().unwrap();
     let mut command = Command::new(std::env::current_exe().unwrap());
-    command.env("HOME", home.path());
+    command.env("HOME", home.path()).env("PATH", home.path());
+    // Stops `ade` before it starts a program.
+    command.env("ORCA_ENVIRONMENT", "elsewhere");
     command.args(["--ignored", "--exact", "--nocapture", name]);
     let output = command.output().unwrap();
     assert!(output.status.success());
@@ -48,6 +50,24 @@ fn a_check_that_panics() {
 fn another_command_that_panics() {
     atelier::config::run_from(["config", "get", "account"]);
     assert!(catch_unwind(|| panic!("{TITLE}")).is_err());
+}
+
+#[test]
+#[ignore = "run by another test"]
+fn a_command_that_reads_the_records_and_panics() {
+    assert_eq!(
+        atelier::ade::run_from(["ade", "plugin", "install", "--orca"]),
+        2
+    );
+    assert!(catch_unwind(|| panic!("{TITLE}")).is_err());
+}
+
+#[test]
+fn a_panic_after_reading_the_records_keeps_their_text_back() {
+    let stderr = stderr_of("a_command_that_reads_the_records_and_panics");
+    assert!(!stderr.contains(TITLE), "{stderr}");
+    let place = "오류 위치: tests/check_panic_output.rs:";
+    assert!(stderr.contains(place), "{stderr}");
 }
 
 #[test]

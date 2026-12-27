@@ -7,18 +7,23 @@ mod fake_command;
 use ade_support::orca::{bot, World};
 use atelier::ade::core::texts::texts;
 use atelier::config::core::key::Job;
+use atelier::shared::exec;
 use atelier::shared::store::{AtelierHome, LOCK_WAIT};
 use atelier::sources::orca::{Automation, ContentChange, NewAutomation, Orca as _};
-use check_home::{issue, Home, Outcome, APP};
+use check_home::{issue, Home, Outcome, APP, OTHER};
 use fake_command::add_command;
 use serde_json::{json, Value};
 use std::fs::{self, File};
 use std::io::{Read as _, Write as _};
 use std::os::fd::{FromRawFd as _, OwnedFd};
 use std::os::unix::fs::{symlink, PermissionsExt as _};
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
+/// Seconds after which a program under test is ended.
+const LIMIT: u32 = 120;
 const FAKE: &str = "ATELIER_TEST_FAKE_ORCA";
 const INSTALL: [&str; 3] = ["plugin", "install", "--orca"];
 
@@ -74,13 +79,21 @@ impl Ade {
         command.env("HOME", self.at("")).current_dir(self.at(""));
         let path = format!("{}:/usr/bin:/bin", self.at("bin").display());
         command.env("PATH", path);
+        let limit = || {
+            // SAFETY: the call has no preconditions, also between fork and exec.
+            unsafe { libc::alarm(LIMIT) };
+            Ok(())
+        };
+        // SAFETY: `limit` only makes a call that is safe in a signal handler.
+        unsafe { command.pre_exec(limit) };
         command
     }
 
     fn run(&self, command: &mut Command) -> Outcome {
-        let ended = command.output().unwrap();
+        let limit = Duration::from_secs(LIMIT.into());
+        let ended = exec::run(command, &self.at(""), limit).unwrap();
         Outcome {
-            code: ended.status.code().unwrap(),
+            code: ended.code.unwrap(),
             stdout: String::from_utf8(ended.stdout).unwrap(),
             stderr: String::from_utf8(ended.stderr).unwrap(),
         }
@@ -418,10 +431,29 @@ fn a_terminal_is_asked_before_anything_changes() {
         // Linux ends the reading with an error once the other side is closed.
         while let Ok(count @ 1..) = ours.read(&mut chunk) {
             shown.extend_from_slice(&chunk[..count]);
+            assert!(shown.len() < 1 << 20);
         }
         let shown = String::from_utf8_lossy(&shown);
         assert_eq!(child.wait().unwrap().code(), Some(code), "{shown}");
         assert!(shown.contains("계속할까요? [y/N]"), "{shown}");
         assert_eq!(ade.automations().len(), registered);
     }
+}
+
+#[test]
+fn work_that_is_dropped_with_its_repo_is_told() {
+    let ade = Ade::new();
+    let said = ade.install(&["--repo", APP, "--yes"]);
+    assert_ends(&said, 0, &["열린 이슈 1건"]);
+    ade.0.lists(APP, "open", &[issue(APP, 11), issue(APP, 10)]);
+    assert_eq!(ade.0.code(&["run", "intake"]), 0);
+
+    let config = fs::read(ade.at(".atelier/config.json")).unwrap();
+    let mut config: Value = serde_json::from_slice(&config).unwrap();
+    config["repos"] = json!([OTHER]);
+    ade.0.configure(config);
+    ade.0.lists(OTHER, "all", &[issue(OTHER, 1)]);
+    ade.0.lists(OTHER, "open", &[]);
+    let told = ["설정에서 빠져", APP, "대기 1건"];
+    assert_ends(&ade.install(&["--yes"]), 0, &told);
 }

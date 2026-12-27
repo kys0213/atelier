@@ -485,6 +485,7 @@ fn an_automation_is_turned_on_only_after_a_test_that_works() {
     };
     let said = failed(|| End::Exited {
         code: Some(5),
+        stdout: String::new(),
         stderr: "실패: \u{1b}reason\n".to_string(),
     });
     assert_says(&said, 1, &["종료 코드 5", "\\u{1b}reason"]);
@@ -1277,4 +1278,25 @@ fn a_copy_is_told_and_left_as_it_is() {
         }
         assert_eq!(state(&world), before);
     }
+}
+
+#[test]
+fn what_a_check_told_is_passed_on_when_it_worked() {
+    let world = World::new();
+    *world.ends.borrow_mut() = Box::new(|action, job| End::Exited {
+        code: Some(if action == Action::Run { 1 } else { 0 }),
+        stdout: format!("{} of {} worked\n", action.name(), job.name()),
+        stderr: format!("{} told\n\n\u{1b}more\n", action.name()),
+    });
+    let said = apply(&world, &[REPO], None);
+    let parts = [
+        "baseline of intake worked",
+        "baseline told",
+        "run told",
+        "\\u{1b}more",
+        "`atelier check run health`",
+    ];
+    assert_says(&said, 0, &parts);
+    assert!(!said.out.contains("run of intake worked"), "{}", said.out);
+    assert_eq!(enabled(&world), on([true, true]));
 }

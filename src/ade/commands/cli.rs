@@ -6,6 +6,7 @@ use crate::ade::core::outside::{Installed, Outside};
 use crate::config::core::key::Key;
 use crate::config::core::settings::Settings;
 use crate::shared::clock::SystemClock;
+use crate::shared::panic::hide_panic_messages;
 use crate::shared::store::{AtelierHome, StoreError, LOCK_WAIT};
 use crate::sources::gh::Gh;
 use crate::sources::orca::{OrcaCli, APP_PATH, CALL_LIMIT};
@@ -76,6 +77,7 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
+    hide_panic_messages();
     let Commands::Plugin {
         command: PluginCommands::Install(args),
     } = Cli::parse_from(argv).command;

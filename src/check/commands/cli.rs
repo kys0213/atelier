@@ -2,7 +2,7 @@ use super::guide::guide;
 use super::handout::{ack, due};
 use super::hints::hint;
 use super::job::{parse_job, JobChecks};
-use super::output::{guarded, hide_panic_messages, Output};
+use super::output::{guarded, Output};
 use super::round::{conclude, tell_round_error, tell_saved};
 use super::session::{code_of, Session};
 use super::wake::RunCall;
@@ -10,6 +10,7 @@ use crate::check::core::engine::{AckResult, BaselineMark, Exit, MarkedUnit, Runn
 use crate::check::core::rules::CheckRule;
 use crate::config::core::key::Job;
 use crate::shared::clock::SystemClock;
+use crate::shared::panic::hide_panic_messages;
 use crate::shared::store::LOCK_WAIT;
 use crate::shared::text::escape_unprintable;
 use clap::{Parser, Subcommand, ValueEnum};
