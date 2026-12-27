@@ -1,3 +1,4 @@
+use super::transitions::Class;
 use crate::config::core::checks::Rule;
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Serialize};
@@ -102,13 +103,22 @@ pub(super) struct Baseline {
     pub extra: Map<String, Value>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Fail {
     pub code: String,
+    /// The class of `code`.
+    pub class: RecordedClass,
     pub since: u64,
     pub count: u64,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum RecordedClass {
+    Known(Class),
+    Other(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -192,15 +202,11 @@ impl TryFrom<RawItem> for Item {
     type Error = &'static str;
 
     fn try_from(raw: RawItem) -> Result<Self, Self::Error> {
-        let state = match raw.state {
-            StateName::Pending => State::Pending,
-            StateName::Claimed => State::Claimed {
-                at: raw.claimed.ok_or("claimed item without `claimed`")?,
-            },
-            StateName::Done => State::Done {
-                at: raw.done.ok_or("done item without `done`")?,
-                result: raw.result,
-            },
+        let state = match (raw.state, raw.claimed, raw.done, raw.result) {
+            (StateName::Pending, None, None, None) => State::Pending,
+            (StateName::Claimed, Some(at), None, None) => State::Claimed { at },
+            (StateName::Done, None, Some(at), result) => State::Done { at, result },
+            _ => return Err("`claimed`, `done` or `result` does not fit the state of an item"),
         };
         Ok(Item {
             state,
@@ -292,8 +298,24 @@ impl Ledger {
     /// cannot leave an item that never expires.
     pub fn from_document(document: Map<String, Value>, now: u64) -> Result<Self, String> {
         let mut ledger: Ledger = from_json(&Value::Object(document)).map_err(|e| e.to_string())?;
+        ledger.check_rounds()?;
         ledger.limit_times(now);
         Ok(ledger)
+    }
+
+    /// Results of rounds with too low a number would be dropped as outdated.
+    fn check_rounds(&self) -> Result<(), String> {
+        let open = self.runs.open.keys().copied();
+        let done = self.runs.done.iter().map(|done| done.gen);
+        let applied = self.scopes.known.values().map(|scope| scope.gen);
+        let used = open.chain(done).chain(applied).max().unwrap_or(0);
+        if self.gen < used {
+            return Err(format!("`gen` {} is below the used {used}", self.gen));
+        }
+        if self.gen == u64::MAX {
+            return Err("`gen` leaves no number for another round".to_string());
+        }
+        Ok(())
     }
 
     pub fn to_document(&self) -> Map<String, Value> {
