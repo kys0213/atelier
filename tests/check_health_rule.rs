@@ -474,6 +474,25 @@ fn a_unit_that_panics_in_every_round_is_told_once_a_day() {
 }
 
 #[test]
+fn two_failures_that_take_turns_are_each_told_once_a_day() {
+    let fx = Fixture::new();
+    for hour in 0..48 {
+        for code in ["auth", "internal_error"] {
+            fx.failing_round(code);
+            let told = fx.codes();
+            let expected: &[&str] = if hour % 24 == 0 { &[code] } else { &[] };
+            assert_eq!(told, expected, "{hour}");
+            for item in fx.due().items {
+                fx.ack(&item.key);
+            }
+            fx.failing_round("timeout");
+            assert!(fx.codes().is_empty(), "{hour}");
+            fx.wait(HOUR / 2);
+        }
+    }
+}
+
+#[test]
 fn a_failure_handed_out_and_left_alone_is_handed_out_again() {
     let fx = Fixture::watching(unit_failure("auth", "fix", NOW, 1));
     fx.check();
