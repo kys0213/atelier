@@ -70,6 +70,14 @@ atelier orchestrator <spawn-check|compact-note>      # function hooks 모듈이 
 atelier code-style <install|update|check|restore|uninstall> # 프로젝트 코드 스타일 룰(base·언어·앱 성격) 설치·갱신·점검·제어 (/atelier:code-style)
 ```
 
+`config` 는 이 컴퓨터의 값을 `~/.atelier/config.json` 에 둡니다. 이 파일을 dotfiles 저장소의 링크로 두면 링크는 그대로 두고
+저장소 안의 파일을 고칩니다. 잠금 파일과 임시 파일도 그 옆에 생기므로 저장소의 `.gitignore` 에 두 줄을 더하세요.
+
+```gitignore
+*.atelier.lock
+*.atelier.tmp
+```
+
 `drift` 는 `/atelier:update`·`/atelier:setup` 명세가 호출하는 결정적 도구입니다.
 `check` 는 CLAUDE.md `[coding-style]` 블록과 `~/.claude/rules/atelier/` 룰 복사본을 플러그인 원본과
 비교해 `<check>=<STATUS>` 라인으로 보고하고 (exit 0 무드리프트 / 1 드리프트 / 2 오류),
