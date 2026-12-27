@@ -202,6 +202,7 @@ fn a_project_registration_below_the_top_is_refused_before_anything_changes() {
                 &top,
                 "--scope user",
                 "--project-dir",
+                "--existing-only",
             ]);
         }
     }

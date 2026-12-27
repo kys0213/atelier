@@ -134,7 +134,8 @@ fn refuse_below_the_top(project_dir: &Path) -> Result<(), String> {
          저장소의 최상위: {}\n\
          Claude Code 는 프로젝트 설정을 연 폴더의 .claude/settings.json 에서 읽습니다.\n\
          - 최상위 폴더에서 Claude Code 를 열면: --project-dir 에 최상위를 넘겨 다시 실행하세요.\n\
-         - 하위 폴더에서 Claude Code 를 열면: --scope user 로 개인 설정에 등록하세요.",
+         - 하위 폴더에서 Claude Code 를 열면: --scope user 로 개인 설정에 등록하세요.\n\
+         - 이 폴더에 이미 있는 등록을 고치려면: --existing-only 를 더해 다시 실행하세요.",
         project_dir.display(),
         top.display()
     ))
