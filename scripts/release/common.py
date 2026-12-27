@@ -10,7 +10,8 @@ from pathlib import Path
 
 SUMS = "SHA256SUMS"
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-rc\.(0|[1-9][0-9]*))?")
-# GitHub refuses a release body of more than 125,000 characters, and it adds the list of pull requests to the notes.
+# GitHub refuses a release body of more than 125,000 characters without telling how it counts them, and it adds the
+# list of pull requests to the notes. This is in bytes of UTF-8, which are never fewer than the characters.
 MAX_NOTES = 50_000
 
 
@@ -97,9 +98,10 @@ def release_notes(version, commit):
     notes = git("cat-file", "blob", f"{commit}:{file}") if mode else ""
     if not notes.strip():
         sys.exit(f"{file} is missing or empty at {commit}: merge it into main first, before the version pull request")
-    if len(notes) > MAX_NOTES:
+    size = len(notes.encode())
+    if size > MAX_NOTES:
         sys.exit(
-            f"{file} has {len(notes)} characters at {commit}, more than {MAX_NOTES}: "
+            f"{file} has {size} bytes at {commit}, more than {MAX_NOTES}: "
             "shorten it on main first, before the version pull request"
         )
     return notes
