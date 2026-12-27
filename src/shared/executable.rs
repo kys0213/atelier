@@ -1,15 +1,23 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-/// Finds `name` in the absolute entries of a PATH value. Relative and empty
-/// entries are skipped: they name the current folder, whose files may not be
-/// trusted.
+/// A PATH value without its relative and empty entries, which name the current
+/// folder and may lead to files that are not trusted. Give it to child
+/// processes too: `#!/usr/bin/env` looks its interpreter up in PATH.
+pub fn absolute_entries(path: &OsStr) -> OsString {
+    std::env::join_paths(absolute_dirs(path)).expect("entries split from a PATH have no separator")
+}
+
+/// Finds `name` in the absolute entries of a PATH value.
 pub fn find_executable(name: &str, path: &OsStr) -> Option<PathBuf> {
-    std::env::split_paths(path)
-        .filter(|dir| dir.is_absolute())
+    absolute_dirs(path)
         .map(|dir| dir.join(name))
         .find(|candidate| is_executable_file(candidate))
+}
+
+fn absolute_dirs(path: &OsStr) -> impl Iterator<Item = PathBuf> + '_ {
+    std::env::split_paths(path).filter(|dir| dir.is_absolute())
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -45,6 +53,18 @@ mod tests {
         fn find(&self) -> Option<PathBuf> {
             let path = std::env::join_paths([self.at("a"), self.at("b")]).unwrap();
             find_executable("tool", &path)
+        }
+    }
+
+    #[test]
+    fn absolute_entries_keep_their_order_and_spelling() {
+        for (path, expected) in [
+            (".:/b/:/a:/b/", "/b/:/a:/b/"),
+            (":/a//x::bin:../y:/c d:", "/a//x:/c d"),
+            ("", ""),
+            (".", ""),
+        ] {
+            assert_eq!(absolute_entries(OsStr::new(path)), expected, "{path:?}");
         }
     }
 

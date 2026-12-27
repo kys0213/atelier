@@ -9,7 +9,7 @@ const AMPLE: Duration = Duration::from_secs(30);
 const SHORT: Duration = Duration::from_millis(300);
 
 fn read(fake: &FakeClaude, timeout: Duration) -> Result<Vec<u8>, ListError> {
-    ClaudeCli::new(fake.program(), timeout).read()
+    ClaudeCli::new(fake.program(), fake.dir("bin").into(), timeout).read()
 }
 
 fn assert_times_out_promptly(body: &str) {

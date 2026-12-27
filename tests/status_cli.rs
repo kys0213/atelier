@@ -229,15 +229,15 @@ fn help_lists_the_command() {
 
 const RELATIVE_PATHS: [&str; 5] = ["", ".", ":/nonexistent", "/nonexistent:", "bin"];
 
-fn plant_claude_in_the_current_folder(fake: &FakeClaude) {
+fn plant_in_the_current_folder(fake: &FakeClaude, name: &str) {
     let work = fake.dir("work");
     std::fs::create_dir(work.join("bin")).unwrap();
-    for program in [work.join("claude"), work.join("bin/claude")] {
-        fake.add_script(&program, ": > \"${0%claude}ran\"\nprintf '[]'");
+    for program in [work.join(name), work.join("bin").join(name)] {
+        fake.add_script(&program, &format!(": > \"${{0%{name}}}ran\"\nprintf '[]'"));
     }
 }
 
-fn planted_claude_ran(fake: &FakeClaude) -> bool {
+fn planted_program_ran(fake: &FakeClaude) -> bool {
     let work = fake.dir("work");
     work.join("ran").exists() || work.join("bin/ran").exists()
 }
@@ -245,7 +245,7 @@ fn planted_claude_ran(fake: &FakeClaude) -> bool {
 #[test]
 fn a_claude_reached_through_a_relative_path_entry_is_not_run() {
     let fake = FakeClaude::absent();
-    plant_claude_in_the_current_folder(&fake);
+    plant_in_the_current_folder(&fake, "claude");
     for path in RELATIVE_PATHS {
         fake.atelier()
             .env("PATH", path)
@@ -253,14 +253,14 @@ fn a_claude_reached_through_a_relative_path_entry_is_not_run() {
             .assert()
             .success()
             .stdout(contains("PATH 에서 `claude` 를 찾지 못했습니다"));
-        assert!(!planted_claude_ran(&fake), "PATH={path:?}");
+        assert!(!planted_program_ran(&fake), "PATH={path:?}");
     }
 }
 
 #[test]
 fn an_absolute_entry_after_a_relative_one_is_used() {
     let fake = listing(json!([plugin("0.68.0", "user")]));
-    plant_claude_in_the_current_folder(&fake);
+    plant_in_the_current_folder(&fake, "claude");
     for path in RELATIVE_PATHS {
         let path = format!("{path}:{}", fake.dir("bin").display());
         fake.atelier()
@@ -269,7 +269,7 @@ fn an_absolute_entry_after_a_relative_one_is_used() {
             .assert()
             .success()
             .stdout(contains("0.68.0 (scope: user)"));
-        assert!(!planted_claude_ran(&fake), "PATH={path:?}");
+        assert!(!planted_program_ran(&fake), "PATH={path:?}");
     }
 }
 
@@ -282,4 +282,20 @@ fn an_unset_path_finds_no_claude() {
         .assert()
         .success()
         .stdout(contains("PATH 에서 `claude` 를 찾지 못했습니다"));
+}
+
+#[test]
+fn a_claude_script_does_not_get_its_interpreter_from_the_current_folder() {
+    let fake = FakeClaude::absent();
+    fake.set_output(&json!([plugin("0.68.0", "user")]).to_string());
+    fake.add_script(&fake.dir("bin/node"), "exec /bin/cat \"${0%/*}/../output\"");
+    fake.add_executable(&fake.program(), "#!/usr/bin/env node\n");
+    plant_in_the_current_folder(&fake, "node");
+    for path in RELATIVE_PATHS {
+        let path = format!("{path}:{}", fake.dir("bin").display());
+        let output = fake.atelier().env("PATH", &path).arg("status").output();
+        assert!(!planted_program_ran(&fake), "PATH={path:?}");
+        let text = String::from_utf8(output.unwrap().stdout).unwrap();
+        assert!(text.contains("0.68.0 (scope: user)"), "{text}");
+    }
 }

@@ -1,5 +1,6 @@
 //! The edge to the `claude` executable.
 
+use std::ffi::OsString;
 use std::io::{ErrorKind, Read};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -26,12 +27,18 @@ pub trait PluginList {
 
 pub struct ClaudeCli {
     program: PathBuf,
+    path: OsString,
     timeout: Duration,
 }
 
 impl ClaudeCli {
-    pub fn new(program: PathBuf, timeout: Duration) -> Self {
-        Self { program, timeout }
+    /// `path` is the PATH that `program` runs with.
+    pub fn new(program: PathBuf, path: OsString, timeout: Duration) -> Self {
+        Self {
+            program,
+            path,
+            timeout,
+        }
     }
 
     fn collect(&self, child: &mut Child, deadline: Instant) -> Result<Vec<u8>, ListError> {
@@ -75,6 +82,7 @@ impl PluginList for ClaudeCli {
         let deadline = Instant::now() + self.timeout;
         let mut child = Command::new(&self.program)
             .args(["plugin", "list", "--json"])
+            .env("PATH", &self.path)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

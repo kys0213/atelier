@@ -1,4 +1,4 @@
-use crate::shared::executable::find_executable;
+use crate::shared::executable::{absolute_entries, find_executable};
 use crate::status::commands::render::render;
 use crate::status::core::claude_cli::{ClaudeCli, ListError, LIST_TIMEOUT};
 use crate::status::core::old_plugin::{OldPluginCheck, OldPluginStatus, UnverifiedReason};
@@ -23,9 +23,9 @@ where
 }
 
 pub fn run(_cli: Cli) -> i32 {
-    let claude = std::env::var_os("PATH").and_then(|path| find_executable("claude", &path));
-    let status = match claude {
-        Some(program) => OldPluginCheck::new(&ClaudeCli::new(program, LIST_TIMEOUT)).run(),
+    let path = absolute_entries(&std::env::var_os("PATH").unwrap_or_default());
+    let status = match find_executable("claude", &path) {
+        Some(program) => OldPluginCheck::new(&ClaudeCli::new(program, path, LIST_TIMEOUT)).run(),
         None => OldPluginStatus::Unverified(UnverifiedReason::List(ListError::ClaudeNotFound)),
     };
     let report = render(&status);
