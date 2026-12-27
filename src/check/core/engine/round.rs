@@ -2,6 +2,7 @@ use super::handout::{Acked, Due};
 use super::ledger::{AckResult, Ledger, ScopeId};
 use super::transitions::{
     BaselineMark, CommitReport, Failure, Forgotten, Outcome, Ticket, TicketScope, UnknownRound,
+    OUT_OF_TIME,
 };
 use crate::check::core::rules::{CheckRule, ScanContext, Seen};
 use crate::shared::clock::{Clock, Deadline};
@@ -37,13 +38,12 @@ pub struct Round<T = CommitReport> {
 }
 
 /// What a baseline did for a unit. The memo is the one in the ledger now, and
-/// `amount` and `obstacle` are there when this baseline marked something.
+/// `amount` is there when this baseline marked something.
 #[derive(Debug)]
 pub struct MarkedUnit {
     pub scope: ScopeId,
     pub result: Result<(BaselineMark, Option<Value>), Failure>,
     pub amount: Option<String>,
-    pub obstacle: Option<Failure>,
 }
 
 /// What a round would leave behind.
@@ -119,24 +119,24 @@ impl Runner<'_> {
             |ticket| self.read_baselines(ticket),
             |ledger, ticket, read, now| {
                 let mark = |(scope, read)| {
-                    let (mut amount, mut obstacle) = (None, None);
+                    let mut amount = None;
                     let result = match read {
                         BaselineRead::AlreadyMarked(memo) => {
                             Ok((BaselineMark::AlreadyMarked, memo))
                         }
-                        BaselineRead::Failed(failure) => Err(failure),
-                        BaselineRead::First(seen) => {
+                        BaselineRead::Tried(_, Attempt::NotTried(failure)) => Err(failure),
+                        BaselineRead::Tried(_, Attempt::Failed(failure)) => {
+                            ledger.pass_turn(ticket, &scope)?;
+                            Err(failure)
+                        }
+                        BaselineRead::Tried(Marks::First, Attempt::Read(seen)) => {
                             let mark = ledger.mark_baseline(ticket, &scope, seen.memo, now)?;
-                            if mark == BaselineMark::Marked {
-                                (amount, obstacle) = (seen.amount, seen.obstacle);
-                            }
+                            amount = seen.amount.filter(|_| mark == BaselineMark::Marked);
                             Ok((mark, ledger.memo(&scope).cloned()))
                         }
-                        BaselineRead::Again(seen) => {
+                        BaselineRead::Tried(Marks::Again, Attempt::Read(seen)) => {
                             let mark = ledger.remake_baseline(ticket, &scope, seen.memo, now)?;
-                            if mark == BaselineMark::Remade {
-                                (amount, obstacle) = (seen.amount, seen.obstacle);
-                            }
+                            amount = seen.amount.filter(|_| mark == BaselineMark::Remade);
                             Ok((mark, ledger.memo(&scope).cloned()))
                         }
                     };
@@ -144,7 +144,6 @@ impl Runner<'_> {
                         scope,
                         result,
                         amount,
-                        obstacle,
                     })
                 };
                 let marked = read.into_iter().map(mark).collect::<Result<_, _>>()?;
@@ -229,23 +228,23 @@ impl Runner<'_> {
 
     fn read_baselines(&self, ticket: &Ticket) -> Vec<(ScopeId, BaselineRead)> {
         let deadline = Deadline::after(BUDGET, self.clock);
+        let mut had_all_the_time = true;
         let scopes = ticket.scopes().iter();
         let needing = scopes.filter(|scope| self.rule_of(scope).needs_baseline());
         let read = needing.map(|scope| {
             let read = if self.can_scan(scope) {
                 BaselineRead::AlreadyMarked(scope.memo().cloned())
             } else {
-                let seen = self.context(&deadline).and_then(|context| {
-                    let rule = self.rule_of(scope);
-                    unless_it_panics(|| {
-                        rule.baseline(scope.id().unit(), scope.recorded(), &context)
-                    })?
+                let rule = self.rule_of(scope);
+                let attempt = self.attempt(&deadline, &mut had_all_the_time, |context| {
+                    rule.baseline(scope.id().unit(), scope.recorded(), context)
                 });
-                match seen {
-                    Err(failure) => BaselineRead::Failed(failure),
-                    Ok(seen) if scope.has_baseline() => BaselineRead::Again(seen),
-                    Ok(seen) => BaselineRead::First(seen),
-                }
+                let marks = if scope.has_baseline() {
+                    Marks::Again
+                } else {
+                    Marks::First
+                };
+                BaselineRead::Tried(marks, attempt)
             };
             (scope.id().clone(), read)
         });
@@ -266,7 +265,7 @@ impl Runner<'_> {
 
     fn context<'a>(&self, deadline: &'a Deadline<'a>) -> Result<ScanContext<'a>, Failure> {
         if deadline.remaining().is_none() {
-            return Err(Failure::new("budget_exhausted"));
+            return Err(Failure::new(OUT_OF_TIME));
         }
         Ok(ScanContext {
             now: self.clock.now(),
@@ -285,9 +284,6 @@ impl Runner<'_> {
         outcomes.collect()
     }
 
-    /// A scope that failed when the time ended keeps its turn, unless it
-    /// `had_all_the_time`: it would take the time of the others in every round.
-    /// A panic is never put down to the time.
     fn read_scope(
         &self,
         scope: &TicketScope,
@@ -296,19 +292,38 @@ impl Runner<'_> {
     ) -> Outcome {
         let rule = self.rule_of(scope);
         if !self.can_scan(scope) {
-            return Outcome::Failed(Failure::new("baseline_required"));
+            return Outcome::NoBaseline(Failure::new("baseline_required"));
         }
+        let attempt = self.attempt(deadline, had_all_the_time, |context| {
+            rule.scan(scope.id().unit(), scope.memo(), context)
+        });
+        match attempt {
+            Attempt::Read(scan) => Outcome::Complete(scan),
+            Attempt::Failed(failure) => Outcome::Failed(failure),
+            Attempt::NotTried(failure) => Outcome::NotTried(failure),
+        }
+    }
+
+    /// A unit that failed when the time ended keeps its turn, unless it
+    /// `had_all_the_time`: it would take the time of the others in every round.
+    /// A panic is never put down to the time.
+    fn attempt<T>(
+        &self,
+        deadline: &Deadline,
+        had_all_the_time: &mut bool,
+        ask: impl FnOnce(&ScanContext) -> Result<T, Failure>,
+    ) -> Attempt<T> {
         let context = match self.context(deadline) {
             Ok(context) => context,
-            Err(failure) => return Outcome::NotTried(failure),
+            Err(failure) => return Attempt::NotTried(failure),
         };
         let was_first = std::mem::replace(had_all_the_time, false);
-        match unless_it_panics(|| rule.scan(scope.id().unit(), scope.memo(), &context)) {
-            Err(Panicked) => Outcome::Failed(Panicked.into()),
-            Ok(Ok(scan)) => Outcome::Complete(scan),
+        match unless_it_panics(|| ask(&context)) {
+            Err(Panicked) => Attempt::Failed(Panicked.into()),
+            Ok(Ok(read)) => Attempt::Read(read),
             Ok(Err(failure)) => match self.context(deadline) {
-                Err(out_of_time) if !was_first => Outcome::NotTried(out_of_time),
-                _ => Outcome::Failed(failure),
+                Err(out_of_time) if !was_first => Attempt::NotTried(out_of_time),
+                _ => Attempt::Failed(failure),
             },
         }
     }
@@ -346,9 +361,20 @@ impl Runner<'_> {
 
 enum BaselineRead {
     AlreadyMarked(Option<Value>),
-    First(Seen),
-    Again(Seen),
+    Tried(Marks, Attempt<Seen>),
+}
+
+enum Marks {
+    First,
+    /// The baseline before cannot be read.
+    Again,
+}
+
+enum Attempt<T> {
+    Read(T),
     Failed(Failure),
+    /// The unit keeps its turn in the next round.
+    NotTried(Failure),
 }
 
 /// A mistake in reading one unit, which text from outside can set off, does not
