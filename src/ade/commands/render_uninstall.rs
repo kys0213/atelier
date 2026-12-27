@@ -1,11 +1,10 @@
-use super::render::{because, listed};
+use super::render::{because, edit_command, listed, orca_error};
 use crate::ade::core::facts::Files;
 use crate::ade::core::plan::{UninstallStep, Why};
 use crate::ade::core::record::Field;
 use crate::ade::core::texts::texts;
 use crate::ade::core::uninstall::{Broken, Left, Outcome, UninstallPlan};
-
-use crate::shared::text::{escape_unprintable, shell_quote};
+use crate::shared::text::escape_unprintable;
 use crate::sources::orca::Runtime;
 
 /// What an uninstall leaves on this computer.
@@ -74,16 +73,25 @@ fn left(left: &Left) -> String {
         ),
         Outcome::LeftSameName(ids) => format!("그대로 둔 자동화: {name}. {}\n", same_name(ids)),
         Outcome::Several(ids) => format!("할 일: {name}: {}\n", several(ids)),
+        Outcome::ChangedMeanwhile { id } => format!(
+            "실패: {name}{}: 일하는 사이에 Orca에서 바뀌었습니다. 바뀐 것을 잃지 않으려고 그대로 두었습니다\n",
+            with_id(Some(id))
+        ),
+        Outcome::NotReread { id, error } => format!(
+            "실패: {name}{}: 바꾸기 전에 자동화를 다시 읽지 못해 그대로 두었습니다: {}\n",
+            with_id(Some(id)),
+            orca_error(error)
+        ),
         Outcome::NotRemoved { id, error } => format!(
             "실패: {name}{}: 지웠는지 확인하지 못했거나 지우지 못했습니다{}\n",
             with_id(Some(id)),
             because(error.as_ref())
         ),
         Outcome::NotTurnedOff { id, error } => format!(
-            "실패: {name}{}: 껐는지 확인하지 못했거나 끄지 못했습니다{}\n  Orca에서 직접 끄거나 실행하세요: orca automations edit {} --disabled\n",
+            "실패: {name}{}: 껐는지 확인하지 못했거나 끄지 못했습니다{}\n  Orca에서 직접 끄세요{}\n",
             with_id(Some(id)),
             because(error.as_ref()),
-            shell_quote(&escape_unprintable(id))
+            edit_command(id, "--disabled")
         ),
     };
     if let Some(line) = &left.unrecorded {

@@ -56,6 +56,15 @@ pub enum Outcome {
     LeftSameName(Vec<String>),
     /// More than one carries the mark.
     Several(Vec<String>),
+    /// It is not as it was when the plan was made.
+    ChangedMeanwhile {
+        id: String,
+    },
+    /// The list could not be read again before the change.
+    NotReread {
+        id: String,
+        error: OrcaError,
+    },
     /// `error` is `None` when Orca said that it was removed.
     NotRemoved {
         id: String,
@@ -75,9 +84,11 @@ impl Left {
             | Outcome::TurnedOff { .. }
             | Outcome::LeftOff { .. }
             | Outcome::LeftSameName(_) => true,
-            Outcome::Several(_) | Outcome::NotRemoved { .. } | Outcome::NotTurnedOff { .. } => {
-                false
-            }
+            Outcome::Several(_)
+            | Outcome::ChangedMeanwhile { .. }
+            | Outcome::NotReread { .. }
+            | Outcome::NotRemoved { .. }
+            | Outcome::NotTurnedOff { .. } => false,
         };
         done && self.unrecorded.is_none()
     }
@@ -144,16 +155,17 @@ impl Uninstaller<'_> {
         if !same_automations(&now, &plan.registered.automations) {
             return Err(Halted::Changed);
         }
+        let before = &plan.registered.automations;
         let jobs = plan.jobs.into_iter();
         Ok(jobs
-            .map(|(job, planned)| self.finish(job, planned))
+            .map(|(job, planned)| self.finish(job, planned, before))
             .collect())
     }
 
-    fn finish(&self, job: Job, planned: Uninstall) -> Left {
+    fn finish(&self, job: Job, planned: Uninstall, before: &[Automation]) -> Left {
         let mut left = Left {
             job,
-            outcome: self.act(planned.step),
+            outcome: self.act(planned.step, before),
             forgotten: false,
             unrecorded: None,
         };
@@ -166,7 +178,15 @@ impl Uninstaller<'_> {
         left
     }
 
-    fn act(&self, step: UninstallStep) -> Outcome {
+    fn act(&self, step: UninstallStep, before: &[Automation]) -> Outcome {
+        if let UninstallStep::Remove { id } | UninstallStep::TurnOff { id, .. } = &step {
+            let id = id.clone();
+            match self.orca.automations() {
+                Ok(now) if find(&now, &id) == find(before, &id) => {}
+                Ok(_) => return Outcome::ChangedMeanwhile { id },
+                Err(error) => return Outcome::NotReread { id, error },
+            }
+        }
         match step {
             UninstallStep::Nothing => Outcome::Nothing,
             UninstallStep::LeaveOff { id, why } => Outcome::LeftOff { id, why },

@@ -428,7 +428,7 @@ fn turn_on(id: &str) -> String {
 }
 
 /// Nothing to paste when escaping would make it another ID.
-fn edit_command(id: &str, flag: &str) -> String {
+pub fn edit_command(id: &str, flag: &str) -> String {
     if id.contains(is_unprintable) {
         return String::new();
     }
@@ -503,7 +503,7 @@ fn refusal(reason: Option<&Refusal>) -> String {
     })
 }
 
-fn orca_error(error: &OrcaError) -> String {
+pub fn orca_error(error: &OrcaError) -> String {
     match error {
         OrcaError::PathUnusable => "PATH에 `/usr/bin` 같은 절대 경로를 넣으세요".to_string(),
         OrcaError::NotFound => "`orca`를 찾을 수 없거나 실행할 수 없습니다".to_string(),

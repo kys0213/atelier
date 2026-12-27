@@ -3,7 +3,7 @@
 mod ade_support;
 
 use ade_support::dialog::{assert_says, Answers, Said};
-use ade_support::orca::{until_killed, Fault, World, FAULTS};
+use ade_support::orca::{until_killed, Fault, Meanwhile, World, FAULTS};
 use ade_support::{armed, claimed, nothing, registered, stored, unrelated};
 use atelier::ade::commands::install::Mode;
 use atelier::ade::commands::uninstall::{run, Call};
@@ -487,4 +487,34 @@ fn what_an_install_left_unfinished_is_still_known_as_ours() {
             assert_eq!(jobs(&world), json!({}));
         }
     }
+}
+
+#[test]
+fn an_automation_that_changes_before_its_turn_is_left_as_it_is() {
+    let edits: [Meanwhile; 2] = [
+        |world| world.change(HEALTH, |a| a.rrule = Some("theirs".to_string())),
+        |world| world.change(HEALTH, |a| a.enabled = false),
+    ];
+    for meanwhile in edits {
+        let world = whole();
+        world.after.set(Some(("remove auto-intake", meanwhile)));
+        let said = apply(&world);
+        assert_says(&said, 1, &["실패: atelier/health", "바뀌었습니다"]);
+        assert_eq!(world.changes(), ["remove auto-intake"]);
+        assert!(jobs(&world)["health"].is_object());
+        assert_says(&apply(&world), 0, &[]);
+    }
+}
+
+#[test]
+fn a_command_to_paste_never_holds_a_changed_id() {
+    let mut theirs = on(stored(INTAKE));
+    theirs.id = "a\u{1b}b".to_string();
+    let record = saved(armed(INTAKE, &theirs));
+    theirs.rrule = None;
+    let world = world(record, &[theirs]);
+    world.fail_on("off a\u{1b}b", Fault::Refused);
+    let said = apply(&world);
+    assert_says(&said, 1, &["실패:", "a\\u{1b}b"]);
+    assert!(!said.out.contains("orca automations edit"), "{}", said.out);
 }
