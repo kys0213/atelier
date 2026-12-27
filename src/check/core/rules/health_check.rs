@@ -4,6 +4,7 @@ use crate::check::core::engine::{
 };
 use crate::config::core::checks::Rule;
 use crate::config::core::key::Job;
+use crate::config::core::settings::Settings;
 use crate::shared::store::Document;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -31,6 +32,26 @@ pub struct WatchedJob {
 pub struct WatchedUnit {
     pub scope: ScopeId,
     pub name: String,
+}
+
+impl WatchedUnit {
+    /// The units of the checks of a job.
+    pub fn of(job: Job, settings: &Settings) -> Vec<Self> {
+        let units = |rule| {
+            let names = settings.units(rule).into_iter();
+            names.map(move |name| WatchedUnit {
+                scope: ScopeId::new(rule, &name),
+                name,
+            })
+        };
+        settings.rules(job).into_iter().flat_map(units).collect()
+    }
+
+    /// How it fails, when it does.
+    pub fn failing<'a>(&self, condition: &'a Condition) -> Option<&'a FailingUnit> {
+        let mut failing = condition.failing.iter();
+        failing.find(|failing| failing.scope == self.scope)
+    }
 }
 
 impl CheckRule for HealthCheck {
@@ -171,7 +192,8 @@ fn unclaimed(condition: &Condition, before: Option<Unclaimed>, now: u64) -> Opti
     Some(Unclaimed { since, rounds })
 }
 
-fn needs_help(unit: &FailingUnit, now: u64) -> bool {
+/// Whether a failure is more than one that may pass on its own.
+pub fn needs_help(unit: &FailingUnit, now: u64) -> bool {
     match Class::of(&unit.code) {
         Class::Fix => true,
         Class::Transient => {
@@ -195,11 +217,10 @@ fn judge(job: Job, units: &[WatchedUnit], seen: &Seen, memo: Option<&Value>, now
             troubles.extend(began.map(|it| Trouble::of_job("round_unfinished", it.since)));
             let began = memo.items_unclaimed.iter();
             troubles.extend(began.map(|it| Trouble::of_job("items_unclaimed", it.since)));
-            let failing = condition.failing.iter();
-            let failing = failing.filter(|failing| needs_help(failing, now));
-            troubles.extend(failing.filter_map(|failing| {
-                Some(Trouble {
-                    unit: Some(units.iter().find(|unit| unit.scope == failing.scope)?),
+            troubles.extend(units.iter().filter_map(|unit| {
+                let failing = unit.failing(condition)?;
+                needs_help(failing, now).then_some(Trouble {
+                    unit: Some(unit),
                     code: &failing.code,
                     since: failing.since,
                 })

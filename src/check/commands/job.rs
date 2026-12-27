@@ -1,4 +1,4 @@
-use crate::check::core::engine::{Ledger, ScopeId};
+use crate::check::core::engine::Ledger;
 use crate::check::core::rules::health_check::{HealthCheck, WatchedJob, WatchedUnit};
 use crate::check::core::rules::new_issue::NewIssue;
 use crate::check::core::rules::CheckRule;
@@ -64,19 +64,10 @@ pub fn parse_job(name: &str) -> Result<Job, String> {
 
 /// Watches every job but the one that does the watching.
 fn health_check(settings: &Settings, home: &AtelierHome) -> Box<dyn CheckRule> {
-    let watched = |job| {
-        let units = |rule| {
-            let names = settings.units(rule).into_iter();
-            names.map(move |name| WatchedUnit {
-                scope: ScopeId::new(rule, &name),
-                name,
-            })
-        };
-        WatchedJob {
-            job,
-            ledger: Ledger::file(home, job),
-            units: settings.rules(job).into_iter().flat_map(units).collect(),
-        }
+    let watched = |job| WatchedJob {
+        job,
+        ledger: Ledger::file(home, job),
+        units: WatchedUnit::of(job, settings),
     };
     let jobs = Job::ALL.into_iter();
     let others = jobs.filter(|job| !settings.rules(*job).contains(&Rule::HealthCheck));
