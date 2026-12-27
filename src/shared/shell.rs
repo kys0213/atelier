@@ -1,9 +1,4 @@
-//! Subprocess execution utility — port of `git-utils/src/core/shell.ts`.
-//! Shared: the git services and the session repository reader both shell out
-//! through it, and neither subsystem should have to depend on the other for it.
-//! `exec` never throws and returns trimEnd'd stdout/stderr plus the exit code;
-//! `exec_or_throw` returns the trimmed stdout or an error string on non-zero
-//! exit, embedding the same message format as the TS `execOrThrow`.
+//! Runs other programs and collects their output.
 
 use std::collections::HashMap;
 use std::process::Command;
@@ -22,14 +17,12 @@ pub struct ExecOptions {
     pub env: Option<HashMap<String, String>>,
 }
 
-/// Trims trailing whitespace the same way JS `String.prototype.trimEnd` does.
 fn trim_end(s: &str) -> String {
     s.trim_end().to_string()
 }
 
-/// Runs `command` and returns its result without ever propagating an error.
-/// A spawn failure is surfaced as exit code `-1` with the OS error on stderr,
-/// matching the "never throw" contract of the TS `exec`.
+/// A command that could not be started has exit code `-1` and the reason on
+/// stderr.
 pub fn exec(command: &[&str], options: Option<&ExecOptions>) -> ExecResult {
     if command.is_empty() {
         return ExecResult {
@@ -67,8 +60,7 @@ pub fn exec(command: &[&str], options: Option<&ExecOptions>) -> ExecResult {
     }
 }
 
-/// Runs `command` and returns trimmed stdout, or an error string on non-zero
-/// exit. The error message mirrors the TS format exactly.
+/// The trimmed stdout, or an error message for any exit code but 0.
 pub fn exec_or_throw(command: &[&str], options: Option<&ExecOptions>) -> Result<String, String> {
     let result = exec(command, options);
     if result.exit_code != 0 {
