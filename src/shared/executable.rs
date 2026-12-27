@@ -1,4 +1,5 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -21,8 +22,18 @@ fn absolute_dirs(path: &OsStr) -> impl Iterator<Item = PathBuf> + '_ {
 }
 
 fn is_executable_file(path: &Path) -> bool {
+    // macOS may grant X_OK to root for a file that has no execute bit at all.
     std::fs::metadata(path)
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        && may_execute(path)
+}
+
+fn may_execute(path: &Path) -> bool {
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `path` is a NUL-terminated string that outlives the call.
+    unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
 }
 
 #[cfg(test)]
@@ -83,6 +94,19 @@ mod tests {
         assert_eq!(dirs.find(), None);
         dirs.file("b/tool", 0o755);
         assert_eq!(dirs.find(), Some(dirs.at("b/tool")));
+    }
+
+    #[test]
+    fn a_file_only_others_may_execute_is_passed_over_unless_root() {
+        let dirs = Dirs::new();
+        dirs.file("a/tool", 0o601);
+        dirs.file("b/tool", 0o755);
+        let id = std::process::Command::new("/usr/bin/id").arg("-u").output();
+        let expected = match id.unwrap().stdout.as_slice() {
+            b"0\n" => "a/tool",
+            _ => "b/tool",
+        };
+        assert_eq!(dirs.find(), Some(dirs.at(expected)));
     }
 
     #[test]
