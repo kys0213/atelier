@@ -306,32 +306,25 @@ fn an_automation_is_created_disabled_with_its_texts_untouched() {
 fn a_change_names_only_what_it_changes() {
     isolated("a_change_names_only_what_it_changes", &[], || {
         let edit = ["automations", "edit", "auto-1"];
-        let both = ContentChange::Both {
-            prompt: "p\nq",
-            precheck: "c",
-        };
-        let cases: [(Box<dyn Fn(&OrcaCli) -> _>, &[&str]); 6] = [
+        let cases: [(Call, &[&str]); 6] = [
             (
-                Box::new(|orca| orca.set_content("auto-1", ContentChange::Prompt("p\nq"))),
+                |orca| orca.set_content("auto-1", ContentChange::Prompt("p\nq")),
                 &["--prompt", "p\nq"],
             ),
             (
-                Box::new(|orca| orca.set_content("auto-1", ContentChange::Precheck("c"))),
+                |orca| orca.set_content("auto-1", ContentChange::Precheck("c")),
                 &["--precheck", "c"],
             ),
             (
-                Box::new(move |orca| orca.set_content("auto-1", both)),
+                |orca| {
+                    let (prompt, precheck) = ("p\nq", "c");
+                    orca.set_content("auto-1", ContentChange::Both { prompt, precheck })
+                },
                 &["--prompt", "p\nq", "--precheck", "c"],
             ),
-            (
-                Box::new(|orca| orca.set_enabled("auto-1", true)),
-                &["--enabled"],
-            ),
-            (
-                Box::new(|orca| orca.set_enabled("auto-1", false)),
-                &["--disabled"],
-            ),
-            (Box::new(|orca| orca.remove("auto-1")), &[]),
+            (|orca| orca.set_enabled("auto-1", true), &["--enabled"]),
+            (|orca| orca.set_enabled("auto-1", false), &["--disabled"]),
+            (|orca| orca.remove("auto-1"), &[]),
         ];
         for (call, changed) in cases {
             let fx = Fixture::saying(json!({"ok": true}), 0);
