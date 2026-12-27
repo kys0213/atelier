@@ -495,31 +495,114 @@ fn a_guard_wrapped_in_another_command_is_reported_and_kept() {
     assert_eq!(out.commands.len(), 2);
 }
 
+const QUOTED: &str = r#""$HOME/.local/bin/atelier" git guard"#;
+
 #[test]
-fn a_plain_guard_in_another_spelling_is_reported_and_not_registered_twice() {
+fn a_guard_in_another_spelling_that_protects_as_much_is_not_registered_twice() {
     for (write, commit) in [
         (
-            r#""$HOME/.local/bin/atelier" git guard write"#,
-            r#"'/home/me/.local/bin/atelier' git guard commit --opaque-exec ask"#,
+            format!("{QUOTED} write {ARGS}"),
+            format!("{QUOTED} commit {ARGS}"),
         ),
         (
-            "atelier  git guard write",
-            "atelier git  guard   commit --project-dir .",
+            format!("'/home/me/.local/bin/atelier' git guard write {ARGS} --opaque-exec allow"),
+            format!("atelier  git guard commit {ARGS} --opaque-exec block"),
         ),
         (
-            "\"$HOME\"/.local/bin/atelier git guard write",
-            "~/.local/bin/atelier git\tguard commit",
+            format!("\"$HOME\"/.local/bin/atelier git guard write {ARGS}"),
+            format!("~/.local/bin/atelier git\tguard commit --protected-branches a {ARGS}"),
         ),
     ] {
         let old = [
-            group("Write|Edit", &[hook(write)]),
-            group("Bash", &[hook(commit)]),
+            json!({ "hooks": [hook(&write)] }),
+            group(
+                "Bash|Read",
+                &[json!({ "type": "command", "command": commit, "timeout": 600 })],
+            ),
         ];
-        let fs = with_groups(PROJECT_SETTINGS, &old);
-        let out = setup(&fs, Scenario::default());
-        assert_eq!(out.left_as_is, [write, commit]);
+        let fs = with_groups(&user_settings(), &old);
+        let out = setup(&fs, user_scope());
+        assert_eq!(out.left_as_is, [write.as_str(), &commit]);
         assert_eq!((fs.write_count(), out.changes.len()), (0, 0), "{write}");
         assert!(out.commands.is_empty());
+    }
+}
+
+#[test]
+fn a_guard_in_another_spelling_that_protects_less_does_not_replace_the_own_one() {
+    let with = |target: &str, extra: Value| {
+        let mut hook = hook(&format!("{QUOTED} {target} {ARGS}"));
+        hook.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        hook
+    };
+    let args = |target: &str, args: &str| hook(&format!("{QUOTED} {target} {args}"));
+    let pinned = format!("{ARGS} --default-branch trunk");
+    let allowing = format!("{ARGS} --opaque-exec allow");
+    for (case, target, matcher, old) in [
+        ("one tool", "write", "Write", with("write", json!({}))),
+        ("another tool", "write", "Read", with("write", json!({}))),
+        ("allow", "commit", "Bash", args("commit", &allowing)),
+        (
+            "if",
+            "write",
+            "Write|Edit",
+            with("write", json!({ "if": "Edit(src/**)" })),
+        ),
+        (
+            "async",
+            "write",
+            "Write|Edit",
+            with("write", json!({ "async": true })),
+        ),
+        (
+            "another folder",
+            "write",
+            "Write|Edit",
+            args("write", "--project-dir /other"),
+        ),
+        (
+            "the current folder",
+            "write",
+            "Write|Edit",
+            args("write", ""),
+        ),
+        (
+            "another branch",
+            "write",
+            "Write|Edit",
+            args("write", &pinned),
+        ),
+        (
+            "a short timeout",
+            "write",
+            "Write|Edit",
+            with("write", json!({ "timeout": 599 })),
+        ),
+        (
+            "no number",
+            "write",
+            "Write|Edit",
+            with("write", json!({ "timeout": "900" })),
+        ),
+    ] {
+        let fs = with_groups(
+            &user_settings(),
+            &[group(matcher, std::slice::from_ref(&old))],
+        );
+        let out = setup(&fs, user_scope());
+        assert_eq!(out.commands.len(), 2, "{case}");
+        let own = format!("atelier git guard {target} {ARGS}");
+        assert!(calls(&out.commands).contains(&&*own), "{case}");
+        assert_eq!(out.left_as_is, [old["command"].as_str().unwrap()], "{case}");
+        let kept = groups(&fs, &user_settings());
+        assert!(kept.iter().any(|group| group["hooks"][0] == old), "{case}");
+
+        let again = setup(&fs, user_scope());
+        assert_eq!(again.commands, out.commands, "{case}");
+        assert_eq!(again.left_as_is, out.left_as_is, "{case}");
+        assert_eq!((fs.write_count(), again.changes.len()), (1, 0), "{case}");
     }
 }
 
@@ -594,7 +677,7 @@ fn what_an_older_setup_appended_is_dropped() {
                     wide,
                     &[json!({
                         "type": "command",
-                        "timeout": 9,
+                        "timeout": 900,
                         "command": format!("atelier git guard write {ARGS} --default-branch main --opaque-exec ask"),
                     })],
                 ),
@@ -630,7 +713,7 @@ fn what_an_older_setup_appended_is_dropped() {
         let left = groups(&fs, PROJECT_SETTINGS);
         assert_eq!(left.len(), 2);
         assert_eq!(left[0]["matcher"], wide);
-        assert_eq!(left[0]["hooks"][0]["timeout"], 9);
+        assert_eq!(left[0]["hooks"][0]["timeout"], 900);
     }
 }
 
@@ -721,6 +804,37 @@ fn a_registration_is_dropped_only_for_one_that_protects_as_much() {
             let left = if is_dropped { 1 } else { 2 };
             assert_eq!(out.commands.len(), left, "{target} {kept:?} {dropped:?}");
         }
+    }
+}
+
+#[test]
+fn a_registration_is_not_dropped_for_one_that_gives_up_earlier() {
+    let own = format!("atelier git guard write {ARGS}");
+    for (timeout, left) in [
+        (json!(9), 2),
+        (json!(599), 2),
+        (json!(0), 2),
+        (json!("900"), 2),
+        (json!(null), 2),
+        (json!(600), 1),
+        (json!(600.5), 1),
+        (json!(900), 1),
+    ] {
+        let changed = json!({ "type": "command", "command": own, "timeout": timeout });
+        for hooks in [[changed.clone(), hook(&own)], [hook(&own), changed.clone()]] {
+            let fs = with_groups(PROJECT_SETTINGS, &[group("Write|Edit", &hooks)]);
+            assert_eq!(update(&fs).commands.len(), left, "{timeout}");
+        }
+    }
+    let pr = "atelier git guard pr";
+    let own = json!({ "type": "command", "command": pr, "timeout": 10 });
+    for (timeout, left) in [(5, 2), (10, 1), (20, 1)] {
+        let hooks = [
+            json!({ "type": "command", "command": pr, "timeout": timeout, "statusMessage": "x" }),
+            own.clone(),
+        ];
+        let fs = with_groups(PROJECT_SETTINGS, &[group("Bash", &hooks)]);
+        assert_eq!(update(&fs).commands.len(), left, "pr {timeout}");
     }
 }
 

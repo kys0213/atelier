@@ -38,6 +38,9 @@ pub enum Form {
     /// Started by name from PATH; a failure lets the tool call through.
     OnPath,
     Installed,
+    /// A plain call in a spelling atelier does not write; a failure lets the
+    /// tool call through.
+    Foreign,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,12 +210,12 @@ pub fn mentions_guard(command: &str) -> bool {
 
 /// The guard that a command runs and passes the result of on, when it is a
 /// plain call of atelier in a spelling that atelier does not write.
-pub fn plain_guard(command: &str) -> Option<GuardTargetKind> {
+pub fn plain_guard(command: &str) -> Option<GuardCommand> {
     static PLAIN: LazyLock<Regex> = LazyLock::new(|| {
         let word = &*WORD;
         let gap = r"[ \t]+";
         Regex::new(&format!(
-            r"^(~/\.local/bin/atelier|{word}){gap}git{gap}(?:guard{gap}(write|commit|pr)|pr-guard)(?:{gap}{word})*$"
+            r"^(~/\.local/bin/atelier|{word}){gap}git{gap}(?:guard{gap}(write|commit|pr)|pr-guard)((?:{gap}{word})*)$"
         ))
         .unwrap()
     });
@@ -228,7 +231,12 @@ pub fn plain_guard(command: &str) -> Option<GuardTargetKind> {
     if !is_expanded || !is_atelier {
         return None;
     }
-    GuardTargetKind::parse(captures.get(2).map_or("pr", |target| target.as_str()))
+    let target = captures.get(2).map_or("pr", |target| target.as_str());
+    Some(GuardCommand {
+        target: GuardTargetKind::parse(target)?,
+        form: Form::Foreign,
+        args: words(&captures[3]),
+    })
 }
 
 #[cfg(test)]
