@@ -49,7 +49,7 @@ impl From<GhError> for Failure {
             GhError::Forbidden => ("forbidden", Class::Fix),
             GhError::IssuesDisabled => ("issues_disabled", Class::Fix),
             GhError::UnexpectedFormat => ("unexpected_format", Class::Fix),
-            GhError::Truncated => ("truncated", Class::Fix),
+            GhError::TooManyIssues => ("too_many_issues", Class::Fix),
             GhError::BudgetExhausted => ("budget_exhausted", Class::Transient),
             GhError::Unknown => ("unknown", Class::Fix),
         };
