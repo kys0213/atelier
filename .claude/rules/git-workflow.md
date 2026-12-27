@@ -1,0 +1,44 @@
+---
+paths:
+  - "**/.github/**"
+---
+
+# Git Workflow Rules
+
+## PR 타이틀과 커밋 메시지
+
+```
+<type>(<scope>): <description>
+```
+
+| Type | 설명 |
+|------|------|
+| `major` | 호환성이 깨지는 변경 |
+| `feat` | 새 기능 |
+| `fix` | 버그 수정 |
+| `refactor` | 동작이 같은 구조 변경 |
+| `docs`, `test`, `ci`, `chore`, `perf`, `style`, `build`, `revert` | 이름 그대로 |
+
+- **scope** (권장): 바뀐 영역의 이름. CLI 는 모듈 이름(`git`, `drift`, `session`), 산출물은 스킬이나 디렉토리 이름(`orchestrator`, `hooks`, `rules`)
+- **description**: 영어 소문자로 시작, 마침표 없음, 명령형 현재 시제, 50자 이내 권장
+- 커밋 본문에는 상세 설명을, footer 에는 `Closes #<번호>`, `BREAKING CHANGE:`, `Co-Authored-By:` 를 둘 수 있다
+
+```
+✅ feat(drift): report files removed upstream
+❌ Update stuff                    # type 없음
+❌ feat: Add new feature.          # 마침표, 대문자
+```
+
+커밋 메시지에서 분리 전 저장소의 PR 과 이슈는 `kys-claude-plugin PR <번호>` 로 적는다. `#번호` 는 이 저장소의 항목으로 이어진다.
+
+## 브랜치 이름
+
+`<type>/<short-description>` (예: `fix/hook-path-issue`)
+
+## PR 본문
+
+- **형식**: `왜` · `무엇을` · `어떻게` · `확인 방법` 4단. 이름을 바꾸거나 빼지 않는다
+- **문체**: 한국어 해요체 단문, 개조식 우선. 코드·명령·식별자는 원문 유지
+- **용어**: 표준 용어를 그대로 쓰고 본문에서 풀어 쓰지 않는다. 독자가 모를 수 있는 용어는 4단 뒤 `## 용어 사전` 에 `- **용어**: 뜻. 이 맥락에서의 영향.` 한 줄로 모은다. 풀 용어가 없으면 생략한다
+- **어떻게**: 대안이 있었다면 왜 이것을 골랐는지 적는다
+- **확인 방법**: 리뷰어가 따라 할 수 있는 단계로 적는다
