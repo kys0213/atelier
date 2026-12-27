@@ -1,6 +1,6 @@
 use super::hints::hint;
 use super::job::JobChecks;
-use super::output::{guarded, Output};
+use super::output::{guarded, hide_panic_messages, Output};
 use super::round::{conclude, tell_ledger_error, tell_saved};
 use crate::check::core::engine::{BaselineMark, Exit, Runner, ScopeId, UnitFailure};
 use crate::check::core::rules::CheckRule;
@@ -48,6 +48,7 @@ where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
+    hide_panic_messages();
     let exit = guarded(
         &mut io::stdout().lock(),
         &mut io::stderr().lock(),
