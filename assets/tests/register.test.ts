@@ -11,7 +11,7 @@ tier('user')
 const MSG = { role: 'assistant' as const, text: 'summary', toolUses: [] }
 
 const CLI = [
-  '/bin/bash',
+  '/bin/sh',
   expect.stringMatching(/^\/.*\/scripts\/run-atelier\.sh$/),
   'orchestrator',
 ]
