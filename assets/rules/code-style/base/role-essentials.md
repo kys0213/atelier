@@ -8,6 +8,8 @@ paths:
 
 # 역할별 핵심 (어느 파일에서나)
 
+> 원작: [Google Go Style Guide](https://google.github.io/styleguide/go/) (Google, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)). 한국어로 옮기면서 요약하고 재구성했어요. 원작의 코드 예시는 [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)이에요.
+
 역할별 상세 규칙은 파일 이름이 맞을 때만 로드된다. 이름이 맞지 않는 파일에서도 아래 핵심은 지킨다.
 
 - 설정: 한 곳에서 읽어 주입한다. 필수 설정엔 기본값을 두지 않는다.

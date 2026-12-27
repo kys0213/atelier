@@ -8,6 +8,8 @@ paths:
 
 # 라이브러리 API
 
+> 원작: [Google Go Style Guide](https://google.github.io/styleguide/go/), [Google Rust Style Guide](https://google.github.io/styleguide/rustguide.html) (Google, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)). 한국어로 옮기면서 요약하고 재구성했어요. 원작의 코드 예시는 [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)이에요.
+
 라이브러리는 **어떤 프로그램에 들어갈지 모른다**. 프로세스 전체에 영향을 주는 결정은 호출자에게 맡기고, 공개 API 는 바꾸기 어려운 계약으로 다룬다.
 
 ## 호출자에게 맡기는 것

@@ -7,6 +7,8 @@ paths:
 
 # Go 언어 기능
 
+> 원작: [Google Go Style Guide](https://google.github.io/styleguide/go/) (Google, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)). 한국어로 옮기면서 요약하고 재구성했어요. 원작의 코드 예시는 [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)이에요.
+
 출처: decisions §Interfaces, §Generics, §Use any, §Nil slices, §Copying, §Pass values, §Receiver type, §switch and break, §Contexts, §Custom contexts, §crypto/rand
 
 - DON'T: 제네릭 DSL·에러 처리·assertion 프레임워크. 인터페이스로 풀리면 인터페이스, `any`·타입 스위치가 넘칠 때 제네릭. DO: `interface{}` 대신 `any`, 타입 alias 는 패키지 이전 때만.

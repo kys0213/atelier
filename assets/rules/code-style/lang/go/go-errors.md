@@ -7,6 +7,8 @@ paths:
 
 # Go 에러
 
+> 원작: [Google Go Style Guide](https://google.github.io/styleguide/go/) (Google, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)). 한국어로 옮기면서 요약하고 재구성했어요. 원작의 코드 예시는 [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)이에요.
+
 출처: decisions §Returning errors, §In-band errors, §Error strings, §Handle errors, §Indent error flow, best-practices §Logging errors
 
 - DO: `error` 는 마지막 반환값. 에러가 나면 다른 반환값은 (문서에 없는 한) 쓰지 않는다.

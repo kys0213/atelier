@@ -7,6 +7,8 @@ paths:
 
 # Rust 문서 주석
 
+> 원작: [Google Rust Style Guide](https://google.github.io/styleguide/rustguide.html) (Google, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)). 한국어로 옮기면서 요약하고 재구성했어요. 원작의 코드 예시는 [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)이에요.
+
 출처: Google Rust Style Guide — When and how to write documentation.
 
 이 룰은 Rust 문서 주석의 형식만 다룬다. 가이드의 "공개 API 에는 문서 주석을 단다(`missing_docs` lint)"는 따르지 않는다 — 공개 여부만으로 문서 주석을 의무화하지 않고, 이름·시그니처로 알 수 없는 사용 계약·전제조건·실패 조건이 있을 때만 쓴다. `missing_docs` lint 를 켠 프로젝트는 프로젝트 룰로 이 룰을 덮어쓴다.

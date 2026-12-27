@@ -7,6 +7,8 @@ paths:
 
 # Rust 소유권·타입·구현
 
+> 원작: [Google Rust Style Guide](https://google.github.io/styleguide/rustguide.html) (Google, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)). 한국어로 옮기면서 요약하고 재구성했어요. 원작의 코드 예시는 [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)이에요.
+
 출처: Google Rust Style Guide — Ownership and borrowing, Function inputs and outputs, Types, Implementation concerns.
 
 - DON'T: 빌림 오류를 피하려고 `.clone()` 한다. 깊은 복사가 필요할 때, 빌림이 과도하게 복잡할 때만 쓴다 (`Rc`/`Arc` clone 은 예외).

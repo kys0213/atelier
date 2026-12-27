@@ -7,6 +7,8 @@ paths:
 
 # Go 문서 주석
 
+> 원작: [Google Go Style Guide](https://google.github.io/styleguide/go/) (Google, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)). 한국어로 옮기면서 요약하고 재구성했어요. 원작의 코드 예시는 [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)이에요.
+
 이 룰은 doc 주석의 **형식**만 다룬다. 주석에는 코드가 말하지 못하는 why·제약·함정만 적는다. 그래서 공개 이름마다 doc 주석을 의무로 달지 않는다.
 
 ## doc 주석 형식

@@ -161,4 +161,4 @@ UI 주제에 대한 질문이라고 자동으로 시각 질문인 건 아니다.
 
 ---
 
-> Derived from [obra/superpowers](https://github.com/obra/superpowers) — MIT License, © 2025 Jesse Vincent.
+> Derived from [obra/superpowers](https://github.com/obra/superpowers) — MIT License, © 2025 Jesse Vincent. 허가 문구 전문은 이 스킬 폴더의 `LICENSE-superpowers.txt` 에 있다.

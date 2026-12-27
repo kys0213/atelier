@@ -8,6 +8,8 @@ paths:
 
 # 에러
 
+> 원작: [Google Go Style Guide](https://google.github.io/styleguide/go/), [Google Rust Style Guide](https://google.github.io/styleguide/rustguide.html) (Google, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)). 한국어로 옮기면서 요약하고 재구성했어요. 원작의 코드 예시는 [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)이에요.
+
 실패는 **호출자가 다룰 수 있는 형태로** 알린다 — 반환이든 예외든. 호출자가 판단할 정보는 타입에, 사람이 읽을 정보는 메시지에 담는다.
 
 ## 분류

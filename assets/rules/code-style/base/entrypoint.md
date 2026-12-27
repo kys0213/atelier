@@ -10,6 +10,8 @@ paths:
 
 # 진입점
 
+> 원작: [Google Go Style Guide](https://google.github.io/styleguide/go/), [Google Rust Style Guide](https://google.github.io/styleguide/rustguide.html) (Google, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)). 한국어로 옮기면서 요약하고 재구성했어요. 원작의 코드 예시는 [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)이에요.
+
 프로그램을 시작하고 끝내는 결정은 **진입점 한 곳**에서 한다. 나머지 코드는 값과 에러를 돌려줄 뿐 프로세스의 운명을 정하지 않는다.
 
 - DO: 초기화는 진입점에서 명시적으로 호출한다. import·모듈 로드 부수효과나 main 이전에 실행되는 정적 초기화로 동작을 숨기지 않는다. 초기화 순서가 보이지 않고 실패를 다룰 곳이 없다.

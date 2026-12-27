@@ -8,6 +8,8 @@ paths:
 
 # CLI 출력과 종료 코드
 
+> 원작: [Google Go Style Guide](https://google.github.io/styleguide/go/) (Google, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)). 한국어로 옮기면서 요약하고 재구성했어요. 원작의 코드 예시는 [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)이에요.
+
 CLI 의 출력과 종료 코드는 **다른 프로그램이 기대는 계약**이다. 사람이 보는 화면이기 전에 파이프·스크립트·에이전트의 입력이다.
 
 - DO: 결과는 stdout, 진행 상황·경고·오류 같은 진단은 stderr 로 낸다. 파이프로 넘긴 결과에 진단이 섞이지 않게 한다.

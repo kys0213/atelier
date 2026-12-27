@@ -12,6 +12,8 @@ paths:
 
 # 동시성
 
+> 원작: [Google Go Style Guide](https://google.github.io/styleguide/go/), [Google Rust Style Guide](https://google.github.io/styleguide/rustguide.html) (Google, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)). 한국어로 옮기면서 요약하고 재구성했어요. 원작의 코드 예시는 [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)이에요.
+
 띄운 작업(스레드·고루틴·태스크)은 **소유자와 끝나는 시점이 코드에 보여야** 한다. 수명이 보이지 않는 작업은 새고, 실패가 아무에게도 보고되지 않는다.
 
 - DO: 동시 작업을 띄우는 코드에서 그 작업이 언제·어떻게 끝나는지 보이게 한다. 띄운 함수는 반환 전에 작업이 끝나기를 기다리거나, 기다리고 멈출 수단(핸들)을 호출자에게 넘긴다.

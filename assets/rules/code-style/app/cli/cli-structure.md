@@ -8,6 +8,8 @@ paths:
 
 # CLI 구조
 
+> 원작: [Google Go Style Guide](https://google.github.io/styleguide/go/) (Google, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)). 한국어로 옮기면서 요약하고 재구성했어요. 원작의 코드 예시는 [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)이에요.
+
 CLI 는 **인자 해석 → 코어 호출 → 결과 표현**만 하는 얇은 층이다. 판단과 상태 변환은 코어에 둬야 CLI 없이 테스트하고, 다른 클라이언트가 재사용할 수 있다.
 
 - DO: 명령 핸들러는 인자를 타입 있는 값으로 해석하고, 코어를 호출하고, 결과를 출력 형식으로 바꾸는 일만 한다.

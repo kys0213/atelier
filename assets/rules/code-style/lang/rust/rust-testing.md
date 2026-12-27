@@ -8,7 +8,9 @@ paths:
 
 # Rust 테스트
 
-Google 가이드는 코드베이스별 테스트 프레임워크만 말하므로(전용 항목이라 제외), 아래는 공개 Rust 관용구에서 왔다.
+> 원작: [Google Rust Style Guide](https://google.github.io/styleguide/rustguide.html) (Google, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)). 한국어로 옮기면서 요약하고 재구성했어요. 원작의 코드 예시는 [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)이에요.
+
+단언의 문맥과 glob import 예외는 Google 가이드에서, 배치와 실행 구분은 공개 Rust 관용구에서 왔다. Google 가이드의 테스트 프레임워크 항목은 그 회사의 코드베이스 전용이라 제외했다.
 
 ## 배치
 

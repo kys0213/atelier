@@ -8,6 +8,8 @@ paths:
 
 # 이름
 
+> 원작: [Google Go Style Guide](https://google.github.io/styleguide/go/), [Google Rust Style Guide](https://google.github.io/styleguide/rustguide.html) (Google, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)). 한국어로 옮기면서 요약하고 재구성했어요. 원작의 코드 예시는 [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)이에요.
+
 이름은 **쓰이는 자리에서** 읽힌다. 그 자리에서 이미 알 수 있는 정보는 빼고, 알 수 없는 정보만 담는다.
 
 - DO: 이름은 담는 것·하는 일로 짓는다. 값을 돌려주면 명사형, 동작을 하면 동사형으로 짓는다.

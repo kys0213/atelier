@@ -78,3 +78,9 @@ version: 1.0.0
 | `spec-write` | **대화 ≠ 문서**. grill 은 설계를 *대화로 도전*하고, `spec-write` 는 *합의된 설계를 스펙 문서로 형식화*(DESIGN/concerns/flows)한다 | 합의된 설계를 장기 스펙 문서로 남길 때 |
 | Plan Mode | grill 은 *무엇을/왜*(의도·설계 합의), Plan Mode 는 *어떻게*(코드 변경 단계). 승인된 계획을 `plans/` 에 기록하는 책임은 grill 에 남는다 | 의도가 확정되고 코드 변경이 필요할 때 |
 | `orchestrator` | grill 은 대화로 합의를 만들고, `orchestrator` 는 합의된 작업을 sub-agent·worktree 로 분해해 실행한다 | 합의된 작업이 작은 작업 기준을 넘을 때 |
+
+---
+
+> "자세" 절의 인터뷰 지시(집요한 인터뷰, 설계 트리, 추천 답, 한 번에 한 질문, 코드베이스 탐색)는 [mattpocock/skills](https://github.com/mattpocock/skills) 의 `grill-me` 에서 왔다 — MIT License, © 2026 Matt Pocock. 허가 문구 전문은 이 폴더의 `LICENSE-mattpocock-skills.txt` 에 있다.
+>
+> `description` 의 첫 문장, "자세" 절의 객관식 선호와 유연한 진행, `HARD-GATE` 블록은 [obra/superpowers](https://github.com/obra/superpowers) 의 `brainstorming` 에서 왔다 — MIT License, © 2025 Jesse Vincent. 허가 문구 전문은 이 폴더의 `LICENSE-superpowers.txt` 에 있다.

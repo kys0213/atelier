@@ -7,6 +7,8 @@ paths:
 
 # Go 원칙
 
+> 원작: [Google Go Style Guide](https://google.github.io/styleguide/go/) (Google, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)). 한국어로 옮기면서 요약하고 재구성했어요. 원작의 코드 예시는 [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)이에요.
+
 Google Go 스타일 가이드를 옮긴 것이다. decisions 출처는 DO/DON'T, best-practices 출처는 "권장"으로 표기한다.
 
 **base 룰(언어 무관)·앱 성격 룰과 Go 룰이 충돌하면 base·앱 성격 룰을 따른다.**

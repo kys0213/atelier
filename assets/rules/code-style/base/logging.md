@@ -8,6 +8,8 @@ paths:
 
 # 로깅
 
+> 원작: [Google Go Style Guide](https://google.github.io/styleguide/go/) (Google, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)). 한국어로 옮기면서 요약하고 재구성했어요. 원작의 코드 예시는 [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)이에요.
+
 로그는 **나중에 문제를 진단할 사람**을 위한 기록이다. 같은 일을 여러 번 적거나 레벨을 부풀리면 정작 필요한 기록이 묻힌다.
 
 - DO: 프로젝트가 정한 로깅 수단 하나를 쓴다.

@@ -7,6 +7,8 @@ paths:
 
 # Go 이름
 
+> 원작: [Google Go Style Guide](https://google.github.io/styleguide/go/) (Google, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)). 한국어로 옮기면서 요약하고 재구성했어요. 원작의 코드 예시는 [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)이에요.
+
 출처: guide §MixedCaps, decisions §Underscores, §Constant names, §Package names, §Receiver names, §Initialisms, §Getters, §Repetition, §Variable names, best-practices §Function and method names, §Shadowing
 
 - DO: `MixedCaps`, 지역 변수는 비공개로. DON'T: 밑줄 (테스트 함수·생성 코드 import·cgo 만 예외, 파일명은 무관).
