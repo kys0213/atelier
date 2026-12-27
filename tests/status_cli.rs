@@ -196,11 +196,12 @@ fn an_unreadable_version_is_shown_with_control_characters_escaped() {
 
 #[test]
 fn a_hanging_claude_is_unverified_after_five_seconds() {
+    let fake = FakeClaude::script("exec /bin/sleep 30");
     let started = Instant::now();
-    assert_unverified(&FakeClaude::script("exec /bin/sleep 60"), "5초");
+    assert_unverified(&fake, "5초");
     let elapsed = started.elapsed();
     assert!(elapsed >= Duration::from_secs(5), "{elapsed:?}");
-    assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
 }
 
 #[test]

@@ -15,7 +15,7 @@ fn assert_times_out_promptly(body: &str) {
     let fake = FakeClaude::script(body);
     let started = Instant::now();
     assert_eq!(read(&fake, SHORT), Err(ListError::TimedOut(SHORT)));
-    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(started.elapsed() < Duration::from_secs(5));
 }
 
 #[test]
@@ -68,15 +68,15 @@ fn a_program_ended_by_a_signal_has_no_exit_code() {
 
 #[test]
 fn a_hanging_program_times_out() {
-    assert_times_out_promptly("exec /bin/sleep 60");
+    assert_times_out_promptly("exec /bin/sleep 10");
 }
 
 #[test]
 fn a_program_that_closes_stdout_and_hangs_times_out() {
-    assert_times_out_promptly("printf '[]'\nexec >&-\nexec /bin/sleep 60");
+    assert_times_out_promptly("printf '[]'\nexec >&-\nexec /bin/sleep 10");
 }
 
 #[test]
 fn a_grandchild_holding_the_pipe_does_not_outlast_the_timeout() {
-    assert_times_out_promptly("/bin/sleep 20 &\nprintf '[]'");
+    assert_times_out_promptly("/bin/sleep 10 &\nprintf '[]'");
 }
