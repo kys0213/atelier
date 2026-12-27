@@ -51,6 +51,13 @@ fn an_expired_item_found_again_is_a_second_attempt() {
 }
 
 #[test]
+fn attempts_stop_at_their_limit() {
+    let pending = item(json!({"state": "pending", "tries": u32::MAX}));
+    let mut ledger = with_items(json!({"k": pending}));
+    assert_eq!(ledger.claim(NOW).items[0].attempt, u32::MAX);
+}
+
+#[test]
 fn ack_accepts_any_known_item_and_never_lowers_a_result() {
     let mut ledger = with_items(json!({
         "p": item(json!({"state": "pending"})),
