@@ -171,7 +171,7 @@ impl Stamp {
     pub fn write(&self, at: u64) -> Result<(), StoreError> {
         prepare_folders(&self.folder, &self.path)?;
         self.remove()?;
-        let file = new_file(&self.path).map_err(io_error(&self.path))?;
+        let file = new_file(&self.path, 0o600).map_err(io_error(&self.path))?;
         let time = UNIX_EPOCH + Duration::from_secs(at);
         file.set_modified(time).map_err(io_error(&self.path))
     }
