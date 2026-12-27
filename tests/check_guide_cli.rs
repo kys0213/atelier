@@ -135,7 +135,9 @@ fn every_command_of_atelier_is_complete_and_found_without_a_path() {
             let bare = format!("atelier {subcommand}");
             assert!(!guide.contains(&bare), "{job}: {bare}");
         }
-        for line in lines {
+        let mentioned = guide.split('`').filter(|part| part.starts_with("check "));
+        let mentioned = mentioned.map(|command| format!("{ATELIER} {command}"));
+        for line in lines.into_iter().chain(mentioned) {
             let line = line.replace("<key>", "k").replace("<facts.job>", "intake");
             assert!(!line.contains('<'), "{line}");
             let ended = follow(&home, &line);
