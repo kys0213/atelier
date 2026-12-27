@@ -16,10 +16,7 @@ pub const DAY: u64 = 24 * HOUR;
 pub const APP: &str = "example-org/app";
 
 pub fn scope(unit: &str) -> ScopeId {
-    ScopeId {
-        rule: Rule::NewIssue,
-        unit: unit.to_string(),
-    }
+    ScopeId::new(Rule::NewIssue, unit)
 }
 
 pub fn object(value: Value) -> Map<String, Value> {

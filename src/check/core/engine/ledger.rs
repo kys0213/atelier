@@ -1,5 +1,5 @@
 use crate::config::core::checks::Rule;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -20,8 +20,26 @@ pub struct Ledger {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ScopeId {
-    pub rule: Rule,
-    pub unit: String,
+    rule: Rule,
+    unit: String,
+}
+
+impl ScopeId {
+    pub fn new(rule: Rule, name: &str) -> Self {
+        ScopeId {
+            rule,
+            unit: rule.unit_id(name),
+        }
+    }
+
+    pub fn rule(&self) -> Rule {
+        self.rule
+    }
+
+    /// The rule's id for the unit, which may differ from the name in the settings.
+    pub fn unit(&self) -> &str {
+        &self.unit
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -233,10 +251,14 @@ impl TryFrom<Map<String, Value>> for Scopes {
                 continue;
             };
             let units: BTreeMap<String, Scope> = from_json(&units)?;
-            let units = units.into_iter();
-            scopes
-                .known
-                .extend(units.map(|(unit, scope)| (ScopeId { rule, unit }, scope)));
+            for (unit, scope) in units {
+                let id = ScopeId::new(rule, &unit);
+                if scopes.known.contains_key(&id) {
+                    let message = format!("{name}: `{}` is recorded twice", id.unit);
+                    return Err(serde_json::Error::custom(message));
+                }
+                scopes.known.insert(id, scope);
+            }
         }
         Ok(scopes)
     }

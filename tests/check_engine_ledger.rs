@@ -154,7 +154,7 @@ fn a_ticket_lists_the_longest_unread_unit_first_with_its_memo() {
     ledger.mark_baseline(&ticket, &units[0], Some(json!({"floor": "412"})), NOW);
 
     let next = ledger.begin(&units, NOW);
-    let order: Vec<_> = next.scopes().iter().map(|s| s.id().unit.as_str()).collect();
+    let order: Vec<_> = next.scopes().iter().map(|s| s.id().unit()).collect();
     assert_eq!(order, ["example-org/b", "example-org/a"]);
     assert_eq!(next.scopes()[1].memo(), Some(&json!({"floor": "412"})));
     assert!(next.scopes()[1].has_baseline() && !next.scopes()[0].has_baseline());
@@ -178,7 +178,7 @@ fn every_unit_gets_its_turn_when_a_round_can_only_read_one() {
             ledger.commit(&ticket, outcomes, NOW).verdict,
             Verdict::Failed
         );
-        read.push(ticket.scopes()[0].id().unit.clone());
+        read.push(ticket.scopes()[0].id().unit().to_string());
     }
     let turns = ["a", "b", "c", "a", "b", "c"].map(|name| format!("example-org/{name}"));
     assert_eq!(read, turns);
@@ -366,4 +366,51 @@ fn numbers_keep_every_digit_wherever_they_are() {
     let written = json_of(&ledger).to_string();
     assert_eq!(text.matches(&field).count(), 8);
     assert_eq!(written.matches(&field).count(), 8, "{written}");
+}
+
+#[test]
+fn a_repo_spelled_another_way_is_the_same_unit() {
+    let mut ledger = with_items(json!({
+        "p": item(json!({"state": "pending"})),
+        "c": item(json!({"state": "claimed", "claimed": NOW - MINUTE})),
+        "d": item(json!({"state": "done", "done": NOW - 9, "result": "acted"})),
+    }));
+    let marked = ledger.begin(&[scope(APP)], NOW);
+    ledger.mark_baseline(&marked, &scope(APP), Some(json!({"floor": "7"})), NOW);
+    round(&mut ledger, failed("auth", Class::Fix), NOW);
+    let before = at(&json_of(&ledger), APP).clone();
+
+    let respelled = scope("Example-Org/App");
+    let ticket = ledger.begin(std::slice::from_ref(&respelled), NOW);
+    assert!(ticket.scopes()[0].has_baseline());
+    assert_eq!(ticket.scopes()[0].memo(), Some(&json!({"floor": "7"})));
+    assert_eq!(at(&json_of(&ledger), APP), &before);
+    let mark = ledger.mark_baseline(&ticket, &respelled, None, NOW);
+    assert_eq!(mark, BaselineMark::AlreadyMarked);
+
+    let outcomes = BTreeMap::from([(respelled, complete(&["p", "c", "d"]))]);
+    let report = ledger.commit(&ticket, outcomes, NOW);
+    assert_eq!((report.added, report.failed), (0, 0));
+    let document = json_of(&ledger);
+    let units = document["scopes"]["new.issue"].as_object().unwrap();
+    assert_eq!(units.keys().collect::<Vec<_>>(), [APP]);
+    let state = |key: &str| units[APP]["items"][key]["state"].clone();
+    assert_eq!(["p", "c", "d"].map(state), ["pending", "claimed", "done"]);
+}
+
+#[test]
+fn a_ledger_with_one_repo_under_two_spellings_is_an_error() {
+    let read = |rule: &str, units: Value| {
+        let document = json!({"schema": 1, "scopes": {rule: units}});
+        Ledger::from_document(object(document), NOW)
+    };
+    let error = read("new.issue", json!({APP: {}, "Example-Org/App": {}})).unwrap_err();
+    assert!(
+        error.contains("new.issue") && error.contains(APP),
+        "{error}"
+    );
+
+    assert!(read("health.check", json!({"intake": {}, "Intake": {}})).is_ok());
+    let single = read("new.issue", json!({"Example-Org/App": {"gen": 3}})).unwrap();
+    assert_eq!(at(&json_of(&single), APP)["gen"], 3);
 }
