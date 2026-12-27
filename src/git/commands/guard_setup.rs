@@ -477,7 +477,7 @@ fn is_same_file(one: &str, other: &str) -> bool {
 /// The other files Claude Code reads for this user and project, with their
 /// guards that are not in the current form. Then the usual file of the user,
 /// with all its guards, when `CLAUDE_CONFIG_DIR` leads away from it. Adds the
-/// invalid timeouts in them.
+/// invalid timeouts in those Claude Code reads.
 fn elsewhere(
     hook: &HookCommand,
     input: &GuardSetupInput,
@@ -510,7 +510,9 @@ fn elsewhere(
         }
         let (commands, error) = match hook.read_file(&path) {
             Ok(Some(settings)) => {
-                invalid_timeouts.extend(invalid_timeouts_in(&path, &settings));
+                if is_read {
+                    invalid_timeouts.extend(invalid_timeouts_in(&path, &settings));
+                }
                 (guards_to_tell(&settings, is_read), None)
             }
             Ok(None) => (Vec::new(), None),

@@ -162,7 +162,7 @@ Write/Edit·Commit guard 2종의 감지·마이그레이션·등록을 한 번�
 | `changes` | 바뀐 hook 항목 전체. 새로 등록하면 `before` 가, 중복을 지우면 `after` 가 `null` |
 | `leftAsIs` | 알아볼 수 없어서 그대로 둔 guard 명령 |
 | `elsewhere` | 다른 설정 파일의 guard. 새 형식의 등록은 빼고, `CLAUDE_CONFIG_DIR` 때문에 Claude Code 가 읽지 않는 `$HOME/.claude/settings.json` 은 모두 넣는다. 읽지 못한 파일은 `error` 가 붙는다 |
-| `invalidTimeouts` | `PreToolUse` 와 `PermissionRequest` 에서 `timeout` 이 0 이하이거나 숫자가 아닌 hook. guard 가 아닌 hook 도 넣고, 명령이 없는 hook 은 `command` 가 `null` 이다. 이 파일의 실행 뒤 상태와 다른 설정 파일을 모두 본다. 고치지 않고 알리며 exit 0 이다. 파일마다 한 줄씩 stderr 에도 `경고:` 로 알린다. Claude Code 2.1.358 은 이런 hook 이 하나라도 있는 설정 파일을 통째로 적용하지 않는다. 다른 이벤트의 잘못된 `timeout` 은 그 hook 만 무시하므로 넣지 않는다 |
+| `invalidTimeouts` | `PreToolUse` 와 `PermissionRequest` 에서 `timeout` 이 0 이하이거나 숫자가 아닌 hook. guard 가 아닌 hook 도 넣고, 명령이 없는 hook 은 `command` 가 `null` 이다. 이 파일의 실행 뒤 상태와 Claude Code 가 읽는 다른 설정 파일을 본다. `CLAUDE_CONFIG_DIR` 때문에 읽지 않는 `$HOME/.claude/settings.json` 은 보지 않는다. 고치지 않고 알리며 exit 0 이다. 파일마다 한 줄씩 stderr 에도 `경고:` 로 알린다. Claude Code 2.1.358 은 이런 hook 이 하나라도 있는 설정 파일을 통째로 적용하지 않는다. 다른 이벤트의 잘못된 `timeout` 은 그 hook 만 무시하므로 넣지 않는다 |
 | `defaultBranch` | 새 등록에 쓰는 감지값. `user` 이거나 `--existing-only` 이거나 감지하지 못하면 `null` |
 | `originHeadWarmed` | `--existing-only` 면 `null` |
 

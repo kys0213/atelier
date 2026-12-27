@@ -613,3 +613,21 @@ fn a_repeated_key_does_not_stop_a_run_that_writes_nothing() {
     assert_eq!(machine.setup("repo", &USER).code, 0);
     assert_eq!(std::fs::read_to_string(machine.at(rel)).unwrap(), content);
 }
+
+#[test]
+fn a_file_claude_code_does_not_read_is_not_told_for_its_timeouts() {
+    let mut machine = Machine::new();
+    let usual = machine.at("home/.claude/settings.json");
+    std::fs::create_dir_all(usual.parent().unwrap()).unwrap();
+    let refused = REFUSED.replace("mine.sh", "atelier git guard write");
+    std::fs::write(&usual, refused).unwrap();
+    let config = machine.at("config").display().to_string();
+    machine.env.push(("CLAUDE_CONFIG_DIR".into(), config));
+    for scope in [USER, PROJECT] {
+        let out = machine.setup("repo", &scope);
+        assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{scope:?}");
+        let report = out.json();
+        assert_eq!(report["invalidTimeouts"], json!([]));
+        assert_eq!(report["elsewhere"][0]["settingsPath"], json!(usual));
+    }
+}

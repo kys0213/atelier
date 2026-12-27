@@ -323,7 +323,7 @@ pub struct GuardSetupOutput {
     /// Commands in the settings file that run a guard in a way atelier did not write.
     pub left_as_is: Vec<String>,
     pub elsewhere: Vec<OtherSettings>,
-    /// In the settings file afterwards and in the others.
+    /// In the settings file afterwards and in the others Claude Code reads.
     pub invalid_timeouts: Vec<InvalidTimeout>,
     pub dry_run: bool,
     /// For stderr.
