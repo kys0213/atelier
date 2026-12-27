@@ -21,6 +21,17 @@ impl Fixture {
         Fixture { home }
     }
 
+    /// `body` finds a file of `count` bytes at `$0.bytes`.
+    fn writing(count: u64, body: &str) -> Self {
+        let fx = Self::new(body);
+        std::fs::write(
+            fx.home.path().join("tool.bytes"),
+            vec![b'x'; count as usize],
+        )
+        .unwrap();
+        fx
+    }
+
     fn folder(&self) -> PathBuf {
         self.home.path().join("folder")
     }
@@ -104,17 +115,21 @@ fn a_process_left_behind_with_the_output_does_not_hold_up_the_result() {
 
 #[test]
 fn output_up_to_the_limit_is_whole_and_more_is_refused() {
-    let bytes = |count: u64| Fixture::new(&format!("head -c {count} /dev/zero"));
-    let whole = bytes(OUTPUT_LIMIT).run(AMPLE).unwrap();
+    let answer = |count| Fixture::writing(count, "cat \"$0.bytes\"").run(AMPLE);
+    let whole = answer(OUTPUT_LIMIT).unwrap();
     assert_eq!(whole.stdout.len() as u64, OUTPUT_LIMIT);
-    let more = bytes(OUTPUT_LIMIT + 1).run(AMPLE);
+    let more = answer(OUTPUT_LIMIT + 1);
     assert!(matches!(more, Err(Stopped::TooMuchOutput)));
 }
 
 #[test]
-fn a_program_that_never_stops_writing_is_ended() {
-    for body in ["exec yes", "exec yes >&2"] {
-        let stopped = Fixture::new(body).run(AMPLE);
+fn a_program_that_wrote_too_much_is_ended_while_it_runs() {
+    for body in [
+        "cat \"$0.bytes\"; exec sleep 60",
+        "cat \"$0.bytes\" >&2; exec sleep 60",
+    ] {
+        let fx = Fixture::writing(2 * OUTPUT_LIMIT, body);
+        let stopped = fx.run(Duration::from_secs(20));
         assert!(matches!(stopped, Err(Stopped::TooMuchOutput)), "{body}");
     }
 }
