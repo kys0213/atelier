@@ -1,5 +1,5 @@
 use super::output::Output;
-use super::round::{tell_ledger_error, tell_saved};
+use super::round::{tell_round_error, tell_saved};
 use super::session::{Session, Unit};
 use crate::check::core::engine::{AckResult, Acked, Due, Exit, ScopeId};
 use crate::shared::text::{escape_json, escape_unprintable};
@@ -52,7 +52,7 @@ pub fn due(session: &Session, output: &mut Output) -> Exit {
             output.answer(&render(session.checks.job.name(), due, &session.units()));
             Exit::OK
         }
-        Err(error) => tell_ledger_error(error, output),
+        Err(error) => tell_round_error(error, output),
     }
 }
 
@@ -106,7 +106,7 @@ pub fn ack(
     tell_saved(&round, output);
     let acked = match &round.result {
         Ok(acked) => acked,
-        Err(error) => return tell_ledger_error(error, output),
+        Err(error) => return tell_round_error(error, output),
     };
     let mut answer = String::new();
     for (key, acked) in keys.iter().zip(acked) {

@@ -10,6 +10,7 @@ use crate::shared::text::escape_unprintable;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::io;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -30,7 +31,7 @@ pub struct Runner<'a> {
 pub struct Round<T = CommitReport> {
     pub created: Option<PathBuf>,
     pub unsynced: Option<io::Error>,
-    pub result: Result<T, LedgerError>,
+    pub result: Result<T, RoundError>,
 }
 
 /// What a baseline did for a unit. The memo is the one in the ledger now.
@@ -53,29 +54,30 @@ impl Preview {
     }
 }
 
-/// The ledger could not be read or written, so the round has no verdict.
+/// Why a round has no verdict.
 #[derive(Debug)]
-pub enum LedgerError {
+pub enum RoundError {
+    /// There is nothing to read. The ledger was not opened.
+    NoUnits,
+    /// The ledger could not be read or written.
     Store(StoreError),
     /// Valid JSON that does not hold a ledger.
-    Malformed {
-        path: PathBuf,
-        detail: String,
-    },
+    Malformed { path: PathBuf, detail: String },
 }
 
-impl From<StoreError> for LedgerError {
+impl From<StoreError> for RoundError {
     fn from(error: StoreError) -> Self {
-        LedgerError::Store(error)
+        RoundError::Store(error)
     }
 }
 
-impl LedgerError {
+impl RoundError {
     /// The line for the user.
     pub fn line(&self) -> String {
         match self {
-            LedgerError::Store(error) => error.line(),
-            LedgerError::Malformed { path, detail } => format!(
+            RoundError::NoUnits => "오류: 확인할 곳이 설정에 없습니다".to_string(),
+            RoundError::Store(error) => error.line(),
+            RoundError::Malformed { path, detail } => format!(
                 "오류: {}: 처리 기록의 형식이 아닙니다 ({})",
                 path.display(),
                 escape_unprintable(detail)
@@ -93,10 +95,11 @@ impl Runner<'_> {
     }
 
     /// Runs a round on a copy of the ledger and writes nothing.
-    pub fn preview(&self) -> Result<Preview, LedgerError> {
+    pub fn preview(&self) -> Result<Preview, RoundError> {
+        let scopes = self.scopes()?;
         let document = self.ledger.read()?.unwrap_or_default();
         let mut ledger = self.decode(document, self.clock.now())?;
-        let ticket = ledger.begin(&self.scopes(), self.clock.now());
+        let ticket = ledger.begin(&scopes, self.clock.now());
         let outcomes = self.read(&ticket);
         let report = ledger
             .commit(&ticket, outcomes, self.clock.now())
@@ -159,12 +162,17 @@ impl Runner<'_> {
         }
     }
 
-    fn scopes(&self) -> Vec<ScopeId> {
-        self.rules
-            .iter()
-            .flat_map(|rule| rule.units().into_iter().map(|unit| (rule.rule(), unit)))
-            .map(|(rule, unit)| ScopeId::new(rule, &unit))
-            .collect()
+    /// A round forgets what is not in this list, so the list is never empty.
+    fn scopes(&self) -> Result<Vec<ScopeId>, RoundError> {
+        let units = self.rules.iter().flat_map(|rule| {
+            let units = rule.units().into_iter();
+            units.map(|unit| ScopeId::new(rule.rule(), &unit))
+        });
+        let scopes: Vec<_> = units.collect();
+        if scopes.is_empty() {
+            return Err(RoundError::NoUnits);
+        }
+        Ok(scopes)
     }
 
     fn round<R, T>(
@@ -172,8 +180,10 @@ impl Runner<'_> {
         read: impl FnOnce(&Ticket) -> R,
         end: impl FnOnce(&mut Ledger, &Ticket, R, u64) -> Result<T, UnknownRound>,
     ) -> Round<T> {
-        let scopes = self.scopes();
-        let begun = match self.update(|ledger, now| Ok(ledger.begin(&scopes, now))) {
+        let begun = self
+            .scopes()
+            .and_then(|scopes| self.update(|ledger, now| Ok(ledger.begin(&scopes, now))));
+        let begun = match begun {
             Ok(begun) => begun,
             Err(error) => {
                 return Round {
@@ -206,7 +216,9 @@ impl Runner<'_> {
             } else {
                 let memo = self.context(&deadline).and_then(|context| {
                     let rule = self.rule_of(scope);
-                    rule.baseline(scope.id().unit(), scope.recorded(), &context)
+                    unless_it_panics(|| {
+                        rule.baseline(scope.id().unit(), scope.recorded(), &context)
+                    })
                 });
                 match memo {
                     Err(failure) => BaselineRead::Failed(failure),
@@ -257,7 +269,7 @@ impl Runner<'_> {
             Ok(context) => context,
             Err(failure) => return Outcome::NotTried(failure),
         };
-        match rule.scan(scope.id().unit(), scope.memo(), &context) {
+        match unless_it_panics(|| rule.scan(scope.id().unit(), scope.memo(), &context)) {
             Ok(scan) => Outcome::Complete(scan),
             Err(failure) => Outcome::Failed(failure),
         }
@@ -266,7 +278,7 @@ impl Runner<'_> {
     fn update<T>(
         &self,
         change: impl FnOnce(&mut Ledger, u64) -> Result<T, UnknownRound>,
-    ) -> Result<Updated<T>, LedgerError> {
+    ) -> Result<Updated<T>, RoundError> {
         self.ledger.update(self.lock_wait, |document| {
             let now = self.clock.now();
             let mut ledger = self.decode(document.clone(), now)?;
@@ -280,15 +292,15 @@ impl Runner<'_> {
         })
     }
 
-    fn decode(&self, document: Map<String, Value>, now: u64) -> Result<Ledger, LedgerError> {
-        Ledger::from_document(document, now).map_err(|detail| LedgerError::Malformed {
+    fn decode(&self, document: Map<String, Value>, now: u64) -> Result<Ledger, RoundError> {
+        Ledger::from_document(document, now).map_err(|detail| RoundError::Malformed {
             path: self.ledger.path().to_path_buf(),
             detail,
         })
     }
 
-    fn file_changed(&self) -> LedgerError {
-        LedgerError::Store(StoreError::FileChanged {
+    fn file_changed(&self) -> RoundError {
+        RoundError::Store(StoreError::FileChanged {
             path: self.ledger.path().to_path_buf(),
         })
     }
@@ -299,4 +311,11 @@ enum BaselineRead {
     First(Option<Value>),
     Again(Option<Value>),
     Failed(Failure),
+}
+
+/// A mistake in reading one unit, which text from outside can set off, does not
+/// stop the others.
+fn unless_it_panics<T>(ask: impl FnOnce() -> Result<T, Failure>) -> Result<T, Failure> {
+    let asked = catch_unwind(AssertUnwindSafe(ask));
+    asked.unwrap_or_else(|_| Err(Failure::new("internal_error")))
 }
