@@ -1,0 +1,34 @@
+use crate::config::core::key::Job;
+
+/// What the user can do about a failure.
+pub fn hint(code: &str, job: Job) -> String {
+    let text = match code {
+        "path_unusable" => "PATH에 `/usr/bin` 같은 절대 경로를 넣으세요",
+        "gh_not_found" => {
+            "`gh`를 찾을 수 없거나 실행할 수 없습니다. 설치했으면 `atelier config set paths.gh <절대 경로>`로 정하세요"
+        }
+        "timeout" => "`gh`가 제한 시간 안에 끝나지 않았습니다. 다음 실행에서 다시 읽습니다",
+        "output_too_large" => "`gh`의 출력이 너무 커서 끝까지 읽지 않았습니다",
+        "auth" => "`gh auth login`으로 로그인하세요",
+        "repo_not_found" => "저장소 이름과 `gh`에 로그인한 계정의 권한을 확인하세요",
+        "gh_incompatible" => "`gh`를 업데이트하세요",
+        "network" => "GitHub에 연결하지 못했습니다. 다음 실행에서 다시 읽습니다",
+        "rate_limited" => "GitHub의 요청 한도를 넘었습니다. 다음 실행에서 다시 읽습니다",
+        "server_error" => "GitHub이 오류로 답했습니다. 다음 실행에서 다시 읽습니다",
+        "forbidden" => "`gh` 토큰의 권한과 조직의 SAML 승인을 확인하세요",
+        "issues_disabled" => "저장소의 이슈 기능이 꺼져 있습니다. 켜거나 설정의 repos에서 빼세요",
+        "unexpected_format" => {
+            "`gh`의 답이 예상과 다릅니다. 저장소 이름이 바뀌었는지 확인하고, 그대로이면 `gh`를 업데이트하세요"
+        }
+        "truncated" => "기준 번호보다 새로운 열린 이슈가 너무 많아 끝까지 읽지 못했습니다",
+        "budget_exhausted" => "시간이 모자라 읽지 못했습니다. 다시 실행하면 이어서 읽습니다",
+        "baseline_required" => {
+            return format!(
+                "`atelier check baseline {}`로 지금 있는 것을 확인한 것으로 표시하세요",
+                job.name()
+            )
+        }
+        _ => "원인을 구분하지 못했습니다. `gh issue list --repo github.com/<owner/repo>`를 직접 실행해 확인하세요",
+    };
+    text.to_string()
+}

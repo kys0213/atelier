@@ -94,7 +94,8 @@ pub fn run(cli: Cli) -> i32 {
     }
 }
 
-fn error_lines(error: &ConfigError, file: &Path) -> Vec<String> {
+/// The lines for the user. `file` is the settings file.
+pub fn error_lines(error: &ConfigError, file: &Path) -> Vec<String> {
     match error {
         ConfigError::Store(error) => vec![error.line()],
         ConfigError::Invalid(problems) => problems

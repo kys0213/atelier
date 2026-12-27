@@ -1,5 +1,5 @@
 use crate::check::core::engine::Exit;
-use std::io::Write;
+use std::io::{self, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// Where a command writes. A command cannot see that its answer was lost;
@@ -13,7 +13,18 @@ pub struct Output<'a> {
 impl Output<'_> {
     /// The answer of the command.
     pub fn answer(&mut self, text: &str) {
-        self.lost |= self.stdout.write_all(text.as_bytes()).is_err();
+        self.lost |= self.print(text).is_err();
+    }
+
+    /// Text on stdout for a command that answers with its exit code. It may be
+    /// lost.
+    pub fn summarize(&mut self, line: &str) {
+        let _ = self.print(&format!("{line}\n"));
+    }
+
+    fn print(&mut self, text: &str) -> io::Result<()> {
+        self.stdout.write_all(text.as_bytes())?;
+        self.stdout.flush()
     }
 
     /// A line about the answer, which may be lost.
@@ -34,11 +45,7 @@ pub fn guarded(
         stderr,
         lost: false,
     };
-    let ended = catch_unwind(AssertUnwindSafe(|| {
-        let exit = command(&mut output);
-        output.lost |= output.stdout.flush().is_err();
-        exit
-    }));
+    let ended = catch_unwind(AssertUnwindSafe(|| command(&mut output)));
     match ended {
         Ok(exit) if output.lost => exit.without_answer(),
         Ok(exit) => exit,
