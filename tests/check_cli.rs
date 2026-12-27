@@ -198,6 +198,7 @@ fn issue(repo: &str, number: u64) -> Value {
         "author": {"login": "Octocat"},
         "labels": [{"name": "LABEL \u{1b}"}],
         "createdAt": "2026-12-27T09:30:00Z",
+        "state": "OPEN",
     })
 }
 
@@ -266,7 +267,7 @@ fn a_second_baseline_keeps_an_issue_opened_since_the_first() {
     assert_eq!(first.code, 0);
     assert_eq!(
         first.stdout,
-        "new.issue Example-Org/App: 지금 있는 것을 확인한 것으로 표시했습니다 (기준 번호 10)\n"
+        "new.issue Example-Org/App: 지금 있는 것을 확인한 것으로 표시했습니다 (기준 번호 10, 열린 이슈 1건)\n"
     );
 
     home.lists(APP, "all", &[issue(APP, 11), issue(APP, 10)]);
@@ -279,6 +280,75 @@ fn a_second_baseline_keeps_an_issue_opened_since_the_first() {
     );
     assert_eq!(home.code(&["run", "intake"]), 0);
     assert_eq!(home.urls(APP), [url(APP, 11)]);
+}
+
+#[test]
+fn a_baseline_tells_how_many_open_issues_it_marked() {
+    let closed = |number| {
+        let mut issue = issue(APP, number);
+        issue["state"] = "CLOSED".into();
+        issue
+    };
+    let mixed = |count| -> Vec<_> {
+        let numbers = (1..=count).rev();
+        numbers
+            .map(|n| {
+                if n % 10 == 0 {
+                    issue(APP, n)
+                } else {
+                    closed(n)
+                }
+            })
+            .collect()
+    };
+    for (listed, told) in [
+        (mixed(0), "(기준 번호 0, 열린 이슈 0건)"),
+        (mixed(9), "(기준 번호 9, 열린 이슈 0건)"),
+        (mixed(999), "(기준 번호 999, 열린 이슈 99건)"),
+        (
+            mixed(1000),
+            "(기준 번호 1000, 최근 1,000건 가운데 열린 이슈 100건)",
+        ),
+    ] {
+        let home = Home::with_config(json!({"schema": 1, "repos": [APP]}));
+        home.lists(APP, "all", &listed);
+        let baseline = home.run(&["baseline", "intake"]);
+        assert_eq!(baseline.code, 0);
+        assert!(baseline.stdout.contains(told), "{}", baseline.stdout);
+        assert_eq!(home.calls().len(), 1);
+    }
+}
+
+#[test]
+fn work_forgotten_with_its_repo_is_told_once() {
+    for command in ["run", "baseline"] {
+        let home = Home::watching(&["Example-Org/App", OTHER]);
+        home.lists(APP, "open", &[issue(APP, 12), issue(APP, 11)]);
+        assert_eq!(home.code(&["run", "intake"]), 0);
+        let mut ledger = home.ledger();
+        let items = ledger["scopes"]["new.issue"][APP]["items"].as_object_mut();
+        let taken = items.unwrap().values_mut().next().unwrap();
+        taken["state"] = "claimed".into();
+        taken["claimed"] = PAST.into();
+        home.write_ledger(&ledger);
+        home.configure(json!({"schema": 1, "repos": [OTHER]}));
+
+        let quiet = home.run(&["preview", "intake"]);
+        assert_eq!((quiet.code, quiet.stderr.as_str()), (1, ""));
+        let told = home.run(&[command, "intake"]);
+        assert_eq!(told.code, if command == "run" { 1 } else { 0 });
+        let line = "new.issue example-org/app (대기 1건, 받아 간 뒤 완료하지 않은 건 1건)";
+        assert!(told.stderr.contains(line), "{}", told.stderr);
+        assert!(!told.stderr.contains("TITLE"));
+        assert_eq!(home.run(&[command, "intake"]).stderr, "");
+    }
+}
+
+#[test]
+fn a_repo_forgotten_without_waiting_work_is_not_told() {
+    let home = Home::watching(&[APP, OTHER]);
+    home.configure(json!({"schema": 1, "repos": [OTHER]}));
+    assert_eq!(home.run(&["run", "intake"]).stderr, "");
 }
 
 #[test]
@@ -751,6 +821,7 @@ fn only_a_complete_command_runs() {
         assert!(help.stdout.contains(command));
     }
     assert!(help.stdout.contains("more than 1000 open issues"));
+    assert!(help.stdout.contains("Removing a repo from the settings"));
     assert_eq!(home.code(&["run", "--help"]), 0);
 }
 

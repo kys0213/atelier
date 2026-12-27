@@ -16,6 +16,16 @@ pub struct Ticket {
     gen: u64,
     at: u64,
     scopes: Vec<TicketScope>,
+    forgotten: Vec<Forgotten>,
+}
+
+/// Work that nobody finished in a scope that left the settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Forgotten {
+    pub scope: ScopeId,
+    pub pending: usize,
+    /// Handed out, also when the lease has ended.
+    pub claimed: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -29,6 +39,10 @@ impl Ticket {
     /// The longest unread scope comes first.
     pub fn scopes(&self) -> &[TicketScope] {
         &self.scopes
+    }
+
+    pub(super) fn into_forgotten(self) -> Vec<Forgotten> {
+        self.forgotten
     }
 }
 
@@ -125,7 +139,14 @@ impl Ledger {
     /// Starts a round over `units`, the scopes in the settings. Scopes of known
     /// rules outside `units` are forgotten.
     pub fn begin(&mut self, units: &[ScopeId], now: u64) -> Ticket {
-        self.scopes.known.retain(|id, _| units.contains(id));
+        let mut forgotten = Vec::new();
+        self.scopes.known.retain(|id, scope| {
+            let stays = units.contains(id);
+            if !stays {
+                forgotten.extend(scope.unfinished(id));
+            }
+            stays
+        });
         for id in units {
             self.scopes.known.entry(id.clone()).or_default();
         }
@@ -150,6 +171,7 @@ impl Ledger {
             gen: self.gen,
             at: now,
             scopes: scopes.collect(),
+            forgotten,
         }
     }
 
@@ -279,6 +301,19 @@ impl Ledger {
 }
 
 impl Scope {
+    fn unfinished(&self, id: &ScopeId) -> Option<Forgotten> {
+        let count = |matching: fn(&State) -> bool| {
+            let items = self.items.values();
+            items.filter(|item| matching(&item.state)).count()
+        };
+        let forgotten = Forgotten {
+            scope: id.clone(),
+            pending: count(|state| matches!(state, State::Pending)),
+            claimed: count(|state| matches!(state, State::Claimed { .. })),
+        };
+        (forgotten.pending + forgotten.claimed > 0).then_some(forgotten)
+    }
+
     /// Returns the number of items not seen before.
     fn apply(&mut self, outcome: Outcome, now: u64) -> usize {
         match outcome {

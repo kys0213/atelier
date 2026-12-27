@@ -1,7 +1,7 @@
-use super::{item_key, CheckRule, ScanContext};
+use super::{item_key, CheckRule, ScanContext, Seen};
 use crate::check::core::engine::{Class, Failure, Found, Scan};
 use crate::config::core::checks::Rule;
-use crate::sources::gh::{Gh, Issue};
+use crate::sources::gh::{Gh, Issue, NEWEST};
 use serde_json::{json, Map, Value};
 
 /// Open issues numbered above the one that was the latest at the baseline.
@@ -42,9 +42,13 @@ impl CheckRule for NewIssue {
         })
     }
 
-    fn baseline(&self, unit: &str, context: &ScanContext) -> Result<Option<Value>, Failure> {
-        let latest = self.gh.latest_issue(unit, context.deadline)?;
-        Ok(Some(json!({"floor": latest.to_string()})))
+    fn baseline(&self, unit: &str, context: &ScanContext) -> Result<Seen, Failure> {
+        let newest = self.gh.newest_issues(unit, context.deadline)?;
+        let floor = newest.first().map_or(0, |issue| issue.number);
+        Ok(Seen {
+            memo: Some(json!({"floor": floor.to_string()})),
+            amount: Some(amount_open(&newest, floor)),
+        })
     }
 
     fn describe_baseline(&self, memo: Option<&Value>) -> String {
@@ -78,6 +82,18 @@ impl NewIssue {
             truncated: Vec::new(),
         }
     }
+}
+
+/// Older issues than the ones in `newest` can be open too.
+fn amount_open(newest: &[Issue], floor: u64) -> String {
+    let marked = newest.iter().filter(|issue| issue.number <= floor);
+    let open = marked.filter(|issue| issue.open).count();
+    let among = if newest.len() == NEWEST {
+        "최근 1,000건 가운데 "
+    } else {
+        ""
+    };
+    format!("{among}열린 이슈 {open}건")
 }
 
 fn floor(memo: Option<&Value>) -> Option<u64> {

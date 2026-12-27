@@ -29,11 +29,19 @@ pub trait CheckRule {
         context: &ScanContext,
     ) -> Result<Scan, Failure>;
 
-    /// The memo that marks what is there now as seen.
-    fn baseline(&self, unit: &str, context: &ScanContext) -> Result<Option<Value>, Failure>;
+    /// Reads what is there now, to mark it as seen.
+    fn baseline(&self, unit: &str, context: &ScanContext) -> Result<Seen, Failure>;
 
     /// What `memo` marks as seen, for the user.
     fn describe_baseline(&self, memo: Option<&Value>) -> String;
+}
+
+/// What a baseline marks as seen.
+#[derive(Debug)]
+pub struct Seen {
+    pub memo: Option<Value>,
+    /// How much it is, for the user.
+    pub amount: Option<String>,
 }
 
 pub struct ScanContext<'a> {

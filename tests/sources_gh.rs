@@ -105,6 +105,7 @@ fn issue(number: u64) -> Value {
         "author": {"id": "x", "is_bot": false, "login": "octocat", "name": ""},
         "labels": [{"id": "y", "name": "bug", "description": "", "color": "fff"}],
         "createdAt": "2026-12-27T09:30:00Z",
+        "state": "OPEN",
     })
 }
 
@@ -128,13 +129,14 @@ fn open_issues_above_the_floor_come_newest_first() {
         author: "octocat".to_string(),
         labels: vec!["bug".to_string()],
         created_at: 1_798_363_800,
+        open: true,
     };
     assert_eq!(found[0], first);
     assert_eq!(numbers(found), [12, 11]);
     assert_eq!(
         fx.read("bin/gh.args"),
         "issue\nlist\n--repo=github.com/example-org/app\n--state=open\n--limit=1001\n\
-         --json=number,url,title,author,labels,createdAt\n"
+         --json=number,url,title,author,labels,createdAt,state\n"
     );
 }
 
@@ -174,16 +176,24 @@ fn a_repo_with_more_than_1000_open_issues_is_a_failure() {
 }
 
 #[test]
-fn the_latest_issue_counts_closed_ones_and_is_0_without_issues() {
-    for (listed, latest) in [
-        (issues(42, 1), 42),
-        (vec![], 0),
-        (with_moved(42, 3, 43, 3), 43),
-        (with_moved(500, 300, 501, 300), 501),
-        (issues(5000, 1500), 5000),
+fn the_newest_issues_have_closed_ones_and_start_with_the_largest_number() {
+    let mut mixed = issues(7, 3);
+    mixed[1]["state"] = "CLOSED".into();
+    let fx = Fixture::listing("all", &mixed);
+    let newest = fx.gh().newest_issues(REPO, &ample()).unwrap();
+    let newest: Vec<_> = newest.iter().map(|it| (it.number, it.open)).collect();
+    assert_eq!(newest, [(7, true), (6, false), (5, true)]);
+
+    for (listed, latest, count) in [
+        (issues(42, 1), Some(42), 1),
+        (vec![], None, 0),
+        (with_moved(42, 3, 43, 3), Some(43), 4),
+        (with_moved(500, 300, 501, 300), Some(501), 301),
+        (issues(5000, 1500), Some(5000), 1000),
     ] {
         let fx = Fixture::listing("all", &listed);
-        assert_eq!(fx.gh().latest_issue(REPO, &ample()), Ok(latest));
+        let newest = numbers(fx.gh().newest_issues(REPO, &ample()).unwrap());
+        assert_eq!((newest.first().copied(), newest.len()), (latest, count));
         assert!(fx.read("bin/gh.args").contains("\n--limit=1000\n"));
     }
 }
@@ -237,6 +247,7 @@ fn an_answer_in_another_form_is_a_failure() {
         with("author", Value::Null),
         with("labels", json!([{}])),
         with("title", Value::Null),
+        with("state", json!("MERGED")),
     ];
     for time in [
         "2026-12-27",
@@ -248,7 +259,15 @@ fn an_answer_in_another_form_is_a_failure() {
     ] {
         answers.push(with("createdAt", time.into()));
     }
-    for field in ["number", "url", "title", "author", "labels", "createdAt"] {
+    for field in [
+        "number",
+        "url",
+        "title",
+        "author",
+        "labels",
+        "createdAt",
+        "state",
+    ] {
         let mut missing = issue(42);
         missing.as_object_mut().unwrap().remove(field);
         answers.push(json!([missing]).to_string());
