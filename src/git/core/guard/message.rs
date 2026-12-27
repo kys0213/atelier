@@ -253,8 +253,11 @@ fn quoted(path: &Path) -> Option<String> {
 /// Characters that move the text around them or that nobody sees.
 fn is_misleading(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}')
-        || matches!(c, '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}')
+        || matches!(
+            c,
+            '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{3164}' | '\u{feff}'
+        )
 }
 
 /// `None` when no single quoted line registers this folder alone: git reads a
@@ -356,7 +359,8 @@ mod tests {
     fn a_name_that_looks_different_on_the_screen_gets_no_command() {
         let hidden = "\n\r\t\u{1b}\u{7f}\u{85}\u{61c}\u{200b}\u{200c}\u{200d}\u{200e}\u{200f}\
                       \u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2060}\
-                      \u{2066}\u{2067}\u{2068}\u{2069}\u{feff}";
+                      \u{2066}\u{2067}\u{2068}\u{2069}\u{feff}\
+                      \u{ad}\u{2028}\u{2029}\u{3164}";
         for hidden in hidden.chars() {
             let path = format!("/r/a{hidden}b");
             for lines in [closed_by_another_owner(&path), broken_ref(&path)] {

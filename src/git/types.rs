@@ -331,6 +331,8 @@ pub struct GuardSetupOutput {
     /// Commands in the settings file that run a guard in a way atelier did not write.
     pub left_as_is: Vec<String>,
     pub elsewhere: Vec<OtherSettings>,
+    /// In the settings file afterwards and in the others.
+    pub invalid_timeouts: Vec<InvalidTimeout>,
     pub dry_run: bool,
 }
 
@@ -341,6 +343,16 @@ pub struct GuardChange {
     pub matcher: Option<String>,
     pub before: Option<Value>,
     pub after: Option<Value>,
+}
+
+/// A guard whose `timeout` is not a number above 0. Claude Code applies nothing
+/// in a settings file with one, the other hooks included.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InvalidTimeout {
+    pub settings_path: String,
+    pub command: String,
+    pub timeout: Value,
 }
 
 /// Another settings file with guards that are not in the current form.
