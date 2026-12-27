@@ -45,6 +45,7 @@ beforeEach(() => {
     mkdirSync(dirname(join(plugin, file)), { recursive: true })
     copyFileSync(join(PLUGIN_SRC, file), join(plugin, file))
   }
+  mkdirSync(join(plugin, 'cli'))
   mkdirSync(home)
   mkdirSync(fakeBin)
   cargoBuilds(versionScript(PLUGIN_VERSION))
