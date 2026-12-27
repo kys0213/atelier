@@ -6,7 +6,8 @@ import tempfile
 from pathlib import Path
 
 from common import (
-    SUMS, Version, assets, gh, git, list_releases, published, releases_of, run_script, say, version_of_tag,
+    SUMS, Version, assets, gh, git, is_version_tag, list_releases, published, releases_of, run_script, say,
+    version_of_tag,
 )
 from package import checksums
 
@@ -72,7 +73,8 @@ def check_attestations(folder, repo, run_sha):
 
 
 def is_latest(version, releases):
-    stable = [version_of_tag(r["tag_name"]) for r in published(releases) if not r["prerelease"]]
+    tags = [release["tag_name"] for release in published(releases) if not release["prerelease"]]
+    stable = [version_of_tag(tag) for tag in tags if is_version_tag(tag)]
     return not version.prerelease and all(version > other for other in stable)
 
 

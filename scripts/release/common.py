@@ -71,13 +71,20 @@ def version_of_tag(tag):
     return Version.parse(tag.removeprefix("v"))
 
 
+def is_version_tag(tag):
+    return tag.startswith("v") and VERSION.fullmatch(tag.removeprefix("v")) is not None
+
+
 def published(releases):
     return [release for release in releases if not release["draft"]]
 
 
+def list_all(path):
+    return [item for page in json.loads(gh("api", "--paginate", "--slurp", path)) for item in page]
+
+
 def list_releases(repo):
-    pages = json.loads(gh("api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"))
-    return [release for page in pages for release in page]
+    return list_all(f"repos/{repo}/releases?per_page=100")
 
 
 def releases_of(releases, version):

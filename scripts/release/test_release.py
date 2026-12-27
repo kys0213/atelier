@@ -16,6 +16,7 @@ from common import Version, assets  # noqa: E402
 
 REPO = "someone/atelier"
 ZERO = "0" * 40
+RUN_SHA = "a" * 40
 MAC, LINUX = "aarch64-apple-darwin", "x86_64-unknown-linux-musl"
 
 
@@ -38,8 +39,15 @@ class ReleaseTest(unittest.TestCase):
             "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com",
             "PYTHONDONTWRITEBYTECODE": "1",
             "FAKE_GH": str(self.home),
+            "FAKE_GH_ATTESTATION": json.dumps({
+                "--repo": REPO,
+                "--signer-workflow": f"{REPO}/.github/workflows/release.yml",
+                "--source-ref": "refs/heads/main",
+                "--source-digest": RUN_SHA,
+            }),
         }
         self.set_releases()
+        self.set_pulls()
         self.git("init", "-q", "--bare", self.home / "origin.git", cwd=self.home)
         self.git("init", "-q", "-b", "main", self.repo, cwd=self.home)
         self.git("remote", "add", "origin", self.home / "origin.git")
@@ -73,6 +81,9 @@ class ReleaseTest(unittest.TestCase):
 
     def set_releases(self, *releases):
         (self.home / "releases.json").write_text(json.dumps(releases))
+
+    def set_pulls(self, *pulls):
+        (self.home / "pulls.json").write_text(json.dumps(pulls))
 
     def releases(self):
         return json.loads((self.home / "releases.json").read_text())
@@ -393,8 +404,8 @@ class Package(ReleaseTest):
         self.passes("package.py", "assemble", "--archives", "dist", "--dir", "all")
         self.assertEqual({f.name for f in (self.repo / "all").iterdir()}, {asset.name for asset in assets()})
         listed = [line.split()[1] for line in (self.repo / "all" / "SHA256SUMS").read_text().splitlines()]
-        self.assertEqual(listed, [f"atelier-{LINUX}.tar.gz", f"atelier-{MAC}.tar.gz", "install.sh"])
-        self.assertEqual(self.outputs["attest"].splitlines(), [f"all/{name}" for name in (*listed, "SHA256SUMS")])
+        self.assertEqual(listed, [f"atelier-{LINUX}.tar.gz", f"atelier-{MAC}.tar.gz", "install.sh", "THIRD-PARTY-LICENSES.md"])
+        self.assertEqual(self.outputs["attest"].splitlines(), [f"all/{name}" for name in (*listed[:3], "SHA256SUMS")])
 
     def test_does_not_assemble_without_an_archive(self):
         self.build(MAC)
@@ -420,7 +431,7 @@ class Publish(ReleaseTest):
         self.passes(*self.step("draft", "--dir", self.dist, version=version))
 
     def publish(self, version="1.0.0"):
-        return self.step("publish", "--run-sha", self.sha, version=version)
+        return self.step("publish", "--run-sha", RUN_SHA, version=version)
 
     def uploaded(self, name):
         return self.home / "assets" / "v1.0.0" / name
@@ -436,6 +447,7 @@ class Publish(ReleaseTest):
 
     def test_publishes_a_release_candidate_as_a_prerelease(self):
         self.draft("1.0.0-rc.1")
+        self.assertEqual(self.releases(), [{"tag_name": "v1.0.0-rc.1", "draft": True, "prerelease": True}])
         self.passes(*self.publish("1.0.0-rc.1"))
         self.assertEqual(self.releases(), [{"tag_name": "v1.0.0-rc.1", "draft": False, "prerelease": True, "latest": False}])
 
@@ -444,6 +456,19 @@ class Publish(ReleaseTest):
         self.draft()
         self.passes(*self.publish())
         self.assertFalse(self.releases()[1]["latest"])
+
+    def test_a_published_release_that_is_not_a_version_does_not_count_for_latest(self):
+        others = [{"tag_name": tag, "draft": False, "prerelease": False} for tag in ("nightly", "2.0.0", "vnext")]
+        self.set_releases(*others)
+        self.draft()
+        self.passes(*self.publish())
+        self.assertTrue(self.releases()[-1]["latest"])
+
+    def test_does_not_choose_between_two_drafts(self):
+        self.tag("1.0.0")
+        self.set_releases(*[{"tag_name": "v1.0.0", "draft": True, "prerelease": False}] * 2)
+        self.fails("v1.0.0 has 2 drafts", *self.step("draft", "--dir", self.dist))
+        self.assertEqual(self.writes(), [])
 
     def test_keeps_a_tag_at_the_same_commit(self):
         self.tag("1.0.0")
@@ -483,10 +508,10 @@ class Publish(ReleaseTest):
     def test_does_not_publish_a_file_with_another_hash(self):
         self.draft()
         for asset in assets():
-            if asset.checksum or asset.name == "SHA256SUMS":
-                with self.subTest(asset.name):
+            for text in ("changed", ""):
+                with self.subTest(asset.name, text=text):
                     content = self.uploaded(asset.name).read_bytes()
-                    self.uploaded(asset.name).write_text("changed")
+                    self.uploaded(asset.name).write_text(text)
                     self.fails("does not match the files", *self.publish())
                     self.assert_still_a_draft()
                     self.uploaded(asset.name).write_bytes(content)
