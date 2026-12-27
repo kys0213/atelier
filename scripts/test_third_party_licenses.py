@@ -37,6 +37,53 @@ class LicenseFiles(unittest.TestCase):
         self.assertEqual(self.found("src/license.rs", "src/licenses/mod.rs", "tests/LICENSE", "src/testdata/COPYING"), [])
 
 
+class LibraryNotices(unittest.TestCase):
+    PAGE = """<h2 id="short-version">Short</h2>
+        <p><b>License:</b> Apache-2.0 OR MIT</p>
+        <p><b>License:</b> BSD-2-Clause AND (Apache-2.0 OR MIT)</p>
+        <h2 id="out-of-tree-dependencies">Out</h2>
+        <h3>\N{PACKAGE} wasi-0.11.1+wasi-p1</h3>
+        <p><b>URL:</b> <a href="https://example.com/wasi">x</a></p>
+        <p><b>License:</b> MIT</p>
+        <details><summary><code>LICENSE</code></summary><pre>
+  Copyright &#60;someone&#62;
+    </pre></details>"""
+
+    def test_reads_the_library_and_its_dependencies(self):
+        own, crates = licenses.split_library_notices(self.PAGE)
+        self.assertEqual(licenses.license_ids(own), ["Apache-2.0", "BSD-2-Clause", "MIT"])
+        self.assertEqual(crates, [{
+            "name": "wasi",
+            "version": "0.11.1+wasi-p1",
+            "license": "MIT",
+            "source": "https://example.com/wasi",
+            "texts": [("LICENSE", "  Copyright <someone>")],
+        }])
+
+    def test_rejects_a_notice_it_cannot_read(self):
+        with self.assertRaises(SystemExit):
+            licenses.split_library_notices(self.PAGE.replace("<summary>", "<summary open>"))
+
+    def test_leaves_out_only_the_crates_for_other_platforms(self):
+        names = ["fortanix-sgx-abi", "gimli", "r-efi", "r-efi-alloc", "vex-sdk", "windows-sys"]
+        crates = [{"name": name, "version": "1.0.0", "texts": [("LICENSE", "text")]} for name in names]
+        self.assertEqual([crate["name"] for crate in licenses.for_our_platforms(crates)], ["gimli", "windows-sys"])
+
+    def test_rejects_an_exclusion_that_is_no_longer_listed(self):
+        crates = [{"name": name, "version": "1.0.0", "texts": []} for name in ("fortanix-sgx-abi", "r-efi", "vex-sdk")]
+        with self.assertRaisesRegex(SystemExit, "no longer lists r-efi-alloc;"):
+            licenses.for_our_platforms(crates)
+
+    def test_rejects_a_crate_without_a_text(self):
+        names = [*licenses.OTHER_PLATFORM_CRATES, "gimli"]
+        with self.assertRaisesRegex(SystemExit, "no license text for gimli"):
+            licenses.for_our_platforms([{"name": name, "version": "1.0.0", "texts": []} for name in names])
+
+    def test_rejects_another_toolchain(self):
+        with self.assertRaises(SystemExit):
+            licenses.toolchain_notices("0.0.0")
+
+
 class Check(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -53,6 +100,11 @@ class Check(unittest.TestCase):
         self.check(self.committed)
         with self.assertRaises(SystemExit):
             self.check(without_section(self.committed, r"regex-syntax \S+ \(`src/unicode_tables/LICENSE-UNICODE`\)"))
+
+    def test_fails_without_the_standard_library_notices(self):
+        for label in (r"Rust standard library \S+ \(`COPYRIGHT-library.html`\)", r"gimli \S+ \(`LICENSE-MIT`\)"):
+            with self.subTest(label), self.assertRaises(SystemExit):
+                self.check(without_section(self.committed, label))
 
 
 if __name__ == "__main__":
