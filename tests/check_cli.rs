@@ -418,20 +418,25 @@ fn a_repo_with_more_than_1000_open_issues_fails_alone_and_can_be_left_out() {
     assert_eq!(told.len(), 2, "{}", run.stderr);
     let atelier = Path::new(env!("CARGO_BIN_EXE_atelier")).parent().unwrap();
     let path = format!("{}:/usr/bin:/bin", atelier.display());
+    let follow = |line: &str, advice: usize| {
+        let command = line.split('`').nth(2 * advice + 1).unwrap();
+        let mut shell = Command::new("/bin/sh");
+        shell.args(["-c", command]).env("HOME", home.at(""));
+        let ran = shell.env("PATH", &path).output().unwrap();
+        assert!(ran.status.success(), "{command}");
+    };
     for (line, repo) in told.iter().zip(["Example-Org/Big", "example-org/big-too"]) {
         assert!(line.contains(repo) && line.contains("1,000건"), "{line}");
         assert!(line.contains("1.0에서는 지원하지 않습니다"), "{line}");
-        let advised = line.split('`').nth(1).unwrap();
-        let ran = Command::new("/bin/sh")
-            .args(["-c", advised])
-            .env("HOME", home.at(""))
-            .env("PATH", &path)
-            .status();
-        assert!(ran.unwrap().success(), "{advised}");
+        follow(line, 0);
     }
-    let config: Value =
-        serde_json::from_slice(&fs::read(home.at(".atelier/config.json")).unwrap()).unwrap();
-    assert_eq!(config["repos"], json!([APP]));
+    let repos = || {
+        let config = fs::read(home.at(".atelier/config.json")).unwrap();
+        serde_json::from_slice::<Value>(&config).unwrap()["repos"].take()
+    };
+    assert_eq!(repos(), json!([APP]));
+    follow(told[0], 1);
+    assert_eq!(repos(), Value::Null);
 }
 
 #[test]
