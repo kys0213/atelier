@@ -4,62 +4,202 @@
     "version": "0.25.1",
     "license": "Apache-2.0 OR MIT",
     "source": "https://crates.io/crates/addr2line/0.25.1",
-    "binaries": "macOS, Linux"
+    "binaries": "macOS, Linux",
+    "files": {
+      "LICENSE-APACHE": {
+        "source": "https://static.crates.io/crates/addr2line/addr2line-0.25.1.crate",
+        "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+      },
+      "LICENSE-MIT": {
+        "source": "https://static.crates.io/crates/addr2line/addr2line-0.25.1.crate",
+        "sha256": "e99d88d232bf57d70f0fb87f6b496d44b6653f99f8a63d250a54c61ea4bcde40"
+      }
+    }
   },
   {
     "name": "adler2",
     "version": "2.0.1",
     "license": "0BSD OR MIT OR Apache-2.0",
     "source": "https://crates.io/crates/adler2/2.0.1",
-    "binaries": "macOS, Linux"
+    "binaries": "macOS, Linux",
+    "files": {
+      "LICENSE-0BSD": {
+        "source": "https://static.crates.io/crates/adler2/adler2-2.0.1.crate",
+        "sha256": "861399f8c21c042b110517e76dc6b63a2b334276c8cf17412fc3c8908ca8dc17"
+      },
+      "LICENSE-APACHE": {
+        "source": "https://static.crates.io/crates/adler2/adler2-2.0.1.crate",
+        "sha256": "8ada45cd9f843acf64e4722ae262c622a2b3b3007c7310ef36ac1061a30f6adb"
+      },
+      "LICENSE-MIT": {
+        "source": "https://static.crates.io/crates/adler2/adler2-2.0.1.crate",
+        "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+      }
+    }
   },
   {
     "name": "compiler-rt",
     "version": "21.1.8",
     "license": "Apache-2.0 WITH LLVM-exception AND (NCSA OR MIT)",
     "source": "https://github.com/rust-lang/llvm-project/tree/85a90d119deb25b518867cd37d62c7b93b575a6f/compiler-rt",
-    "binaries": "macOS, Linux"
+    "binaries": "macOS, Linux",
+    "files": {
+      "LICENSE.TXT": {
+        "source": "https://raw.githubusercontent.com/rust-lang/llvm-project/85a90d119deb25b518867cd37d62c7b93b575a6f/compiler-rt/LICENSE.TXT",
+        "sha256": "1a8f1058753f1ba890de984e48f0242a3a5c29a6a8f2ed9fd813f36985387e8d"
+      }
+    }
   },
   {
     "name": "compiler_builtins",
     "version": "0.1.160",
     "license": "MIT AND Apache-2.0 WITH LLVM-exception AND (MIT OR Apache-2.0)",
     "source": "https://github.com/rust-lang/rust/tree/1.93.1/library/compiler-builtins",
-    "binaries": "macOS, Linux"
+    "binaries": "macOS, Linux",
+    "files": {
+      "LICENSE.txt": {
+        "source": "https://raw.githubusercontent.com/rust-lang/rust/01f6ddf7588f42ae2d7eb0a2f21d44e8e96674cf/library/compiler-builtins/LICENSE.txt",
+        "sha256": "ab6eec6caf0fa5775e411c7a8bc6a45c4ef2956b0980b157ab74fc5cd62a928b"
+      },
+      "libm/LICENSE.txt": {
+        "source": "https://raw.githubusercontent.com/rust-lang/rust/01f6ddf7588f42ae2d7eb0a2f21d44e8e96674cf/library/compiler-builtins/libm/LICENSE.txt",
+        "sha256": "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7"
+      }
+    }
+  },
+  {
+    "name": "core-slice-memchr",
+    "version": "1.93.1",
+    "license": "(Unlicense OR MIT) AND (Apache-2.0 OR MIT)",
+    "source": "https://github.com/rust-lang/rust/blob/1.93.1/library/core/src/slice/memchr.rs",
+    "binaries": "macOS, Linux",
+    "files": {
+      "COPYING": {
+        "source": "https://static.crates.io/crates/memchr/memchr-0.1.7.crate",
+        "sha256": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f"
+      },
+      "LICENSE-MIT": {
+        "source": "https://static.crates.io/crates/memchr/memchr-0.1.7.crate",
+        "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f"
+      },
+      "UNLICENSE": {
+        "source": "https://static.crates.io/crates/memchr/memchr-0.1.7.crate",
+        "sha256": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c"
+      },
+      "memchr.rs": {
+        "source": "https://raw.githubusercontent.com/rust-lang/rust/01f6ddf7588f42ae2d7eb0a2f21d44e8e96674cf/library/core/src/slice/memchr.rs",
+        "sha256": "c2bc761de734a9e25e02b45b199be8ec4cf3d8730da70b0d6847e4a02745eae7"
+      }
+    }
+  },
+  {
+    "name": "core-str-pattern",
+    "version": "1.93.1",
+    "license": "(Unlicense OR MIT) AND (Apache-2.0 OR MIT)",
+    "source": "https://github.com/rust-lang/rust/blob/1.93.1/library/core/src/str/pattern.rs",
+    "binaries": "Linux",
+    "files": {
+      "COPYING": {
+        "source": "https://raw.githubusercontent.com/BurntSushi/memchr/8037d11b4357b0f07be2bb66dc2659d9cf28ad32/COPYING",
+        "sha256": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f"
+      },
+      "LICENSE-MIT": {
+        "source": "https://raw.githubusercontent.com/BurntSushi/memchr/8037d11b4357b0f07be2bb66dc2659d9cf28ad32/LICENSE-MIT",
+        "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f"
+      },
+      "UNLICENSE": {
+        "source": "https://raw.githubusercontent.com/BurntSushi/memchr/8037d11b4357b0f07be2bb66dc2659d9cf28ad32/UNLICENSE",
+        "sha256": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c"
+      }
+    }
   },
   {
     "name": "libunwind",
     "version": "21.1.8",
     "license": "Apache-2.0 WITH LLVM-exception AND (NCSA OR MIT)",
     "source": "https://github.com/rust-lang/llvm-project/tree/85a90d119deb25b518867cd37d62c7b93b575a6f/libunwind",
-    "binaries": "Linux"
+    "binaries": "Linux",
+    "files": {
+      "LICENSE.TXT": {
+        "source": "https://raw.githubusercontent.com/rust-lang/llvm-project/85a90d119deb25b518867cd37d62c7b93b575a6f/libunwind/LICENSE.TXT",
+        "sha256": "b5efebcaca80879234098e52d1725e6d9eb8fb96a19fce625d39184b705f7b6d"
+      }
+    }
   },
   {
     "name": "memchr",
     "version": "2.7.6",
     "license": "Unlicense OR MIT",
     "source": "https://crates.io/crates/memchr/2.7.6",
-    "binaries": "macOS, Linux"
+    "binaries": "macOS, Linux",
+    "files": {
+      "COPYING": {
+        "source": "https://static.crates.io/crates/memchr/memchr-2.7.6.crate",
+        "sha256": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f"
+      },
+      "LICENSE-MIT": {
+        "source": "https://static.crates.io/crates/memchr/memchr-2.7.6.crate",
+        "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f"
+      },
+      "UNLICENSE": {
+        "source": "https://static.crates.io/crates/memchr/memchr-2.7.6.crate",
+        "sha256": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c"
+      }
+    }
   },
   {
     "name": "miniz_oxide",
     "version": "0.8.9",
     "license": "MIT OR Zlib OR Apache-2.0",
     "source": "https://crates.io/crates/miniz_oxide/0.8.9",
-    "binaries": "macOS, Linux"
+    "binaries": "macOS, Linux",
+    "files": {
+      "LICENSE": {
+        "source": "https://static.crates.io/crates/miniz_oxide/miniz_oxide-0.8.9.crate",
+        "sha256": "4108245a1f2df9d4e94df8abed5b4ba0759bb2f9b40a6b939f1be141077ae50b"
+      },
+      "LICENSE-APACHE.md": {
+        "source": "https://static.crates.io/crates/miniz_oxide/miniz_oxide-0.8.9.crate",
+        "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
+      },
+      "LICENSE-MIT.md": {
+        "source": "https://static.crates.io/crates/miniz_oxide/miniz_oxide-0.8.9.crate",
+        "sha256": "799e9ca9d179295ef372f25d3769cdda7d25bb2668add6a6a1e22d1e4c678b8d"
+      },
+      "LICENSE-ZLIB.md": {
+        "source": "https://static.crates.io/crates/miniz_oxide/miniz_oxide-0.8.9.crate",
+        "sha256": "0a54e647fe54104658b5e563c04c6f9edf251710e47bce692e0bd990a4ddaa39"
+      }
+    }
   },
   {
     "name": "musl",
     "version": "1.2.5",
     "license": "MIT",
     "source": "https://musl.libc.org/releases/musl-1.2.5.tar.gz",
-    "binaries": "Linux"
+    "binaries": "Linux",
+    "files": {
+      "COPYRIGHT": {
+        "source": "https://musl.libc.org/releases/musl-1.2.5.tar.gz",
+        "sha256": "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af"
+      }
+    }
   },
   {
     "name": "object",
     "version": "0.37.3",
     "license": "Apache-2.0 OR MIT",
     "source": "https://crates.io/crates/object/0.37.3",
-    "binaries": "macOS, Linux"
+    "binaries": "macOS, Linux",
+    "files": {
+      "LICENSE-APACHE": {
+        "source": "https://static.crates.io/crates/object/object-0.37.3.crate",
+        "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+      },
+      "LICENSE-MIT": {
+        "source": "https://static.crates.io/crates/object/object-0.37.3.crate",
+        "sha256": "0b74dfa0bcee5c420c6b7f67b4b2658f9ab8388c97b8e733975f2cecbdd668a6"
+      }
+    }
   }
 ]

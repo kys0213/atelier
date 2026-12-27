@@ -8,7 +8,7 @@ use clap::Parser;
 #[command(
     name = "atelier",
     version,
-    about = "Unified development workflow CLI (config, drift, code-style, git, session, orchestrator)"
+    about = "Unified development workflow CLI (config, drift, code-style, git, session, orchestrator, status)"
 )]
 pub struct AtelierCli {
     #[command(subcommand)]
@@ -59,6 +59,13 @@ pub enum AtelierCommand {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Report whether an old atelier plugin can overwrite this CLI
+    #[command(disable_help_flag = true)]
+    Status {
+        /// Arguments forwarded verbatim to the status subsystem
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
 }
 
 /// Returns the process exit code of the selected subsystem.
@@ -88,6 +95,10 @@ pub fn run() -> i32 {
         AtelierCommand::Orchestrator { args } => {
             let argv = std::iter::once("orchestrator".to_string()).chain(args);
             crate::orchestrator::run_from(argv)
+        }
+        AtelierCommand::Status { args } => {
+            let argv = std::iter::once("status".to_string()).chain(args);
+            crate::status::run_from(argv)
         }
     }
 }

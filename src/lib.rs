@@ -6,3 +6,4 @@ pub mod git;
 pub mod orchestrator;
 pub mod session;
 pub mod shared;
+pub mod status;
