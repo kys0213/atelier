@@ -16,6 +16,7 @@ use std::io;
     name = "check",
     version,
     about = "Find work without an AI agent (exit 0: work waits, 1: no change, 2 or more: failure)",
+    after_help = "Limits:\n  A GitHub repo with more than 1000 open issues is not supported in 1.0. It fails with too_many_issues, and the other repos are still checked.",
     arg_required_else_help = true
 )]
 struct Cli {
@@ -124,7 +125,7 @@ impl Session<'_> {
     }
 
     fn tell_failure(&self, unit: &Unit, code: &str, output: &mut Output) {
-        let hint = hint(code, self.checks.job);
+        let hint = hint(code, self.checks.job, unit.scope.unit());
         output.say(&format!("실패: {} ({code}): {hint}", unit.label));
     }
 

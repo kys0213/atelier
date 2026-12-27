@@ -122,6 +122,13 @@ fn broken() -> Result<Scan, Failure> {
     })
 }
 
+fn failure(code: &str) -> Failure {
+    Failure {
+        code: code.to_string(),
+        class: Class::Transient,
+    }
+}
+
 struct Fixture {
     _home: TempDir,
     ledger: Document,
@@ -394,6 +401,98 @@ fn units_left_when_the_time_ends_come_first_in_the_next_round() {
     assert_eq!(rule.asked.borrow()[0], units[2]);
 }
 
+/// Runs rounds in which the units take `seconds`, and fail when they do not get
+/// that much. A unit never gets more than 20 seconds.
+fn read_in_rounds(seconds: &[u64], rounds: usize) -> Vec<Vec<String>> {
+    let fx = Fixture::new();
+    let names: Vec<_> = (0..seconds.len())
+        .map(|index| format!("example-org/{index}"))
+        .collect();
+    let units: Vec<_> = names.iter().map(String::as_str).collect();
+    let read = RefCell::new(Vec::new());
+    let rule = FakeRule::new(&units, |unit, context| {
+        let index = units.iter().position(|name| *name == unit).unwrap();
+        let limit = context.deadline.remaining().unwrap().as_secs().min(20);
+        fx.clock.advance(seconds[index].min(limit));
+        if seconds[index] > limit {
+            return Err(failure("timeout"));
+        }
+        read.borrow_mut().push(unit.to_string());
+        holds(&[])
+    });
+    let round = |_| {
+        fx.finish(&rule);
+        read.take()
+    };
+    (0..rounds).map(round).collect()
+}
+
+#[test]
+fn a_unit_that_the_end_of_the_time_cut_off_keeps_its_turn() {
+    let fx = Fixture::new();
+    let units = ["example-org/a", "example-org/b"];
+    let rule = FakeRule::new(&units, |unit, _| {
+        if unit == units[0] {
+            fx.clock.advance(40);
+            return holds(&[]);
+        }
+        fx.clock.advance(5);
+        Err(failure("timeout"))
+    });
+    assert_eq!(fx.finish(&rule).0, 5);
+    let document = fx.json();
+    let fail = &at(&document, units[1])["fail"];
+    assert_eq!(
+        (&fail["code"], &fail["class"]),
+        (&json!("budget_exhausted"), &json!("transient"))
+    );
+
+    rule.asked.borrow_mut().clear();
+    assert_eq!(fx.finish(&rule).0, 5);
+    assert_eq!(*rule.asked.borrow(), [units[1], units[0]]);
+}
+
+#[test]
+fn every_unit_is_read_within_two_rounds() {
+    let read = read_in_rounds(&[8; 6], 4);
+    for pair in read.windows(2) {
+        let mut both = pair.concat();
+        both.sort();
+        both.dedup();
+        assert_eq!(both.len(), 6, "{read:?}");
+    }
+}
+
+#[test]
+fn units_that_always_take_too_long_do_not_hold_up_the_others() {
+    for slow in 1..=3 {
+        let mut seconds = vec![60; slow];
+        seconds.extend([8; 5]);
+        let read = read_in_rounds(&seconds, 12);
+        for unit in slow..seconds.len() {
+            let name = format!("example-org/{unit}");
+            let times = read.iter().filter(|round| round.contains(&name)).count();
+            assert!(times >= 4, "{name} {times} {read:?}");
+        }
+    }
+}
+
+#[test]
+fn a_unit_that_uses_all_the_time_gives_up_its_turn() {
+    let fx = Fixture::new();
+    let units = ["example-org/a", "example-org/b"];
+    let rule = FakeRule::new(&units, |unit, _| {
+        if unit == units[0] {
+            fx.clock.advance(45);
+            return Err(failure("timeout"));
+        }
+        holds(&["k"])
+    });
+    assert_eq!(fx.finish(&rule).0, 5);
+    assert_eq!(at(&fx.json(), units[0])["fail"]["code"], "timeout");
+    assert_eq!(fx.finish(&rule).0, 0);
+}
+
 #[test]
 fn a_rule_is_told_how_much_time_is_left() {
     let fx = Fixture::new();
@@ -513,6 +612,19 @@ fn a_panic_fails_its_unit_and_the_others_are_read() {
         let items = at(&document, OTHER)["items"].as_object().unwrap();
         assert_eq!(items.len(), keys.len());
     }
+}
+
+#[test]
+fn a_panic_is_not_put_down_to_the_end_of_the_time() {
+    let fx = Fixture::new();
+    let rule = FakeRule::new(&[APP, OTHER], |unit, _| {
+        fx.clock.advance(23);
+        assert_ne!(unit, OTHER, "a mistake in the rule");
+        holds(&[])
+    });
+    assert_eq!(fx.finish(&rule).0, 5);
+    let fail = json!({"code": "internal_error", "class": "fix", "since": NOW + 46, "count": 1});
+    assert_eq!(at(&fx.json(), OTHER)["fail"], fail);
 }
 
 #[test]

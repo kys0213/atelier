@@ -186,7 +186,7 @@ impl Runner<'_> {
                 self.context(&deadline)
                     .and_then(|context| {
                         let rule = self.rule_of(scope);
-                        unless_it_panics(|| rule.baseline(scope.id().unit(), &context))
+                        unless_it_panics(|| rule.baseline(scope.id().unit(), &context))?
                     })
                     .map_or_else(BaselineRead::Failed, BaselineRead::Read)
             };
@@ -213,12 +213,24 @@ impl Runner<'_> {
 
     fn read(&self, ticket: &Ticket) -> BTreeMap<ScopeId, Outcome> {
         let deadline = Deadline::after(BUDGET, self.clock);
+        let mut had_all_the_time = true;
         let scopes = ticket.scopes().iter();
-        let outcomes = scopes.map(|scope| (scope.id().clone(), self.read_scope(scope, &deadline)));
+        let outcomes = scopes.map(|scope| {
+            let outcome = self.read_scope(scope, &deadline, &mut had_all_the_time);
+            (scope.id().clone(), outcome)
+        });
         outcomes.collect()
     }
 
-    fn read_scope(&self, scope: &TicketScope, deadline: &Deadline) -> Outcome {
+    /// A scope that failed when the time ended keeps its turn, unless it
+    /// `had_all_the_time`: it would take the time of the others in every round.
+    /// A panic is never put down to the time.
+    fn read_scope(
+        &self,
+        scope: &TicketScope,
+        deadline: &Deadline,
+        had_all_the_time: &mut bool,
+    ) -> Outcome {
         let rule = self.rule_of(scope);
         if rule.needs_baseline() && !scope.has_baseline() {
             return Outcome::Failed(failure("baseline_required", Class::Fix));
@@ -227,9 +239,14 @@ impl Runner<'_> {
             Ok(context) => context,
             Err(failure) => return Outcome::NotTried(failure),
         };
+        let was_first = std::mem::replace(had_all_the_time, false);
         match unless_it_panics(|| rule.scan(scope.id().unit(), scope.memo(), &context)) {
-            Ok(scan) => Outcome::Complete(scan),
-            Err(failure) => Outcome::Failed(failure),
+            Err(Panicked) => Outcome::Failed(Panicked.into()),
+            Ok(Ok(scan)) => Outcome::Complete(scan),
+            Ok(Err(failure)) => match self.context(deadline) {
+                Err(out_of_time) if !was_first => Outcome::NotTried(out_of_time),
+                _ => Outcome::Failed(failure),
+            },
         }
     }
 
@@ -268,9 +285,17 @@ enum BaselineRead {
 
 /// A mistake in reading one unit, which text from outside can set off, does not
 /// stop the others.
-fn unless_it_panics<T>(ask: impl FnOnce() -> Result<T, Failure>) -> Result<T, Failure> {
-    let asked = catch_unwind(AssertUnwindSafe(ask));
-    asked.unwrap_or_else(|_| Err(failure("internal_error", Class::Fix)))
+/// atelier stopped in the middle of a unit.
+struct Panicked;
+
+impl From<Panicked> for Failure {
+    fn from(_: Panicked) -> Self {
+        failure("internal_error", Class::Fix)
+    }
+}
+
+fn unless_it_panics<T>(ask: impl FnOnce() -> T) -> Result<T, Panicked> {
+    catch_unwind(AssertUnwindSafe(ask)).map_err(|_| Panicked)
 }
 
 fn failure(code: &str, class: Class) -> Failure {
