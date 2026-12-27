@@ -3,6 +3,7 @@
 
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -11,6 +12,14 @@ pub const SCRIPT: &str = include_str!("../install.sh");
 pub const LINUX_ASSET: &str = "atelier-x86_64-unknown-linux-musl.tar.gz";
 pub const MAC_ASSET: &str = "atelier-aarch64-apple-darwin.tar.gz";
 pub const ORDER: &str = "0.68.1 이상";
+
+const HUP: i32 = 1;
+const INT: i32 = 2;
+const TERM: i32 = 15;
+
+extern "C" {
+    fn signal(number: i32, handler: usize) -> usize;
+}
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const TOOLS: &[&str] = &[
@@ -349,8 +358,18 @@ impl Sandbox {
 
     pub fn start(&self, args: &[&str]) -> Installer {
         let output = self.root().join("stderr");
-        let mut child = self
-            .shell_command(args)
+        let mut command = self.shell_command(args);
+        // A shell cannot trap a signal that was ignored when it started, and a
+        // child inherits that from the test process. 0 is SIG_DFL.
+        unsafe {
+            command.pre_exec(|| {
+                for number in [HUP, INT, TERM] {
+                    signal(number, 0);
+                }
+                Ok(())
+            });
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(File::create(&output).unwrap())

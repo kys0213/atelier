@@ -2,7 +2,7 @@ mod install_fake_release;
 
 use install_fake_release::*;
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::process::Command;
 
 const NO_GH: &str = "attestation 은 확인하지 않았습니다: `gh` 가 없습니다.";
@@ -31,6 +31,8 @@ fn installs_the_latest_version_into_an_empty_home() {
         out.shows("status of 1.2.3");
         assert_eq!(s.installed(), "atelier 1.2.3\n");
         assert_eq!(s.files(), ["atelier"]);
+        let mode = fs::metadata(s.dest()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
         assert_eq!(
             s.requests(),
             [
@@ -214,6 +216,19 @@ fn removes_the_file_that_mv_put_into_a_directory_made_meanwhile() {
 }
 
 #[test]
+fn does_not_move_anything_when_a_directory_appeared_during_the_download() {
+    in_each_shell(|s| {
+        s.publish_latest("1.0.0");
+        s.during_download("SHA256SUMS", "mkdir \"$HOME/.local/bin/atelier\"\n");
+        s.command("mv", "echo moved >\"$root/moved\"\nexit 1");
+        s.fails(&[]).reports("폴더");
+        assert!(!s.root().join("moved").exists());
+        assert!(names(&s.dest()).is_empty());
+    });
+}
+
+
+#[test]
 fn replaces_a_link_to_a_file_but_not_the_file() {
     in_each_shell(|s| {
         s.publish_latest("1.0.0");
@@ -320,6 +335,28 @@ fn a_failed_attestation_changes_nothing() {
         s.command("gh", &gh(true, false));
     });
 }
+
+#[test]
+fn a_binary_is_never_run_before_its_attestation_is_verified() {
+    in_each_shell(|s| {
+        let trace = s.root().join("executed");
+        let binary = fake_atelier("1.0.0").replacen(
+            '\n',
+            &format!("\necho \"$1\" >>'{}'\n", trace.display()),
+            1,
+        );
+        s.publish_binary("1.0.0", LINUX_ASSET, &binary);
+
+        s.command("gh", &gh(true, false));
+        s.fails(&["1.0.0"]).reports("gh-detail");
+        assert!(!trace.exists());
+
+        s.command("gh", &gh(true, true));
+        s.succeeds(&["1.0.0"]);
+        assert!(trace.exists());
+    });
+}
+
 
 #[test]
 fn an_install_folder_that_cannot_be_made_is_an_error() {
