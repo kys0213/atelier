@@ -128,6 +128,7 @@ fn a_path_with_terminal_control_characters_is_escaped_and_not_in_a_command() {
         ("\n", "\\u{a}"),
         ("\u{9b}", "\\u{9b}"),
         ("\u{202e}", "\\u{202e}"),
+        ("\u{61c}", "\\u{61c}"),
     ] {
         let path = format!("/work/{control}x");
         report(&listing(json!([plugin_in("0.68.0", "project", &path)])))
