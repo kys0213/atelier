@@ -41,6 +41,7 @@ macOS arm64 와 Linux x86_64 에서 `~/.local/bin/atelier` 에 설치해요.
   curl -fsSL https://github.com/kys0213/atelier/releases/latest/download/install.sh | sh -s -- 1.0.0
   ```
 
+- **proxy**: `install.sh` 는 `~/.curlrc` 를 읽지 않아요. proxy 는 `HTTPS_PROXY` 환경 변수로 지정하세요.
 - **옛 플러그인 확인**: `atelier status` 가 갱신할 플러그인과 명령을 보여 줘요.
 - **제거**: `rm ~/.local/bin/atelier`
 
