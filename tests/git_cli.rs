@@ -285,11 +285,41 @@ fn a_linked_settings_file_stays_a_link_and_keeps_its_mode() {
 
 #[test]
 fn a_link_to_a_missing_settings_file_is_kept() {
+    let dotfiles = tempfile::TempDir::new().unwrap();
+    for target in [
+        std::path::Path::new("/nonexistent/settings.json"),
+        &dotfiles.path().join("settings.json"),
+    ] {
+        let (project, ok) =
+            register_over(|settings| std::os::unix::fs::symlink(target, settings).unwrap());
+        assert!(!ok, "{target:?}");
+        let link = project.path().join(".claude/settings.json");
+        assert_eq!(std::fs::read_link(&link).unwrap(), target);
+        atelier()
+            .args(["git", "hook", "list", "--project-dir"])
+            .arg(project.path())
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains(link.to_str().unwrap()));
+    }
+    assert_eq!(std::fs::read_dir(dotfiles.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_read_only_settings_file_is_kept() {
+    use std::os::unix::fs::PermissionsExt as _;
     let (project, ok) = register_over(|settings| {
-        std::os::unix::fs::symlink("/nonexistent/settings.json", settings).unwrap()
+        std::fs::write(settings, "{}").unwrap();
+        std::fs::set_permissions(settings, std::fs::Permissions::from_mode(0o444)).unwrap();
     });
-    assert!(!ok);
-    assert!(project.path().join(".claude/settings.json").is_symlink());
+    let settings = project.path().join(".claude/settings.json");
+    let is_root = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&settings)
+        .is_ok();
+    assert_eq!(ok, is_root);
+    let is_kept = std::fs::read_to_string(&settings).unwrap() == "{}";
+    assert_eq!(is_kept, !is_root);
 }
 
 #[test]
