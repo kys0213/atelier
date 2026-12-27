@@ -70,7 +70,7 @@ impl From<GhError> for Failure {
             GhError::Forbidden => "forbidden",
             GhError::IssuesDisabled => "issues_disabled",
             GhError::UnexpectedFormat => "unexpected_format",
-            GhError::Truncated => "truncated",
+            GhError::TooManyIssues => "too_many_issues",
             GhError::BudgetExhausted => "budget_exhausted",
             GhError::Unknown => "unknown",
         };
