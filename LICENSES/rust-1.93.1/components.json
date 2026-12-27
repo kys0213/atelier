@@ -68,6 +68,31 @@
     }
   },
   {
+    "name": "core-slice-memchr",
+    "version": "1.93.1",
+    "license": "(Unlicense OR MIT) AND (Apache-2.0 OR MIT)",
+    "source": "https://github.com/rust-lang/rust/blob/1.93.1/library/core/src/slice/memchr.rs",
+    "binaries": "macOS, Linux",
+    "files": {
+      "COPYING": {
+        "source": "https://static.crates.io/crates/memchr/memchr-0.1.7.crate",
+        "sha256": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f"
+      },
+      "LICENSE-MIT": {
+        "source": "https://static.crates.io/crates/memchr/memchr-0.1.7.crate",
+        "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f"
+      },
+      "UNLICENSE": {
+        "source": "https://static.crates.io/crates/memchr/memchr-0.1.7.crate",
+        "sha256": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c"
+      },
+      "memchr.rs": {
+        "source": "https://raw.githubusercontent.com/rust-lang/rust/01f6ddf7588f42ae2d7eb0a2f21d44e8e96674cf/library/core/src/slice/memchr.rs",
+        "sha256": "c2bc761de734a9e25e02b45b199be8ec4cf3d8730da70b0d6847e4a02745eae7"
+      }
+    }
+  },
+  {
     "name": "libunwind",
     "version": "21.1.8",
     "license": "Apache-2.0 WITH LLVM-exception AND (NCSA OR MIT)",

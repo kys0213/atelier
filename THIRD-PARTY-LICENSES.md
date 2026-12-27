@@ -107,6 +107,7 @@ Linked into the binary, but not listed in `COPYRIGHT-library.html`.
 | adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 | https://crates.io/crates/adler2/2.0.1 | macOS, Linux |
 | compiler-rt | 21.1.8 | Apache-2.0 WITH LLVM-exception AND (NCSA OR MIT) | https://github.com/rust-lang/llvm-project/tree/85a90d119deb25b518867cd37d62c7b93b575a6f/compiler-rt | macOS, Linux |
 | compiler_builtins | 0.1.160 | MIT AND Apache-2.0 WITH LLVM-exception AND (MIT OR Apache-2.0) | https://github.com/rust-lang/rust/tree/1.93.1/library/compiler-builtins | macOS, Linux |
+| core-slice-memchr | 1.93.1 | (Unlicense OR MIT) AND (Apache-2.0 OR MIT) | https://github.com/rust-lang/rust/blob/1.93.1/library/core/src/slice/memchr.rs | macOS, Linux |
 | libunwind | 21.1.8 | Apache-2.0 WITH LLVM-exception AND (NCSA OR MIT) | https://github.com/rust-lang/llvm-project/tree/85a90d119deb25b518867cd37d62c7b93b575a6f/libunwind | Linux |
 | memchr | 2.7.6 | Unlicense OR MIT | https://crates.io/crates/memchr/2.7.6 | macOS, Linux |
 | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 | https://crates.io/crates/miniz_oxide/0.8.9 | macOS, Linux |
@@ -576,7 +577,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ````
 
-## aho-corasick 1.1.4 (`COPYING`), jiff 0.2.28 (`COPYING`), memchr 2.8.1 (`COPYING`), memchr 2.7.6 (`COPYING`)
+## aho-corasick 1.1.4 (`COPYING`), jiff 0.2.28 (`COPYING`), memchr 2.8.1 (`COPYING`), core-slice-memchr 1.93.1 (`COPYING`), memchr 2.7.6 (`COPYING`)
 
 ````text
 This project is dual-licensed under the Unlicense and MIT licenses.
@@ -584,7 +585,7 @@ This project is dual-licensed under the Unlicense and MIT licenses.
 You may use this code under the terms of either license.
 ````
 
-## aho-corasick 1.1.4 (`LICENSE-MIT`), jiff 0.2.28 (`LICENSE-MIT`), memchr 2.8.1 (`LICENSE-MIT`), memchr 2.7.6 (`LICENSE-MIT`)
+## aho-corasick 1.1.4 (`LICENSE-MIT`), jiff 0.2.28 (`LICENSE-MIT`), memchr 2.8.1 (`LICENSE-MIT`), core-slice-memchr 1.93.1 (`LICENSE-MIT`), memchr 2.7.6 (`LICENSE-MIT`)
 
 ````text
 The MIT License (MIT)
@@ -610,7 +611,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ````
 
-## aho-corasick 1.1.4 (`UNLICENSE`), jiff 0.2.28 (`UNLICENSE`), memchr 2.8.1 (`UNLICENSE`), memchr 2.7.6 (`UNLICENSE`)
+## aho-corasick 1.1.4 (`UNLICENSE`), jiff 0.2.28 (`UNLICENSE`), memchr 2.8.1 (`UNLICENSE`), core-slice-memchr 1.93.1 (`UNLICENSE`), memchr 2.7.6 (`UNLICENSE`)
 
 ````text
 This is free and unencumbered software released into the public domain.
@@ -2198,6 +2199,172 @@ have been licensed under extremely permissive terms.
 ------------------------------------------------------------------------------
 
 Copyright notices are retained in src/* files where relevant.
+````
+
+## core-slice-memchr 1.93.1 (`memchr.rs`)
+
+````text
+// Original implementation taken from rust-memchr.
+// Copyright 2015 Andrew Gallant, bluss and Nicolas Koch
+
+use crate::intrinsics::const_eval_select;
+
+const LO_USIZE: usize = usize::repeat_u8(0x01);
+const HI_USIZE: usize = usize::repeat_u8(0x80);
+const USIZE_BYTES: usize = size_of::<usize>();
+
+/// Returns `true` if `x` contains any zero byte.
+///
+/// From *Matters Computational*, J. Arndt:
+///
+/// "The idea is to subtract one from each of the bytes and then look for
+/// bytes where the borrow propagated all the way to the most significant
+/// bit."
+#[inline]
+const fn contains_zero_byte(x: usize) -> bool {
+    x.wrapping_sub(LO_USIZE) & !x & HI_USIZE != 0
+}
+
+/// Returns the first index matching the byte `x` in `text`.
+#[inline]
+#[must_use]
+pub const fn memchr(x: u8, text: &[u8]) -> Option<usize> {
+    // Fast path for small slices.
+    if text.len() < 2 * USIZE_BYTES {
+        return memchr_naive(x, text);
+    }
+
+    memchr_aligned(x, text)
+}
+
+#[inline]
+const fn memchr_naive(x: u8, text: &[u8]) -> Option<usize> {
+    let mut i = 0;
+
+    // FIXME(const-hack): Replace with `text.iter().pos(|c| *c == x)`.
+    while i < text.len() {
+        if text[i] == x {
+            return Some(i);
+        }
+
+        i += 1;
+    }
+
+    None
+}
+
+#[rustc_allow_const_fn_unstable(const_eval_select)] // fallback impl has same behavior
+const fn memchr_aligned(x: u8, text: &[u8]) -> Option<usize> {
+    // The runtime version behaves the same as the compiletime version, it's
+    // just more optimized.
+    const_eval_select!(
+        @capture { x: u8, text: &[u8] } -> Option<usize>:
+        if const {
+            memchr_naive(x, text)
+        } else {
+            // Scan for a single byte value by reading two `usize` words at a time.
+            //
+            // Split `text` in three parts
+            // - unaligned initial part, before the first word aligned address in text
+            // - body, scan by 2 words at a time
+            // - the last remaining part, < 2 word size
+
+            // search up to an aligned boundary
+            let len = text.len();
+            let ptr = text.as_ptr();
+            let mut offset = ptr.align_offset(USIZE_BYTES);
+
+            if offset > 0 {
+                offset = offset.min(len);
+                let slice = &text[..offset];
+                if let Some(index) = memchr_naive(x, slice) {
+                    return Some(index);
+                }
+            }
+
+            // search the body of the text
+            let repeated_x = usize::repeat_u8(x);
+            while offset <= len - 2 * USIZE_BYTES {
+                // SAFETY: the while's predicate guarantees a distance of at least 2 * usize_bytes
+                // between the offset and the end of the slice.
+                unsafe {
+                    let u = *(ptr.add(offset) as *const usize);
+                    let v = *(ptr.add(offset + USIZE_BYTES) as *const usize);
+
+                    // break if there is a matching byte
+                    let zu = contains_zero_byte(u ^ repeated_x);
+                    let zv = contains_zero_byte(v ^ repeated_x);
+                    if zu || zv {
+                        break;
+                    }
+                }
+                offset += USIZE_BYTES * 2;
+            }
+
+            // Find the byte after the point the body loop stopped.
+            // FIXME(const-hack): Use `?` instead.
+            // FIXME(const-hack, fee1-dead): use range slicing
+            let slice =
+            // SAFETY: offset is within bounds
+                unsafe { super::from_raw_parts(text.as_ptr().add(offset), text.len() - offset) };
+            if let Some(i) = memchr_naive(x, slice) { Some(offset + i) } else { None }
+        }
+    )
+}
+
+/// Returns the last index matching the byte `x` in `text`.
+#[must_use]
+pub fn memrchr(x: u8, text: &[u8]) -> Option<usize> {
+    // Scan for a single byte value by reading two `usize` words at a time.
+    //
+    // Split `text` in three parts:
+    // - unaligned tail, after the last word aligned address in text,
+    // - body, scanned by 2 words at a time,
+    // - the first remaining bytes, < 2 word size.
+    let len = text.len();
+    let ptr = text.as_ptr();
+    type Chunk = usize;
+
+    let (min_aligned_offset, max_aligned_offset) = {
+        // We call this just to obtain the length of the prefix and suffix.
+        // In the middle we always process two chunks at once.
+        // SAFETY: transmuting `[u8]` to `[usize]` is safe except for size differences
+        // which are handled by `align_to`.
+        let (prefix, _, suffix) = unsafe { text.align_to::<(Chunk, Chunk)>() };
+        (prefix.len(), len - suffix.len())
+    };
+
+    let mut offset = max_aligned_offset;
+    if let Some(index) = text[offset..].iter().rposition(|elt| *elt == x) {
+        return Some(offset + index);
+    }
+
+    // Search the body of the text, make sure we don't cross min_aligned_offset.
+    // offset is always aligned, so just testing `>` is sufficient and avoids possible
+    // overflow.
+    let repeated_x = usize::repeat_u8(x);
+    let chunk_bytes = size_of::<Chunk>();
+
+    while offset > min_aligned_offset {
+        // SAFETY: offset starts at len - suffix.len(), as long as it is greater than
+        // min_aligned_offset (prefix.len()) the remaining distance is at least 2 * chunk_bytes.
+        unsafe {
+            let u = *(ptr.add(offset - 2 * chunk_bytes) as *const Chunk);
+            let v = *(ptr.add(offset - chunk_bytes) as *const Chunk);
+
+            // Break if there is a matching byte.
+            let zu = contains_zero_byte(u ^ repeated_x);
+            let zv = contains_zero_byte(v ^ repeated_x);
+            if zu || zv {
+                break;
+            }
+        }
+        offset -= 2 * chunk_bytes;
+    }
+
+    // Find the byte before the point the body loop stopped.
+    text[..offset].iter().rposition(|elt| *elt == x)
+}
 ````
 
 ## cpufeatures 0.2.17 (`LICENSE-MIT`)
