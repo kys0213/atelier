@@ -1,10 +1,11 @@
 use super::ledger::{Ledger, ScopeId};
 use super::transitions::{
-    Class, CommitReport, Failure, Outcome, Ticket, TicketScope, UnknownRound,
+    BaselineMark, Class, CommitReport, Failure, Outcome, Ticket, TicketScope, UnknownRound,
 };
 use crate::check::core::rules::{CheckRule, ScanContext};
 use crate::shared::clock::{Clock, Deadline};
 use crate::shared::store::{Document, StoreError, Updated};
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
@@ -12,8 +13,8 @@ use std::time::Duration;
 
 const BUDGET: Duration = Duration::from_secs(45);
 
-/// Runs one round over the scopes of `rules`. The ledger is locked while the
-/// round starts and ends, not while the rules read.
+/// Reads the scopes of `rules`. The ledger is locked while a round starts and
+/// ends, not while the rules read.
 pub struct Runner<'a> {
     pub ledger: &'a Document,
     pub lock_wait: Duration,
@@ -24,10 +25,30 @@ pub struct Runner<'a> {
 /// `created` and `unsynced` tell what happened to the file even when the round
 /// could not end.
 #[derive(Debug)]
-pub struct Round {
+pub struct Round<T = CommitReport> {
     pub created: Option<PathBuf>,
     pub unsynced: Option<io::Error>,
-    pub result: Result<CommitReport, LedgerError>,
+    pub result: Result<T, LedgerError>,
+}
+
+/// What a baseline did for a unit. The memo is the one in the ledger now.
+#[derive(Debug)]
+pub struct MarkedUnit {
+    pub scope: ScopeId,
+    pub result: Result<(BaselineMark, Option<Value>), Failure>,
+}
+
+/// What a round would leave behind.
+#[derive(Debug)]
+pub struct Preview {
+    pub report: CommitReport,
+    ledger: Ledger,
+}
+
+impl Preview {
+    pub fn pending_facts(&self, scope: &ScopeId) -> Vec<&Map<String, Value>> {
+        self.ledger.pending_facts(scope)
+    }
 }
 
 /// The ledger could not be read or written, so the round has no verdict.
@@ -62,13 +83,64 @@ impl LedgerError {
 
 impl Runner<'_> {
     pub fn run(&self) -> Round {
-        let units: Vec<ScopeId> = self
-            .rules
+        self.round(
+            |ticket| self.read(ticket),
+            |ledger, ticket, outcomes, now| ledger.commit(ticket, outcomes, now),
+        )
+    }
+
+    /// Runs a round on a copy of the ledger and writes nothing.
+    pub fn preview(&self) -> Result<Preview, LedgerError> {
+        let document = self.ledger.read()?.unwrap_or_default();
+        let mut ledger = self.decode(document, self.clock.now())?;
+        let ticket = ledger.begin(&self.scopes(), self.clock.now());
+        let outcomes = self.read(&ticket);
+        let report = ledger
+            .commit(&ticket, outcomes, self.clock.now())
+            .map_err(|UnknownRound| self.file_changed())?;
+        Ok(Preview { report, ledger })
+    }
+
+    /// Marks what is there now as seen in the units that have no baseline yet.
+    pub fn baseline(&self) -> Round<Vec<MarkedUnit>> {
+        self.round(
+            |ticket| self.read_baselines(ticket),
+            |ledger, ticket, read, now| {
+                let mark = |(scope, read)| {
+                    let result = match read {
+                        BaselineRead::AlreadyMarked(memo) => {
+                            Ok((BaselineMark::AlreadyMarked, memo))
+                        }
+                        BaselineRead::Failed(failure) => Err(failure),
+                        BaselineRead::Read(memo) => {
+                            let mark = ledger.mark_baseline(ticket, &scope, memo, now)?;
+                            Ok((mark, ledger.memo(&scope).cloned()))
+                        }
+                    };
+                    Ok(MarkedUnit { scope, result })
+                };
+                let marked = read.into_iter().map(mark).collect::<Result<_, _>>()?;
+                ledger.finish_baseline(ticket)?;
+                Ok(marked)
+            },
+        )
+    }
+
+    fn scopes(&self) -> Vec<ScopeId> {
+        self.rules
             .iter()
             .flat_map(|rule| rule.units().into_iter().map(|unit| (rule.rule(), unit)))
             .map(|(rule, unit)| ScopeId::new(rule, &unit))
-            .collect();
-        let begun = match self.update(|ledger, now| Ok(ledger.begin(&units, now))) {
+            .collect()
+    }
+
+    fn round<R, T>(
+        &self,
+        read: impl FnOnce(&Ticket) -> R,
+        end: impl FnOnce(&mut Ledger, &Ticket, R, u64) -> Result<T, UnknownRound>,
+    ) -> Round<T> {
+        let scopes = self.scopes();
+        let begun = match self.update(|ledger, now| Ok(ledger.begin(&scopes, now))) {
             Ok(begun) => begun,
             Err(error) => {
                 return Round {
@@ -79,17 +151,49 @@ impl Runner<'_> {
             }
         };
         let ticket = begun.value;
-        let outcomes = self.read(&ticket);
-        let (unsynced, result) =
-            match self.update(|ledger, now| ledger.commit(&ticket, outcomes, now)) {
-                Ok(ended) => (ended.unsynced, Ok(ended.value)),
-                Err(error) => (None, Err(error)),
-            };
+        let read = read(&ticket);
+        let (unsynced, result) = match self.update(|ledger, now| end(ledger, &ticket, read, now)) {
+            Ok(ended) => (ended.unsynced, Ok(ended.value)),
+            Err(error) => (None, Err(error)),
+        };
         Round {
             created: begun.created,
             unsynced: unsynced.or(begun.unsynced),
             result,
         }
+    }
+
+    fn read_baselines(&self, ticket: &Ticket) -> Vec<(ScopeId, BaselineRead)> {
+        let deadline = Deadline::after(BUDGET, self.clock);
+        let scopes = ticket.scopes().iter();
+        let needing = scopes.filter(|scope| self.rule_of(scope).needs_baseline());
+        let read = needing.map(|scope| {
+            let read = if scope.has_baseline() {
+                BaselineRead::AlreadyMarked(scope.memo().cloned())
+            } else {
+                self.context(&deadline)
+                    .and_then(|context| self.rule_of(scope).baseline(scope.id().unit(), &context))
+                    .map_or_else(BaselineRead::Failed, BaselineRead::Read)
+            };
+            (scope.id().clone(), read)
+        });
+        read.collect()
+    }
+
+    fn rule_of(&self, scope: &TicketScope) -> &dyn CheckRule {
+        let rule = scope.id().rule();
+        let found = self.rules.iter().find(|known| known.rule() == rule);
+        *found.expect("every scope comes from a rule")
+    }
+
+    fn context<'a>(&self, deadline: &'a Deadline<'a>) -> Result<ScanContext<'a>, Failure> {
+        if deadline.remaining().is_none() {
+            return Err(failure("budget_exhausted", Class::Transient));
+        }
+        Ok(ScanContext {
+            now: self.clock.now(),
+            deadline,
+        })
     }
 
     fn read(&self, ticket: &Ticket) -> BTreeMap<ScopeId, Outcome> {
@@ -100,20 +204,15 @@ impl Runner<'_> {
     }
 
     fn read_scope(&self, scope: &TicketScope, deadline: &Deadline) -> Outcome {
-        let id = scope.id();
-        let rule = self.rules.iter().find(|rule| rule.rule() == id.rule());
-        let rule = rule.expect("every scope comes from a rule");
+        let rule = self.rule_of(scope);
         if rule.needs_baseline() && !scope.has_baseline() {
             return Outcome::Failed(failure("baseline_required", Class::Fix));
         }
-        if deadline.remaining().is_none() {
-            return Outcome::NotTried(failure("budget_exhausted", Class::Transient));
-        }
-        let context = ScanContext {
-            now: self.clock.now(),
-            deadline,
+        let context = match self.context(deadline) {
+            Ok(context) => context,
+            Err(failure) => return Outcome::NotTried(failure),
         };
-        match rule.scan(id.unit(), scope.memo(), &context) {
+        match rule.scan(scope.id().unit(), scope.memo(), &context) {
             Ok(scan) => Outcome::Complete(scan),
             Err(failure) => Outcome::Failed(failure),
         }
@@ -125,19 +224,31 @@ impl Runner<'_> {
     ) -> Result<Updated<T>, LedgerError> {
         self.ledger.update(self.lock_wait, |document| {
             let now = self.clock.now();
-            let path = || self.ledger.path().to_path_buf();
-            let mut ledger = Ledger::from_document(document.clone(), now).map_err(|detail| {
-                LedgerError::Malformed {
-                    path: path(),
-                    detail,
-                }
-            })?;
-            let value = change(&mut ledger, now)
-                .map_err(|UnknownRound| StoreError::FileChanged { path: path() })?;
+            let mut ledger = self.decode(document.clone(), now)?;
+            let value = change(&mut ledger, now).map_err(|UnknownRound| self.file_changed())?;
             *document = ledger.to_document();
             Ok(value)
         })
     }
+
+    fn decode(&self, document: Map<String, Value>, now: u64) -> Result<Ledger, LedgerError> {
+        Ledger::from_document(document, now).map_err(|detail| LedgerError::Malformed {
+            path: self.ledger.path().to_path_buf(),
+            detail,
+        })
+    }
+
+    fn file_changed(&self) -> LedgerError {
+        LedgerError::Store(StoreError::FileChanged {
+            path: self.ledger.path().to_path_buf(),
+        })
+    }
+}
+
+enum BaselineRead {
+    AlreadyMarked(Option<Value>),
+    Read(Option<Value>),
+    Failed(Failure),
 }
 
 fn failure(code: &str, class: Class) -> Failure {

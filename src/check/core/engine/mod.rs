@@ -10,8 +10,8 @@ mod transitions;
 pub use exit::{AllRead, Exit};
 pub use handout::{Due, DueItem};
 pub use ledger::{AckResult, Ledger, ScopeId};
-pub use round::{LedgerError, Round, Runner};
+pub use round::{LedgerError, MarkedUnit, Preview, Round, Runner};
 pub use transitions::{
     BaselineMark, Class, CommitReport, Failure, Found, Outcome, Scan, Ticket, TicketScope,
-    UnknownRound, Verdict,
+    UnitFailure, UnknownRound, Verdict,
 };

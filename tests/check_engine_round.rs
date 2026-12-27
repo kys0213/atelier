@@ -2,7 +2,9 @@ mod check_engine_mocks;
 
 use atelier::check::commands::output::{guarded, Output};
 use atelier::check::commands::round::conclude;
-use atelier::check::core::engine::{Class, Exit, Failure, Ledger, Round, Runner, Scan, Verdict};
+use atelier::check::core::engine::{
+    BaselineMark, Class, Exit, Failure, Ledger, Round, Runner, Scan, Verdict,
+};
 use atelier::check::core::rules::{CheckRule, ScanContext};
 use atelier::config::core::checks::Rule;
 use atelier::shared::clock::Clock;
@@ -42,11 +44,14 @@ impl Clock for FakeClock {
 
 type Read<'a> = Box<dyn Fn(&str, &ScanContext) -> Result<Scan, Failure> + 'a>;
 
+type Mark<'a> = Box<dyn Fn(&ScanContext) -> Result<Option<Value>, Failure> + 'a>;
+
 struct FakeRule<'a> {
     rule: Rule,
     units: Vec<&'a str>,
     needs_baseline: bool,
     read: Read<'a>,
+    mark: Mark<'a>,
     asked: RefCell<Vec<String>>,
     memos: RefCell<Vec<Option<Value>>>,
 }
@@ -61,6 +66,7 @@ impl<'a> FakeRule<'a> {
             units: units.to_vec(),
             needs_baseline: false,
             read: Box::new(read),
+            mark: Box::new(|_| unreachable!("a round does not mark baselines")),
             asked: RefCell::default(),
             memos: RefCell::default(),
         }
@@ -91,8 +97,13 @@ impl CheckRule for FakeRule<'_> {
         (self.read)(unit, context)
     }
 
-    fn baseline(&self, _unit: &str, _context: &ScanContext) -> Result<Option<Value>, Failure> {
-        unreachable!("a round does not mark baselines")
+    fn baseline(&self, unit: &str, context: &ScanContext) -> Result<Option<Value>, Failure> {
+        self.asked.borrow_mut().push(unit.to_string());
+        (self.mark)(context)
+    }
+
+    fn describe_baseline(&self, _memo: Option<&Value>) -> String {
+        unreachable!("the engine does not read a memo")
     }
 }
 
@@ -138,13 +149,16 @@ impl Fixture {
     }
 
     fn run_all(&self, rules: &[&dyn CheckRule]) -> Round {
-        let runner = Runner {
+        self.runner(rules).run()
+    }
+
+    fn runner<'a>(&'a self, rules: &'a [&'a dyn CheckRule]) -> Runner<'a> {
+        Runner {
             ledger: &self.ledger,
             lock_wait: Duration::ZERO,
             rules,
             clock: &self.clock,
-        };
-        runner.run()
+        }
     }
 
     /// The exit code and what the user reads.
@@ -411,6 +425,89 @@ fn a_panicking_rule_ends_in_a_failure_and_writes_no_verdict() {
     assert_eq!(fx.json()["runs"]["done"], done);
     let next = FakeRule::new(&[APP], |_, _| holds(&["k"]));
     assert_eq!(fx.finish(&next).0, 0);
+}
+
+/// Needs a baseline; `mark` answers for every unit.
+fn marking<'a>(
+    units: &[&'a str],
+    mark: impl Fn(&ScanContext) -> Result<Option<Value>, Failure> + 'a,
+) -> FakeRule<'a> {
+    let mut rule = FakeRule::new(units, |_, _| holds(&[]));
+    rule.needs_baseline = true;
+    rule.mark = Box::new(mark);
+    rule
+}
+
+#[test]
+fn a_baseline_is_not_locked_while_it_reads_and_stops_when_the_time_ends() {
+    let fx = Fixture::new();
+    let rule = marking(&[APP, OTHER], |_| {
+        let locked = fx
+            .ledger
+            .update(Duration::ZERO, |_| Ok::<_, StoreError>(()));
+        locked.unwrap();
+        fx.clock.advance(45);
+        Ok(Some(json!({"floor": "7"})))
+    });
+    let marked = fx.runner(&[&rule]).baseline().result.unwrap();
+    let results: Vec<_> = marked
+        .iter()
+        .map(|unit| match &unit.result {
+            Ok((mark, _)) => format!("{mark:?}"),
+            Err(failure) => failure.code.clone(),
+        })
+        .collect();
+    assert_eq!(results, ["Marked", "budget_exhausted"]);
+    assert_eq!(at(&fx.json(), APP)["memo"], json!({"floor": "7"}));
+    assert_eq!(at(&fx.json(), OTHER)["baseline"], Value::Null);
+
+    fx.runner(&[&rule]).baseline().result.unwrap();
+    assert_eq!(*rule.asked.borrow(), [APP, OTHER]);
+    assert_eq!(fx.json()["runs"]["open"], json!({}));
+}
+
+#[test]
+fn a_baseline_marked_by_another_command_in_the_meantime_is_the_one_reported() {
+    let fx = Fixture::new();
+    let first = marking(&[APP], |_| Ok(Some(json!({"floor": "7"}))));
+    let second = marking(&[APP], |_| {
+        fx.runner(&[&first]).baseline().result.unwrap();
+        Ok(Some(json!({"floor": "9"})))
+    });
+    let marked = fx.runner(&[&second]).baseline().result.unwrap();
+    let (mark, memo) = marked[0].result.as_ref().unwrap();
+    assert_eq!(*mark, BaselineMark::AlreadyMarked);
+    assert_eq!(memo, &Some(json!({"floor": "7"})));
+}
+
+#[test]
+fn a_baseline_whose_ledger_disappears_writes_nothing() {
+    let fx = Fixture::new();
+    let first = marking(&[APP], |_| Ok(None));
+    fx.runner(&[&first]).baseline().result.unwrap();
+    for reads in [true, false] {
+        let ledger = fs::read(fx.ledger.path()).unwrap();
+        let removing = marking(&[APP, OTHER], |_| {
+            fs::remove_file(fx.ledger.path()).unwrap();
+            let failure = || Failure {
+                code: "auth".to_string(),
+                class: Class::Fix,
+            };
+            reads.then_some(None).ok_or_else(failure)
+        });
+        let error = fx.runner(&[&removing]).baseline().result.unwrap_err();
+        assert!(error.line().starts_with("오류[file_changed]: "));
+        assert!(!fx.ledger.path().exists());
+        fs::write(fx.ledger.path(), ledger).unwrap();
+    }
+}
+
+#[test]
+fn a_rule_without_a_baseline_is_not_asked_for_one() {
+    let fx = Fixture::new();
+    let mut rule = marking(&[APP], |_| unreachable!());
+    rule.needs_baseline = false;
+    assert!(fx.runner(&[&rule]).baseline().result.unwrap().is_empty());
 }
 
 struct Closed;

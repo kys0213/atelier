@@ -109,7 +109,14 @@ pub struct CommitReport {
     pub verdict: Verdict,
     pub added: usize,
     pub pending: usize,
-    pub failed: usize,
+    pub failures: Vec<UnitFailure>,
+}
+
+/// A unit that the round could not read to its end, and the code of the reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitFailure {
+    pub scope: ScopeId,
+    pub code: String,
 }
 
 impl Ledger {
@@ -153,12 +160,21 @@ impl Ledger {
     ) -> Result<CommitReport, UnknownRound> {
         self.expect_open(ticket)?;
         let all_read = AllRead::prove(&ticket.scopes, &outcomes);
-        let (mut added, mut failed) = (0, 0);
+        let mut added = 0;
+        let mut failures = Vec::new();
         for before in &ticket.scopes {
             let outcome = outcomes.remove(&before.id);
-            if !matches!(outcome, Some(Outcome::Complete(_))) {
-                failed += 1;
-            }
+            let code = match &outcome {
+                Some(Outcome::Complete(_)) => None,
+                Some(Outcome::Failed(failure) | Outcome::NotTried(failure)) => {
+                    Some(failure.code.clone())
+                }
+                None => Some("unknown".to_string()),
+            };
+            failures.extend(code.map(|code| UnitFailure {
+                scope: before.id.clone(),
+                code,
+            }));
             let scope = self.scopes.known.get_mut(&before.id);
             let current =
                 scope.filter(|scope| ticket.gen > scope.gen && before.baseline == scope.baseline);
@@ -190,7 +206,7 @@ impl Ledger {
             verdict,
             added,
             pending,
-            failed,
+            failures,
         })
     }
 
@@ -220,8 +236,28 @@ impl Ledger {
     }
 
     /// Ends a round that only marked baselines.
-    pub fn finish_baseline(&mut self, ticket: &Ticket) {
+    pub fn finish_baseline(&mut self, ticket: &Ticket) -> Result<(), UnknownRound> {
+        self.expect_open(ticket)?;
         self.runs.open.remove(&ticket.gen);
+        Ok(())
+    }
+
+    pub fn memo(&self, id: &ScopeId) -> Option<&Value> {
+        self.scopes.known.get(id)?.memo.as_ref()
+    }
+
+    /// The verified facts of the items that wait in a scope, in the order they
+    /// are handed out.
+    pub fn pending_facts(&self, id: &ScopeId) -> Vec<&Map<String, Value>> {
+        let items = self.scopes.known.get(id).map(|scope| &scope.items);
+        let mut pending: Vec<_> = items
+            .into_iter()
+            .flatten()
+            .filter(|(_, item)| item.state == State::Pending)
+            .collect();
+        pending.sort_by_key(|(key, item)| (item.first, *key));
+        let facts = pending.into_iter().map(|(_, item)| &item.content.facts);
+        facts.collect()
     }
 
     fn expect_open(&self, ticket: &Ticket) -> Result<(), UnknownRound> {

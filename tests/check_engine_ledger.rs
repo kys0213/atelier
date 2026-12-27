@@ -1,6 +1,8 @@
 mod check_engine_mocks;
 
-use atelier::check::core::engine::{BaselineMark, Class, Exit, Ledger, Outcome, Scan, Verdict};
+use atelier::check::core::engine::{
+    BaselineMark, Class, Exit, Ledger, Outcome, Scan, UnknownRound, Verdict,
+};
 use check_engine_mocks::*;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -222,7 +224,8 @@ fn a_baseline_is_marked_once_and_outdates_rounds_already_reading() {
     assert_eq!(marked["baseline"], json!({"at": NOW}));
     assert_eq!(marked["fail"], Value::Null);
     let done = json_of(&ledger)["runs"]["done"].clone();
-    ledger.finish_baseline(&first);
+    ledger.finish_baseline(&first).unwrap();
+    assert_eq!(ledger.finish_baseline(&first), Err(UnknownRound));
     let runs = &json_of(&ledger)["runs"];
     assert_eq!((&runs["open"]["3"], &runs["done"]), (&Value::Null, &done));
 
@@ -391,7 +394,7 @@ fn a_repo_spelled_another_way_is_the_same_unit() {
 
     let outcomes = BTreeMap::from([(respelled, complete(&["p", "c", "d"]))]);
     let report = ledger.commit(&ticket, outcomes, NOW).unwrap();
-    assert_eq!((report.added, report.failed), (0, 0));
+    assert_eq!((report.added, report.failures), (0, vec![]));
     let document = json_of(&ledger);
     let units = document["scopes"]["new.issue"].as_object().unwrap();
     assert_eq!(units.keys().collect::<Vec<_>>(), [APP]);

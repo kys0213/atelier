@@ -1,10 +1,13 @@
 //! What the engine asks of a rule. One file for each rule.
 
+pub mod new_issue;
+
 use crate::check::core::engine::{Class, Failure, Scan};
 use crate::config::core::checks::Rule;
 use crate::shared::clock::Deadline;
 use crate::sources::gh::GhError;
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 
 /// `unit` in the queries is the id that [`Rule::unit_id`] gives.
 pub trait CheckRule {
@@ -26,11 +29,21 @@ pub trait CheckRule {
 
     /// The memo that marks what is there now as seen.
     fn baseline(&self, unit: &str, context: &ScanContext) -> Result<Option<Value>, Failure>;
+
+    /// What `memo` marks as seen, for the user.
+    fn describe_baseline(&self, memo: Option<&Value>) -> String;
 }
 
 pub struct ScanContext<'a> {
     pub now: u64,
     pub deadline: &'a Deadline<'a>,
+}
+
+/// The key of an item. `identity` holds no NUL.
+fn item_key(rule: Rule, unit: &str, identity: &str) -> String {
+    let digest = Sha256::digest([rule.name(), unit, identity].join("\0"));
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    hex[..24].to_string()
 }
 
 impl From<GhError> for Failure {
