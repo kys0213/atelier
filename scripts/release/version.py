@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 from common import (
     Version, cargo_version, check_not_reverted, git, list_all, list_releases, plain, published, read_toml, releases_of,
-    remote_main, run_script, say, version_of_tag, write_output,
+    release_notes, remote_main, run_script, say, version_of_tag, write_output,
 )
 
 VERSION_FILES = {"Cargo.toml", "Cargo.lock"}
@@ -99,6 +99,7 @@ def check_pull_request(base, head, pull_request):
         sys.exit(f"{changes}, so the title must be '{TITLE} {after}', not {pull_request.title!r}")
     check_files(base, head)
     check_new(head, version)
+    release_notes(version, head)
     say(f"merging this releases {after}")
 
 
@@ -121,6 +122,7 @@ def plan(version, commit, main, repo):
     check_not_reverted(version, commit, main)
     if not holds("cat-file", "-e", f"{commit}:install.sh"):
         sys.exit(f"install.sh is not in {commit}: a release needs it, so no tag was made")
+    release_notes(version, commit)
     write_output("release", "true")
     write_output("version", version.text)
     write_output("tag", version.tag)

@@ -430,21 +430,17 @@ fn a_mistake_in_the_command_or_the_settings_hands_out_nothing() {
 }
 
 #[test]
-fn errors_carry_a_class_and_an_unknown_code_has_to_be_fixed() {
+fn errors_carry_the_recorded_class_and_an_unknown_one_has_to_be_fixed() {
     let home = Home::watching(&[APP]);
-    for (code, class) in [
-        ("timeout", "transient"),
-        ("network", "transient"),
-        ("rate_limited", "transient"),
-        ("server_error", "transient"),
-        ("budget_exhausted", "transient"),
-        ("baseline_required", "fix"),
-        ("unknown", "fix"),
-        ("a_code_of\u{1b}_the_future", "fix"),
+    for (code, recorded, class) in [
+        ("network", "transient", "transient"),
+        ("auth", "fix", "fix"),
+        ("a_code_of\u{1b}_the_future", "transient", "transient"),
+        ("a_code_of_the_future", "a_class_of_the_future", "fix"),
     ] {
         let mut ledger = home.ledger();
         ledger["scopes"]["new.issue"][APP]["fail"] =
-            json!({"code": code, "since": PAST, "count": 3});
+            json!({"code": code, "class": recorded, "since": PAST, "count": 3});
         home.write_ledger(&ledger);
         let expected = json!([{"rule": "new.issue", "unit": APP, "code": code, "class": class,
                                "since": PAST, "consecutive": 3}]);

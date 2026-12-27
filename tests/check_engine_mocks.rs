@@ -140,7 +140,7 @@ pub fn planted_ledger() -> Value {
         "scopes": {
             "new.issue": {APP: {
                 "gen": 3, "baseline": {"at": NOW - DAY}, "memo": {"floor": "4"},
-                "fail": {"code": "timeout", "since": NOW - 9, "count": 1},
+                "fail": {"code": "timeout", "class": "transient", "since": NOW - 9, "count": 1},
                 "items": {
                     "p": item(json!({"state": "pending"})),
                     "c": item(json!({"state": "claimed", "claimed": NOW - HOUR})),
