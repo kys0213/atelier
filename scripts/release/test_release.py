@@ -222,8 +222,9 @@ class PlanDispatch(ReleaseTest):
 
 
 class PullRequest(ReleaseTest):
-    def check(self, title):
-        return "version.py", "pull-request", "--base", self.first, "--head", "HEAD", "--title", title
+    def check(self, title, base="", branch="main"):
+        commits = "--base", base or self.first, "--head", "HEAD"
+        return "version.py", "pull-request", *commits, "--base-branch", branch, "--title", title
 
     def test_accepts_a_version_pull_request(self):
         self.set_version("1.0.0")
@@ -233,6 +234,16 @@ class PullRequest(ReleaseTest):
         self.write("main.rs", "code")
         self.commit()
         self.passes(*self.check("feat(git): add $(false) `x`"))
+
+    def test_rejects_a_version_pull_request_to_another_branch(self):
+        self.set_version("1.0.0")
+        self.fails("goes to main, not to feat/x", *self.check("chore(release): 1.0.0", branch="feat/x"))
+
+    def test_accepts_a_pull_request_stacked_on_a_version_pull_request(self):
+        version_branch = self.set_version("1.0.0")
+        self.write("main.rs", "code")
+        self.commit()
+        self.passes(*self.check("feat(git): add a thing", version_branch, "chore/release"))
 
     def test_rejects_a_version_change_under_another_title(self):
         self.set_version("1.0.0")

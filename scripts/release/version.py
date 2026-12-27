@@ -39,7 +39,7 @@ def check_new(commit, version):
             sys.exit(f"{version.text} is not higher than the existing tag {tag}")
 
 
-def check_pull_request(base, head, title):
+def check_pull_request(base, head, base_branch, title):
     before, after = cargo_version(base), cargo_version(head)
     if before == after:
         if title.startswith(TITLE):
@@ -47,6 +47,8 @@ def check_pull_request(base, head, title):
         print(f"the version stays {after}")
         return
     version = Version.parse(after)
+    if base_branch != "main":
+        sys.exit(f"a version pull request goes to main, not to {base_branch}")
     if title != f"{TITLE} {after}":
         sys.exit(f"the version changes from {before} to {after}, so the title must be '{TITLE} {after}'")
     others = set(git("diff", "--name-only", "--no-renames", base, head).splitlines()) - VERSION_FILES
@@ -109,6 +111,7 @@ def main():
     pull_request = commands.add_parser("pull-request")
     pull_request.add_argument("--base", required=True)
     pull_request.add_argument("--head", required=True)
+    pull_request.add_argument("--base-branch", required=True)
     pull_request.add_argument("--title", required=True)
     push = commands.add_parser("push")
     push.add_argument("--before", required=True)
@@ -120,7 +123,7 @@ def main():
         command.add_argument("--repo", required=True)
     args = parser.parse_args()
     if args.command == "pull-request":
-        check_pull_request(args.base, args.head, args.title)
+        check_pull_request(args.base, args.head, args.base_branch, args.title)
     elif args.command == "push":
         plan_push(args.before, args.sha, args.repo)
     else:

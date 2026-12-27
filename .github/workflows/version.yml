@@ -2,7 +2,6 @@ name: Version
 
 on:
   pull_request:
-    branches: [main]
     types: [opened, synchronize, reopened, edited]
 
 permissions:
@@ -20,4 +19,5 @@ jobs:
       - name: Check the version, the title and the changed files
         env:
           TITLE: ${{ github.event.pull_request.title }}
-        run: python3 scripts/release/version.py pull-request --base HEAD^1 --head HEAD --title "$TITLE"
+          BASE_BRANCH: ${{ github.base_ref }}
+        run: python3 scripts/release/version.py pull-request --base HEAD^1 --head HEAD --base-branch "$BASE_BRANCH" --title "$TITLE"
