@@ -1,6 +1,6 @@
 mod check_engine_mocks;
 
-use atelier::check::core::engine::{AckResult, Ledger, Ticket};
+use atelier::check::core::engine::{AckResult, Class, Ledger, Ticket};
 use check_engine_mocks::*;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -153,10 +153,11 @@ enum Step {
     DueFirst,
     DueSecond,
     Ack,
-    IssuesChange,
+    IssueCloses,
+    IssueReopens,
 }
 
-const STEPS: [Step; 8] = [
+const STEPS: [Step; 9] = [
     Step::BeginA,
     Step::CommitA,
     Step::BeginB,
@@ -164,99 +165,183 @@ const STEPS: [Step; 8] = [
     Step::DueFirst,
     Step::DueSecond,
     Step::Ack,
-    Step::IssuesChange,
+    Step::IssueCloses,
+    Step::IssueReopens,
 ];
+
+type Issues = &'static [&'static str];
+
+const AT_FIRST: Issues = &["stays", "closes"];
+const CLOSED: Issues = &["stays", "opens"];
+const REOPENED: Issues = &["stays", "opens", "closes"];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Read {
+    Complete,
+    Failed,
+    NotTried,
+}
 
 #[derive(Clone)]
 struct World {
-    document: Value,
-    issues: [&'static str; 2],
-    rounds: BTreeMap<Step, (Ticket, u64, [&'static str; 2])>,
-    newest: Option<(u64, [&'static str; 2])>,
+    ledger: Ledger,
+    /// What round A does. Round B always reads to the end.
+    first_read: Read,
+    issues: Issues,
+    rounds: BTreeMap<Step, (Ticket, usize, Issues)>,
+    /// The latest started round that read or failed.
+    applied: Option<usize>,
+    /// The issues of the last read that counts, and when it ended.
+    known: Option<(Issues, u64)>,
+    failing: bool,
     leases: BTreeMap<String, u64>,
     done: BTreeSet<String>,
     trail: Vec<Step>,
 }
 
 impl World {
+    fn new(first_read: Read) -> Self {
+        World {
+            ledger: load(json!({"schema": 1}), NOW),
+            first_read,
+            issues: AT_FIRST,
+            rounds: BTreeMap::new(),
+            applied: None,
+            known: None,
+            failing: false,
+            leases: BTreeMap::new(),
+            done: BTreeSet::new(),
+            trail: Vec::new(),
+        }
+    }
+
+    /// An earlier round has read the issues.
+    fn after_a_read(first_read: Read) -> Self {
+        let mut ledger = load(json!({"schema": 1}), NOW);
+        round(&mut ledger, complete(AT_FIRST), NOW);
+        World {
+            ledger,
+            known: Some((AT_FIRST, NOW)),
+            ..World::new(first_read)
+        }
+    }
+
+    fn commit(&mut self, begun: Step, read: Read, now: u64) {
+        let (ticket, order, issues) = &self.rounds[&begun];
+        let outcome = match read {
+            Read::Complete => complete(issues),
+            Read::Failed => failed("network", Class::Transient),
+            Read::NotTried => not_tried(),
+        };
+        commit(&mut self.ledger, ticket, outcome, now);
+        if self.applied.is_some_and(|applied| applied > *order) {
+            return;
+        }
+        self.failing = read != Read::Complete;
+        if read != Read::NotTried {
+            self.applied = Some(*order);
+        }
+        if read == Read::Complete {
+            self.known = Some((issues, now));
+        }
+    }
+
     fn play(mut self, step: Step, now: u64) -> Self {
         self.trail.push(step);
-        let mut ledger = load(self.document.clone(), now);
         match step {
             Step::BeginA | Step::BeginB => {
-                let ticket = ledger.begin(&[scope(APP)], now);
-                let order = self.rounds.len() as u64;
-                self.rounds.insert(step, (ticket, order, self.issues));
+                let ticket = self.ledger.begin(&[scope(APP)], now);
+                let round = (ticket, self.rounds.len(), self.issues);
+                self.rounds.insert(step, round);
             }
-            Step::CommitA | Step::CommitB => {
-                let begun = if step == Step::CommitA {
-                    Step::BeginA
-                } else {
-                    Step::BeginB
-                };
-                let (ticket, order, issues) = &self.rounds[&begun];
-                commit(&mut ledger, ticket, complete(issues), now);
-                self.newest = self.newest.max(Some((*order, *issues)));
-            }
+            Step::CommitA => self.commit(Step::BeginA, self.first_read, now),
+            Step::CommitB => self.commit(Step::BeginB, Read::Complete, now),
             Step::DueFirst | Step::DueSecond => {
-                for item in ledger.claim(now).items {
+                for item in self.ledger.claim(now).items {
                     let trail = &self.trail;
-                    let (_, current) = self.newest.unwrap();
-                    assert!(current.contains(&item.key.as_str()), "gone item: {trail:?}");
+                    let (known, read_at) = self.known.unwrap();
+                    assert!(known.contains(&item.key.as_str()), "gone item: {trail:?}");
                     assert!(!self.done.contains(&item.key), "done item: {trail:?}");
                     let lease = self.leases.insert(item.key, now + HOUR);
-                    assert!(lease.is_none_or(|end| end <= now), "held item: {trail:?}");
+                    let found_again = lease.is_none_or(|end| end <= read_at);
+                    assert!(found_again, "held item: {trail:?}");
                 }
             }
             Step::Ack => {
                 let keys: Vec<_> = self.leases.keys().cloned().collect();
-                let known = ledger.ack(&keys, None, now);
+                let known = self.ledger.ack(&keys, None, now);
                 let acked = keys.into_iter().zip(known).filter(|(_, known)| *known);
                 self.done.extend(acked.map(|(key, _)| key));
             }
-            Step::IssuesChange => self.issues = ["stays", "opens"],
+            Step::IssueCloses => self.issues = CLOSED,
+            Step::IssueReopens => self.issues = REOPENED,
         }
-        self.document = json_of(&ledger);
-        let items = &at(&self.document, APP)["items"];
-        for key in &self.done {
-            assert_eq!(items[key]["state"], "done", "{:?}", self.trail);
-        }
-        for key in self.newest.iter().flat_map(|(_, issues)| issues) {
-            assert!(items[*key].is_object(), "lost {key}: {:?}", self.trail);
-        }
+        self.check();
         self
     }
 
-    fn explore(&self, pace: u64) -> usize {
-        let played = |step| self.trail.contains(&step);
-        let ready = STEPS.into_iter().filter(|step| {
-            !played(*step)
-                && (*step != Step::CommitA || played(Step::BeginA))
-                && (*step != Step::CommitB || played(Step::BeginB))
-                && (*step != Step::DueSecond || played(Step::DueFirst))
-        });
-        let now = NOW + self.trail.len() as u64 * pace;
-        if self.trail.len() == STEPS.len() {
+    fn check(&self) {
+        let trail = &self.trail;
+        let document = json_of(&self.ledger);
+        let recorded = at(&document, APP);
+        assert_eq!(recorded["fail"].is_object(), self.failing, "{trail:?}");
+        let items = &recorded["items"];
+        for key in &self.done {
+            assert_eq!(items[key]["state"], "done", "{trail:?}");
+        }
+        for key in self.known.iter().flat_map(|(issues, _)| *issues) {
+            assert!(items[*key].is_object(), "lost {key}: {trail:?}");
+            let done = items[*key]["state"] == "done";
+            assert_eq!(done, self.done.contains(*key), "{key}: {trail:?}");
+        }
+    }
+
+    fn explore(&self, steps: &[Step], pace: u64) -> usize {
+        if self.trail.len() == steps.len() {
             return 1;
         }
+        let played = |step| self.trail.contains(&step);
+        let ready = steps.iter().filter(|step| {
+            let after = match step {
+                Step::CommitA => Some(Step::BeginA),
+                Step::CommitB => Some(Step::BeginB),
+                // Two rounds that both read to the end are interchangeable.
+                Step::BeginB if self.first_read == Read::Complete => Some(Step::BeginA),
+                Step::DueSecond => Some(Step::DueFirst),
+                Step::IssueReopens => Some(Step::IssueCloses),
+                _ => None,
+            };
+            !played(**step) && after.is_none_or(played)
+        });
+        let now = NOW + self.trail.len() as u64 * pace;
         ready
-            .map(|step| self.clone().play(step, now).explore(pace))
+            .map(|step| self.clone().play(*step, now).explore(steps, pace))
             .sum()
     }
 }
 
 #[test]
 fn every_interleaving_keeps_the_promises() {
-    let start = World {
-        document: json!({"schema": 1}),
-        issues: ["stays", "closes"],
-        rounds: BTreeMap::new(),
-        newest: None,
-        leases: BTreeMap::new(),
-        done: BTreeSet::new(),
-        trail: Vec::new(),
-    };
     for pace in [MINUTE, HOUR / 2, HOUR] {
-        assert_eq!(start.explore(pace), 5_040);
+        let start = World::new(Read::Complete);
+        assert_eq!(start.explore(&STEPS[..8], pace), 2_520);
+    }
+}
+
+#[test]
+fn every_interleaving_with_an_issue_that_reopens_keeps_the_promises() {
+    for pace in [MINUTE, HOUR / 2, HOUR] {
+        let start = World::after_a_read(Read::Complete);
+        assert_eq!(start.explore(&STEPS, pace), 11_340);
+    }
+}
+
+#[test]
+fn every_interleaving_with_a_round_that_reads_nothing_keeps_the_promises() {
+    let steps = &STEPS[..8];
+    for read in [Read::Failed, Read::NotTried] {
+        for pace in [MINUTE, HOUR / 2, HOUR] {
+            assert_eq!(World::after_a_read(read).explore(steps, pace), 5_040);
+        }
     }
 }
