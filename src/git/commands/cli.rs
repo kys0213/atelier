@@ -4,14 +4,19 @@ use crate::git::commands::hook::{create_hook_command, HookFs};
 use crate::git::core::git::{create_git_service, RealGitServiceFactory};
 use crate::git::core::github::create_github_service;
 use crate::git::core::guard::create_guard_service;
+use crate::git::core::installed_cli::RealInstalledCli;
 use crate::git::core::pr_guard::create_pr_guard_service;
 use crate::git::types::{
     CmdResult, GuardDecision, HookListInput, HookRegisterInput, HookScope, HookUnregisterInput,
-    OpaqueExecPolicy, ReviewsInput,
+    OnFailure, OpaqueExecPolicy, ReviewsInput,
 };
 use crate::shared::process::{default_project_dir, read_stdin_raw};
+use crate::shared::replace::replace_file;
 use clap::{Parser, Subcommand};
 use serde::Serialize;
+use std::fs::OpenOptions;
+use std::io::ErrorKind;
+use std::path::Path;
 
 #[derive(Parser)]
 #[command(
@@ -55,6 +60,9 @@ pub enum Commands {
         args: Vec<String>,
         #[arg(long)]
         timeout: Option<i64>,
+        /// register: what Claude Code does when the hook fails or times out
+        #[arg(long = "on-failure", value_enum)]
+        on_failure: Option<OnFailure>,
         #[arg(long = "project-dir")]
         project_dir: Option<String>,
     },
@@ -67,7 +75,7 @@ pub enum Commands {
 
 #[derive(Subcommand)]
 pub enum SetupCommand {
-    /// Detect the default branch and register the write/commit guard hooks
+    /// Register the write/commit guard hooks and bring older registrations up to date
     Guard {
         /// Repository the guards protect — anchors warm-up and detection
         #[arg(long = "project-dir")]
@@ -75,6 +83,9 @@ pub enum SetupCommand {
         /// Settings file to write: `user` (`$HOME/.claude`) or `project`
         #[arg(long = "scope", value_enum)]
         scope: HookScope,
+        /// Only rewrite the registrations that are there: add none, detect nothing
+        #[arg(long = "existing-only")]
+        existing_only: bool,
         /// Report the planned change without writing settings.json
         #[arg(long = "dry-run")]
         dry_run: bool,
@@ -84,17 +95,24 @@ pub enum SetupCommand {
 struct RealHookFs;
 
 impl HookFs for RealHookFs {
-    fn read_file(&self, path: &str) -> Result<String, String> {
-        std::fs::read_to_string(path).map_err(|e| e.to_string())
+    fn read(&self, path: &str) -> Result<Option<String>, String> {
+        let file = Path::new(path);
+        match std::fs::read_to_string(file) {
+            Ok(content) => Ok(Some(content)),
+            Err(e) if e.kind() == ErrorKind::NotFound && !file.is_symlink() => Ok(None),
+            Err(e) => Err(format!("{path}: {e}")),
+        }
     }
-    fn write_file(&self, path: &str, content: &str) -> Result<(), String> {
-        std::fs::write(path, content).map_err(|e| e.to_string())
-    }
-    fn exists(&self, path: &str) -> bool {
-        std::path::Path::new(path).exists()
-    }
-    fn mkdir(&self, path: &str) -> Result<(), String> {
-        std::fs::create_dir_all(path).map_err(|e| e.to_string())
+
+    fn replace(&self, path: &str, before: Option<&str>, after: &str) -> Result<(), String> {
+        // A rename does not need write permission on the file it replaces.
+        if before.is_some() {
+            OpenOptions::new()
+                .write(true)
+                .open(path)
+                .map_err(|e| format!("{path}: {e}"))?;
+        }
+        replace_file(Path::new(path), before, after).map_err(|e| e.to_string())
     }
 }
 
@@ -160,9 +178,6 @@ pub fn run(cli: Cli) -> i32 {
             protected_branches,
             opaque_exec,
         } => {
-            // Validate the target before touching stdin: an invalid target
-            // must print usage immediately (not block on a missing pipe) and
-            // must not consume the stream.
             let kind = match target.as_deref().and_then(GuardTargetKind::parse) {
                 Some(kind) => kind,
                 None => {
@@ -179,13 +194,12 @@ pub fn run(cli: Cli) -> i32 {
             });
             let project_dir = default_project_dir(project_dir);
             let create_branch_script = create_branch_script.unwrap_or_default();
-            // Pin the git service to project_dir so special-state / default-branch
-            // detection reflect the project, not the hook's process cwd (worktree /
-            // subagent contexts).
             let git = create_git_service(Some(project_dir.clone()));
             let branch_guard = create_guard_service(&git, &RealGitServiceFactory);
             let github = create_github_service(None);
-            let pr_guard = create_pr_guard_service(&github);
+            // `gh` infers the repository from its cwd, so git is asked there too.
+            let git_here = create_git_service(None);
+            let pr_guard = create_pr_guard_service(&git_here, &github);
             let deps = commands::guard::GuardCommandDeps {
                 branch_guard: &branch_guard,
                 pr_guard: &pr_guard,
@@ -202,9 +216,9 @@ pub fn run(cli: Cli) -> i32 {
             guard_exit(commands::guard::run(&deps, &input))
         }
         Commands::PrGuard => {
-            // Hooks already in users' settings.json call `pr-guard`; removing it breaks them.
             let github = create_github_service(None);
-            let pr_guard = create_pr_guard_service(&github);
+            let git = create_git_service(None);
+            let pr_guard = create_pr_guard_service(&git, &github);
             let payload = HookPayload::parse(&read_stdin_raw());
             guard_exit(commands::guard::check_pr(&pr_guard, payload.command))
         }
@@ -212,6 +226,7 @@ pub fn run(cli: Cli) -> i32 {
             sub,
             args,
             timeout,
+            on_failure,
             project_dir,
         } => {
             let fs = RealHookFs;
@@ -223,6 +238,7 @@ pub fn run(cli: Cli) -> i32 {
                         matcher: args.get(1).cloned().unwrap_or_default(),
                         command: args.get(2).cloned().unwrap_or_default(),
                         timeout,
+                        on_failure,
                         project_dir,
                     };
                     output(hook.register(&input).unwrap_or_else(CmdResult::Err))
@@ -252,28 +268,28 @@ pub fn run(cli: Cli) -> i32 {
             SetupCommand::Guard {
                 project_dir,
                 scope,
+                existing_only,
                 dry_run,
             } => {
-                // Both services are pinned to the project directory: the
-                // warm-up must touch that repo's origin/HEAD, and `gh` infers
-                // the repository from its cwd's remote.
+                // `gh` infers the repository from the remote of its cwd.
                 let git = create_git_service(Some(project_dir.clone()));
                 let github = create_github_service(Some(project_dir.clone()));
                 let fs = RealHookFs;
                 let hook = create_hook_command(&fs);
+                let installed = RealInstalledCli::new(std::env::var_os("HOME"));
                 let deps = commands::guard_setup::GuardSetupDeps {
                     warmer: &git,
                     git: &git,
                     gh: &github,
+                    installed: &installed,
                     hook: &hook,
                 };
                 let input = commands::guard_setup::GuardSetupInput {
                     project_dir,
                     scope,
+                    existing_only,
                     dry_run,
                 };
-                // `output`, not `guard_exit`: this command installs hooks, it is
-                // not one, so it must never signal 2 (Claude Code's "block").
                 output(commands::guard_setup::run(&deps, &input))
             }
         },

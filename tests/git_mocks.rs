@@ -1,12 +1,4 @@
-//! Shared test doubles for the git subsystem command tests. After the git CLI
-//! was narrowed to its mechanical surface (guard/hook/reviews), the mocks only
-//! need to cover the `GitService` reads the guard consumes and the
-//! `GitHubService` calls reviews/pr-guard make.
-//!
-//! `#![allow(dead_code)]` because each test binary uses only a subset of the
-//! mocks (Cargo compiles this module separately into every test crate).
-//! `type_complexity` is allowed because the `Box<dyn Fn(...)>` override fields
-//! are the whole point of the builder-style mocks.
+//! Test doubles for the git commands and core.
 #![allow(dead_code, clippy::type_complexity)]
 
 use std::cell::RefCell;
@@ -15,20 +7,16 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use atelier::git::commands::hook::HookFs;
-use atelier::git::core::git::{GitService, GitServiceFactory, OriginHeadWarmer};
+use atelier::git::core::git::{GitFailure, GitService, GitServiceFactory, OriginHeadWarmer};
 use atelier::git::core::github::{GitHubService, OpenPr, RepoDefaultBranch, ReviewThreadsResult};
+use atelier::git::core::installed_cli::InstalledCli;
 use atelier::git::types::{DetectedBranch, Divergence, GitSpecialState};
 
 type R<T> = Result<T, String>;
 
-/// In-memory `HookFs` matching the TS `createMockFs`: `exists` returns true for
-/// a stored key or any key under `<path>/`, so directory checks work without a
-/// directory concept.
 #[derive(Default)]
 pub struct MockFs {
     files: RefCell<HashMap<String, String>>,
-    /// Counts `write_file` calls only — seeding via `set` does not bump it, so
-    /// tests can pin "this operation wrote exactly once".
     writes: RefCell<usize>,
 }
 
@@ -36,7 +24,6 @@ impl MockFs {
     pub fn new() -> Self {
         MockFs::default()
     }
-    /// Seeds pre-existing content without counting as a write.
     pub fn set(&self, path: &str, content: &str) {
         self.files
             .borrow_mut()
@@ -51,43 +38,23 @@ impl MockFs {
 }
 
 impl HookFs for MockFs {
-    fn read_file(&self, path: &str) -> R<String> {
-        self.files
-            .borrow()
-            .get(path)
-            .cloned()
-            .ok_or_else(|| format!("File not found: {path}"))
+    fn read(&self, path: &str) -> R<Option<String>> {
+        Ok(self.get(path))
     }
-    fn write_file(&self, path: &str, content: &str) -> R<()> {
+    fn replace(&self, path: &str, before: Option<&str>, after: &str) -> R<()> {
+        assert_eq!(self.get(path).as_deref(), before);
         *self.writes.borrow_mut() += 1;
-        self.files
-            .borrow_mut()
-            .insert(path.to_string(), content.to_string());
-        Ok(())
-    }
-    fn exists(&self, path: &str) -> bool {
-        let files = self.files.borrow();
-        if files.contains_key(path) {
-            return true;
-        }
-        let prefix = format!("{path}/");
-        files.keys().any(|k| k.starts_with(&prefix))
-    }
-    fn mkdir(&self, _path: &str) -> R<()> {
+        self.set(path, after);
         Ok(())
     }
 }
 
-/// Mockable `GitService` — only the reads the branch guard consumes.
 pub struct MockGit {
     pub is_inside_work_tree: Box<dyn Fn() -> bool>,
     pub current_branch: Box<dyn Fn() -> String>,
     pub detect_default_branch: Box<dyn Fn() -> R<String>>,
-    /// `(rebase, merge)` flags for `get_special_state`; `current_branch` is the
-    /// branch the snapshot reports, mirroring `RealGitService`.
+    /// `(rebase, merge)`
     pub special_state_flags: Box<dyn Fn() -> (bool, bool)>,
-    /// Drift against `@{upstream}`. Defaults to `None` — the honest answer for
-    /// a repository nobody configured an upstream on.
     pub upstream_divergence: Box<dyn Fn() -> Option<Divergence>>,
 }
 
@@ -104,19 +71,19 @@ impl Default for MockGit {
 }
 
 impl GitService for MockGit {
-    fn detect_default_branch(&self) -> R<String> {
-        (self.detect_default_branch)()
+    fn detect_default_branch(&self) -> Result<Option<String>, GitFailure> {
+        Ok((self.detect_default_branch)().ok())
     }
-    fn is_inside_work_tree(&self) -> bool {
-        (self.is_inside_work_tree)()
+    fn is_inside_work_tree(&self) -> Result<bool, GitFailure> {
+        Ok((self.is_inside_work_tree)())
     }
-    fn get_special_state(&self) -> GitSpecialState {
+    fn get_special_state(&self) -> Result<GitSpecialState, GitFailure> {
         let (rebase, merge) = (self.special_state_flags)();
-        GitSpecialState {
+        Ok(GitSpecialState {
             rebase,
             merge,
             current_branch: (self.current_branch)(),
-        }
+        })
     }
     fn upstream_divergence(&self) -> Option<Divergence> {
         (self.upstream_divergence)()
@@ -158,13 +125,10 @@ impl GitServiceFactory for MockGitFactory {
     }
 }
 
-/// Mockable `GitHubService`. Defaults match the TS `mockGitHub` success state.
 pub struct MockGitHub {
     pub get_review_threads: Box<dyn Fn(i64) -> R<ReviewThreadsResult>>,
     pub detect_current_pr_number: Box<dyn Fn() -> R<Option<i64>>>,
-    /// Raw `gh` stdout (or `None` for a non-zero exit), so the mock goes
-    /// through the same `DetectedBranch::new` funnel the real service does —
-    /// a blank answer must collapse to absence here exactly as it would live.
+    /// Raw `gh` stdout, or `None` for a non-zero exit.
     pub default_branch: Box<dyn Fn() -> Option<String>>,
 }
 
@@ -194,9 +158,6 @@ impl GitHubService for MockGitHub {
 }
 
 impl OpenPr for MockGitHub {
-    /// Derived from `detect_current_pr_number` rather than from a field of its
-    /// own, exactly as `RealGitHubService` derives it — a failing lookup is
-    /// indistinguishable from "nothing open" to the caller.
     fn open_pr_number(&self) -> Option<i64> {
         (self.detect_current_pr_number)().ok().flatten()
     }
@@ -210,7 +171,6 @@ impl RepoDefaultBranch for MockGitHub {
     }
 }
 
-/// Mockable `OriginHeadWarmer`. Defaults to a successful warm-up.
 pub struct MockWarmer {
     pub warm_origin_head: Box<dyn Fn() -> bool>,
 }
@@ -229,8 +189,6 @@ impl OriginHeadWarmer for MockWarmer {
     }
 }
 
-/// Records the arguments a mock receives, for tests that pin call order or the
-/// exact value passed (matching the TS `calls` arrays / captured params).
 #[derive(Default)]
 pub struct Recorder {
     pub calls: RefCell<Vec<String>>,
@@ -242,5 +200,13 @@ impl Recorder {
     }
     pub fn snapshot(&self) -> Vec<String> {
         self.calls.borrow().clone()
+    }
+}
+
+pub struct MockInstalledCli(pub R<()>);
+
+impl InstalledCli for MockInstalledCli {
+    fn check(&self) -> R<()> {
+        self.0.clone()
     }
 }

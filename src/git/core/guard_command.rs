@@ -1,0 +1,279 @@
+//! The hook command that runs a guard, and reading back the ones atelier made.
+
+use crate::git::types::{GuardTargetKind, HookScope};
+use regex::Regex;
+use std::sync::LazyLock;
+
+/// Expanded by the shell when the hook fires.
+const PROJECT_DIR_ARG: &str = r#"--project-dir "${CLAUDE_PROJECT_DIR:-.}""#;
+
+const DEFAULT_BRANCH_FLAG: &str = "--default-branch";
+
+const FOUND_ON_PATH: &str = "atelier git ";
+const INSTALLED: &str = r#""$HOME"/.local/bin/atelier git "#;
+
+const IF_INSTALLED: &str =
+    r#"if [ -e "$HOME"/.local/bin/atelier ] || [ -L "$HOME"/.local/bin/atelier ]; then "#;
+const OTHERWISE_WARN: &str = r#"; else echo '{"systemMessage":""#;
+const END_WARN: &str = r#""}'; fi"#;
+
+const ON_FAILURE: &str = " || { c=$?; [ $c = 2 ] || echo '";
+const END_ON_FAILURE: &str = "' >&2; exit 2; }";
+
+const FAILED: &str = "[atelier guard] ~/.local/bin/atelier 를 실행하지 못해 막았습니다. Claude 밖의 터미널에서 다시 설치하거나(https://github.com/kys0213/atelier), 편집기로 ";
+const FAILED_USER_FILE: &str =
+    "~/.claude/settings.json(CLAUDE_CONFIG_DIR 를 쓰면 그 폴더의 settings.json)";
+const FAILED_PROJECT_FILE: &str = "이 저장소의 .claude/settings.json";
+const FAILED_END: &str =
+    " 의 hooks.PreToolUse 에서 atelier git guard 가 든 항목을 지워 guard 를 끄세요.";
+const NOT_INSTALLED: &str = "[atelier guard] 이 컴퓨터에 ~/.local/bin/atelier 가 없어서 브랜치 보호 없이 진행합니다. 설치: https://github.com/kys0213/atelier";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    /// Started by name from PATH; a failure lets the tool call through.
+    OnPath,
+    Installed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuardCommand {
+    pub target: GuardTargetKind,
+    pub form: Form,
+    /// Shell words, spelled as they were found.
+    args: Vec<String>,
+}
+
+impl GuardCommand {
+    pub fn new(target: GuardTargetKind) -> Self {
+        GuardCommand {
+            target,
+            form: Form::Installed,
+            args: words(PROJECT_DIR_ARG),
+        }
+    }
+
+    /// `None` for any command atelier did not make, such as one of its own that
+    /// was wrapped in another command.
+    pub fn parse(command: &str) -> Option<Self> {
+        let command = command.trim();
+        let (call, form) = if let Some(call) = command.strip_prefix(FOUND_ON_PATH) {
+            (call, Form::OnPath)
+        } else {
+            let body = match command.strip_prefix(IF_INSTALLED) {
+                Some(rest) => strip_message(rest, OTHERWISE_WARN, END_WARN)?,
+                None => command,
+            };
+            let call = strip_message(body, ON_FAILURE, END_ON_FAILURE)?;
+            (call.strip_prefix(INSTALLED)?, Form::Installed)
+        };
+        let captures = CALL.captures(call)?;
+        let target = captures.get(1).map_or("pr", |target| target.as_str());
+        Some(GuardCommand {
+            target: GuardTargetKind::parse(target)?,
+            form,
+            args: words(&captures[2]),
+        })
+    }
+
+    pub fn render(&self, scope: HookScope) -> String {
+        let mut call = format!("{INSTALLED}guard {}", self.target.as_str());
+        for arg in &self.args {
+            call.push(' ');
+            call.push_str(arg);
+        }
+        let file = match scope {
+            HookScope::User => FAILED_USER_FILE,
+            HookScope::Project => FAILED_PROJECT_FILE,
+        };
+        let guarded = format!("{call}{ON_FAILURE}{FAILED}{file}{FAILED_END}{END_ON_FAILURE}");
+        match scope {
+            HookScope::User => guarded,
+            HookScope::Project => {
+                format!("{IF_INSTALLED}{guarded}{OTHERWISE_WARN}{NOT_INSTALLED}{END_WARN}")
+            }
+        }
+    }
+
+    pub fn default_branch(&self) -> Option<&str> {
+        let at = self.default_branch_at()?;
+        match self.args[at].split_once('=') {
+            Some((_, branch)) => Some(branch),
+            None => self.args.get(at + 1).map(String::as_str),
+        }
+    }
+
+    pub fn set_default_branch(&mut self, branch: Option<&str>) {
+        let mut at = self.args.len();
+        while let Some(found) = self.default_branch_at() {
+            let words = if self.args[found].contains('=') { 1 } else { 2 };
+            let end = (found + words).min(self.args.len());
+            self.args.drain(found..end);
+            at = at.min(found);
+        }
+        if let Some(branch) = branch {
+            let at = at.min(self.args.len());
+            self.args.splice(
+                at..at,
+                [DEFAULT_BRANCH_FLAG.to_string(), branch.to_string()],
+            );
+        }
+    }
+
+    fn default_branch_at(&self) -> Option<usize> {
+        self.args.iter().position(|arg| {
+            arg.strip_prefix(DEFAULT_BRANCH_FLAG)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+        })
+    }
+
+    /// Nothing in the arguments but what atelier itself writes.
+    pub fn has_only_own_args(&self) -> bool {
+        let mut rest = self.clone();
+        rest.set_default_branch(None);
+        rest.args.is_empty() || rest.args == words(PROJECT_DIR_ARG)
+    }
+}
+
+/// `text` without its trailing `open`, single-quoted message and `close`. The
+/// message is free to differ: another version may have written it.
+fn strip_message<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let (head, message) = text.strip_suffix(close)?.rsplit_once(open)?;
+    (!message.contains('\'')).then_some(head)
+}
+
+/// One word that means the same wherever it stands in a simple command: no
+/// operator, comment, glob or command substitution.
+static WORD: LazyLock<String> = LazyLock::new(|| {
+    let plain = r"[\p{Alphabetic}\p{N}_./:=,@%+-]";
+    let variable =
+        format!(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{{[A-Za-z_][A-Za-z0-9_]*(?::-{plain}*)?\}})");
+    format!(r#"(?:{plain}|{variable}|'[^']*'|"(?:{plain}| |{variable})*")+"#)
+});
+
+static CALL: LazyLock<Regex> = LazyLock::new(|| {
+    let word = &*WORD;
+    Regex::new(&format!(
+        r"^(?:guard (write|commit|pr)|pr-guard)((?: +{word})*)$"
+    ))
+    .unwrap()
+});
+
+fn words(args: &str) -> Vec<String> {
+    static ONE: LazyLock<Regex> = LazyLock::new(|| Regex::new(&WORD).unwrap());
+    ONE.find_iter(args)
+        .map(|word| word.as_str().to_string())
+        .collect()
+}
+
+/// Whether a command atelier did not make still runs a guard somewhere.
+pub fn mentions_guard(command: &str) -> bool {
+    ["atelier git guard", "atelier git pr-guard"]
+        .iter()
+        .any(|name| command.contains(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCOPES: [HookScope; 2] = [HookScope::User, HookScope::Project];
+
+    fn parse(command: &str) -> GuardCommand {
+        GuardCommand::parse(command).unwrap_or_else(|| panic!("not recognised: {command}"))
+    }
+
+    #[test]
+    fn arguments_survive_every_form() {
+        for args in [
+            "",
+            r#" --project-dir "${CLAUDE_PROJECT_DIR:-.}""#,
+            r#" --project-dir "${CLAUDE_PROJECT_DIR:-.}" --default-branch main"#,
+            r#" --project-dir "$CLAUDE_PROJECT_DIR" --opaque-exec ask"#,
+            " --project-dir=${CLAUDE_PROJECT_DIR:-.} --create-branch-script='atelier git branch'",
+            " --project-dir=/Users/나/repo --protected-branches=release,stage",
+            r#" --create-branch-script "git switch -c" --create-branch-script='a; b | c'"#,
+        ] {
+            for target in ["write", "commit", "pr"] {
+                let old = parse(&format!("atelier git guard {target}{args}"));
+                assert_eq!(old.form, Form::OnPath);
+                for scope in SCOPES {
+                    let command = old.render(scope);
+                    assert!(command.contains(&format!("atelier git guard {target}{args}")));
+                    let new = parse(&command);
+                    assert_eq!(new.form, Form::Installed);
+                    assert_eq!((new.target, &new.args), (old.target, &old.args));
+                    assert_eq!(new.render(scope), command);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pr_guard_is_read_as_guard_pr() {
+        let command = parse("atelier git pr-guard").render(HookScope::User);
+        assert!(command.starts_with(r#""$HOME"/.local/bin/atelier git guard pr || "#));
+    }
+
+    #[test]
+    fn a_message_of_another_version_is_still_recognised() {
+        for scope in SCOPES {
+            let current = GuardCommand::new(GuardTargetKind::Write).render(scope);
+            let other = current.replace("[atelier guard] ", "[atelier guard] 예전 문구 ");
+            assert_ne!(other, current);
+            assert_eq!(parse(&other).render(scope), current);
+        }
+    }
+
+    #[test]
+    fn commands_changed_beyond_their_arguments_are_not_recognised() {
+        let new = GuardCommand::new(GuardTargetKind::Write).render(HookScope::User);
+        for command in [
+            "atelier git guard write || true",
+            "atelier git guard write; true",
+            "atelier git guard write & ",
+            "atelier git guard write | tee log",
+            "atelier git guard write 2>/dev/null",
+            "atelier git guard write # note",
+            "atelier git guard write\ntrue",
+            "atelier git guard write --default-branch $(git branch)",
+            "atelier git guard write --default-branch \"`id`\"",
+            "atelier git guard write --project-dir \"unclosed",
+            "atelier git guard write *",
+            "atelier git guard writer",
+            "atelier git guard --target write",
+            "timeout 5 atelier git guard write",
+            "X=1 atelier git guard write",
+            "/opt/bin/atelier git guard write",
+            &format!("{new} || true"),
+            &format!("time {new}"),
+            &new.replace("exit 2", "exit 0"),
+            &new.replace("--project-dir", "; --project-dir"),
+            "\"$HOME\"/.local/bin/atelier git guard write",
+        ] {
+            assert_eq!(GuardCommand::parse(command), None, "{command}");
+            assert!(mentions_guard(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn the_pin_is_replaced_where_it_stands() {
+        for (args, pin) in [
+            ("--default-branch main --opaque-exec ask", "main"),
+            ("--default-branch=main --opaque-exec ask", "main"),
+            ("--default-branch 'main' --opaque-exec ask", "'main'"),
+        ] {
+            let mut command = parse(&format!("atelier git guard write {args}"));
+            assert_eq!(command.default_branch(), Some(pin));
+            command.set_default_branch(Some("trunk"));
+            assert_eq!(
+                command.args.join(" "),
+                "--default-branch trunk --opaque-exec ask"
+            );
+            command.set_default_branch(None);
+            assert_eq!(command.args.join(" "), "--opaque-exec ask");
+        }
+        let mut bare = parse("atelier git guard write --default-branch");
+        bare.set_default_branch(None);
+        assert!(bare.args.is_empty());
+    }
+}
