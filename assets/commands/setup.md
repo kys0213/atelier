@@ -117,6 +117,8 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/ensure-binary.sh"
 
 ```
 1. atelier git hook list --project-dir "$HOME" 으로 현재 등록 현황 조회 (없으면 skip)
+   stderr 에 "경고:" 가 나오면 지금 쓰는 설정이 아니므로 바꾸지 않는다. 경고를 그대로 알리고
+   옛 경로의 항목은 편집기로 경고에 나온 파일에서 고치도록 안내한 뒤 이 Step 을 끝낸다
 2. 출력의 모든 command 문자열 순회, 다음 정규식에 매칭되는 entry 수집:
      .*/plugins/(github-autopilot|coding-style)/hooks/(<file>)\.sh
      .*/plugins/git-utils/scripts/(default-branch-guard.*)\.sh
@@ -187,7 +189,7 @@ alias git-utils='atelier git'
      - PR Guard → 등록이 있으면 `atelier git setup guard --project-dir "${CLAUDE_PROJECT_DIR:-.}" --scope <user|project> --existing-only` 로 새 형식으로 바꿉니다. 없으면 먼저 `atelier git hook register PreToolUse "Bash" 'atelier git guard pr' --timeout=10 [--project-dir "$HOME"]` 로 등록한 뒤 같은 명령을 실행합니다.
 5. **결과 출력**: 제거/갱신된 settings 경로와 항목을 안내하고, 재활성화는 모듈 설치(Step 1)로 가능함을 알립니다.
 
-> `CLAUDE_CONFIG_DIR` 을 쓰는 사용자의 개인 설정은 이 모드의 `hook` 명령으로 볼 수도 바꿀 수도 없습니다. `~/.claude/settings.json` 이 나와도 지금 쓰는 설정이 아닙니다. 편집기로 그 폴더의 `settings.json` 의 `hooks.PreToolUse` 를 고치도록 안내합니다.
+> `CLAUDE_CONFIG_DIR` 을 쓰는 사용자의 개인 설정은 이 모드의 `hook` 명령으로 볼 수도 바꿀 수도 없습니다. `~/.claude/settings.json` 이 나와도 지금 쓰는 설정이 아닙니다. 이때 `hook` 명령은 stderr 에 `경고:` 로 다룬 파일과 Claude Code 가 읽는 파일을 알립니다. 경고가 나오면 그 결과로 활성 hook 을 판별하지 않고, 편집기로 그 폴더의 `settings.json` 의 `hooks.PreToolUse` 를 고치도록 안내합니다.
 
 > unregister 의 command 인자는 **list 에서 발견된 문자열 그대로** 사용합니다 (legacy `pr-guard` 설치분 포함 — 추측으로 새 형식을 만들지 않음).
 

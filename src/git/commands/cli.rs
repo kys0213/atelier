@@ -1,6 +1,7 @@
 use crate::git::commands;
 use crate::git::commands::guard::{GuardTargetKind, HookPayload};
 use crate::git::commands::hook::{create_hook_command, HookFs};
+use crate::git::commands::user_folders::UserFolders;
 use crate::git::core::git::{create_git_service, RealGitServiceFactory};
 use crate::git::core::github::create_github_service;
 use crate::git::core::guard::create_guard_service;
@@ -93,6 +94,13 @@ pub enum SetupCommand {
         #[arg(long = "dry-run")]
         dry_run: bool,
     },
+}
+
+fn user_folders() -> UserFolders {
+    UserFolders {
+        home: std::env::var_os("HOME"),
+        claude_config_dir: std::env::var_os("CLAUDE_CONFIG_DIR"),
+    }
 }
 
 struct RealHookFs;
@@ -234,6 +242,12 @@ pub fn run(cli: Cli) -> i32 {
         } => {
             let fs = RealHookFs;
             let hook = create_hook_command(&fs);
+            if let Some("register" | "unregister" | "list") = sub.as_deref() {
+                let handled = default_project_dir(project_dir.clone());
+                if let Some(warning) = user_folders().unread_settings_warning(&handled) {
+                    eprintln!("경고: {warning}");
+                }
+            }
             match sub.as_deref() {
                 Some("register") => {
                     let input = HookRegisterInput {
@@ -292,8 +306,7 @@ pub fn run(cli: Cli) -> i32 {
                     scope,
                     existing_only,
                     dry_run,
-                    home: std::env::var_os("HOME"),
-                    claude_config_dir: std::env::var_os("CLAUDE_CONFIG_DIR"),
+                    user: user_folders(),
                 };
                 let result = commands::guard_setup::run(&deps, &input);
                 if let CmdResult::Ok(done) = &result {

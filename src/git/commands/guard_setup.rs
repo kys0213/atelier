@@ -4,6 +4,7 @@
 use crate::git::commands::hook::{
     add_hook, drop_empty_groups, groups_mut, settings_path, HookCommand,
 };
+use crate::git::commands::user_folders::{is_same_file, UserFolders};
 use crate::git::core::git::{GitService, OriginHeadWarmer};
 use crate::git::core::github::RepoDefaultBranch;
 use crate::git::core::guard_command::{mentions_guard, plain_guard, Form, GuardCommand};
@@ -15,7 +16,6 @@ use crate::git::types::{
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 const HOOK_TYPE: &str = "PreToolUse";
@@ -43,10 +43,7 @@ pub struct GuardSetupInput {
     /// and add none.
     pub existing_only: bool,
     pub dry_run: bool,
-    /// The environment variable `HOME`.
-    pub home: Option<OsString>,
-    /// The environment variable `CLAUDE_CONFIG_DIR`.
-    pub claude_config_dir: Option<OsString>,
+    pub user: UserFolders,
 }
 
 pub fn run(deps: &GuardSetupDeps, input: &GuardSetupInput) -> CmdResult<GuardSetupOutput> {
@@ -67,7 +64,7 @@ fn set_up(deps: &GuardSetupDeps, input: &GuardSetupInput) -> Result<GuardSetupOu
     }
 
     let settings_path = match input.scope {
-        HookScope::User => user_settings(input)?,
+        HookScope::User => input.user.settings()?,
         HookScope::Project => settings_path(&input.project_dir),
     };
     if input.scope == HookScope::Project && !input.existing_only {
@@ -450,38 +447,6 @@ fn matches_every_tool_of(wide: Option<&str>, narrow: Option<&str>) -> bool {
                 .all(|tool| wide.split('|').any(|other| other == tool)))
 }
 
-/// Where the settings of the user are unless `CLAUDE_CONFIG_DIR` is set.
-fn usual_user_settings(input: &GuardSetupInput) -> Result<String, String> {
-    let home = input.home.as_deref().and_then(OsStr::to_str);
-    home.map(settings_path)
-        .ok_or_else(|| "환경 변수 HOME 이 없거나 UTF-8 이 아닙니다".to_string())
-}
-
-/// The settings file Claude Code reads for the user.
-fn user_settings(input: &GuardSetupInput) -> Result<String, String> {
-    let folder = input.claude_config_dir.as_deref();
-    let Some(folder) = folder.filter(|folder| !folder.is_empty()) else {
-        return usual_user_settings(input);
-    };
-    match folder.to_str() {
-        Some(folder) if Path::new(folder).is_absolute() => {
-            let file = Path::new(folder).join("settings.json");
-            Ok(file.to_string_lossy().into())
-        }
-        _ => Err(format!(
-            "환경 변수 CLAUDE_CONFIG_DIR 가 UTF-8 로 적은 절대 경로가 아니라서 개인 설정의 위치를 정할 수 없습니다: {}\n\
-             상대 경로는 실행한 위치에 따라 다른 폴더를 가리키고, 따옴표 안의 `~` 는 홈 폴더로 바뀌지 않습니다. 절대 경로로 정하고 다시 실행하세요.",
-            folder.to_string_lossy()
-        )),
-    }
-}
-
-/// Whether both lead to one file, also through links.
-fn is_same_file(one: &str, other: &str) -> bool {
-    let real = |path: &str| std::fs::canonicalize(path).ok();
-    Path::new(one) == Path::new(other) || real(one).is_some_and(|one| real(other) == Some(one))
-}
-
 /// The other files Claude Code reads for this user and project, with their
 /// guards that are not in the current form. Then the usual file of the user,
 /// with all its guards, when `CLAUDE_CONFIG_DIR` leads away from it. Adds the
@@ -494,10 +459,10 @@ fn elsewhere(
 ) -> Vec<OtherSettings> {
     let project = |name| format!("{}/.claude/{name}", input.project_dir);
     let files = [
-        (user_settings(input), true),
+        (input.user.settings(), true),
         (Ok(project("settings.json")), true),
         (Ok(project("settings.local.json")), true),
-        (usual_user_settings(input), false),
+        (input.user.usual_settings(), false),
     ];
     let mut seen = vec![written.to_string()];
     let mut found = Vec::new();

@@ -105,6 +105,12 @@ impl Machine {
     }
 
     fn setup(&self, project: &str, args: &[&str]) -> Outcome {
+        let project = self.at(project).display().to_string();
+        let command = ["setup", "guard", "--project-dir", &project];
+        self.git_command("plain", &[&command, args].concat())
+    }
+
+    fn git_command(&self, folder: &str, args: &[&str]) -> Outcome {
         let Output {
             status,
             stdout,
@@ -112,9 +118,8 @@ impl Machine {
         } = self
             .isolated(env!("CARGO_BIN_EXE_atelier"))
             .envs(self.env.iter().map(|(name, value)| (name, value)))
-            .current_dir(self.at("plain"))
-            .args(["git", "setup", "guard", "--project-dir"])
-            .arg(self.at(project))
+            .current_dir(self.at(folder))
+            .arg("git")
             .args(args)
             .output()
             .unwrap();
@@ -693,4 +698,92 @@ fn a_registration_that_is_dropped_gives_no_warning() {
     assert_eq!(out.json()["removed"].as_array().unwrap().len(), 2);
     assert_eq!(out.json()["commands"].as_array().unwrap().len(), 1);
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+}
+
+// ---- the hook command and CLAUDE_CONFIG_DIR ----
+
+const HOOK_CALLS: [&[&str]; 5] = [
+    &["hook", "list"],
+    &["hook", "register", "Stop", "*", "mine.sh"],
+    &["hook", "list", "Stop"],
+    &["hook", "unregister", "Stop", "mine.sh"],
+    &["hook", "unregister", "Stop", "mine.sh"],
+];
+
+/// What `HOOK_CALLS` give from `folder` with this `CLAUDE_CONFIG_DIR`. `prepare`
+/// runs in the test folder first.
+fn hook_calls(folder: &str, config: Option<&str>, prepare: &str) -> (Machine, Vec<Outcome>) {
+    let mut machine = Machine::new();
+    machine.sh(prepare, ".");
+    if let Some(config) = config {
+        let config = config.replace("ROOT", machine.root.to_str().unwrap());
+        machine.env.push(("CLAUDE_CONFIG_DIR".into(), config));
+    }
+    let called = HOOK_CALLS.map(|call| machine.git_command(folder, call));
+    (machine, called.into())
+}
+
+#[test]
+fn the_hook_command_tells_when_claude_code_reads_another_file() {
+    let (_, usual) = hook_calls("home", None, "ln -s home link");
+    for folder in ["home", "link"] {
+        for (config, read) in [
+            ("ROOT/config", Some("config/settings.json")),
+            ("near", None),
+        ] {
+            let (machine, called) = hook_calls(folder, Some(config), "ln -s home link");
+            let handled = machine.at("home/.claude/settings.json");
+            let place = |path: &Path| path.display().to_string();
+            for (with, without) in called.iter().zip(&usual) {
+                assert_eq!((with.code, &with.stdout), (without.code, &without.stdout));
+                let [told] = warnings(with)[..] else {
+                    panic!("one warning: {}", with.stderr);
+                };
+                let named = match read {
+                    Some(read) => place(&machine.at(read)),
+                    None => "절대 경로".to_string(),
+                };
+                for part in [&place(&handled), &named, "CLAUDE_CONFIG_DIR", "편집기"] {
+                    assert!(told.contains(part), "no {part:?} in {told}");
+                }
+                assert!(!told.contains("near/"), "{told}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_hook_command_tells_nothing_when_its_file_is_the_one_in_use() {
+    for (folder, config, prepare) in [
+        ("home", None, "true"),
+        ("home", Some(""), "true"),
+        ("home", Some("ROOT/home/.claude"), "true"),
+        (
+            "home",
+            Some("ROOT/config"),
+            "mkdir home/.claude && ln -s home/.claude config",
+        ),
+        (
+            "home",
+            Some("ROOT/config"),
+            "mkdir config && ln -s ../config home/.claude",
+        ),
+        (
+            "home",
+            Some("ROOT/config"),
+            "mkdir home/.claude config && echo '{}' >config/settings.json && \
+             ln -s ../../config/settings.json home/.claude/settings.json",
+        ),
+        ("repo", Some("ROOT/config"), "true"),
+        ("repo", Some("near"), "true"),
+    ] {
+        let (_, called) = hook_calls(folder, config, prepare);
+        for outcome in called {
+            assert!(
+                warnings(&outcome).is_empty(),
+                "{config:?} {}",
+                outcome.stderr
+            );
+        }
+    }
 }

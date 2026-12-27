@@ -88,7 +88,7 @@ atelier git hook list [hookType] [--project-dir=<p>]
 > command 에 따옴표나 `$` 가 있으면 `"$(cat <<'EOF' … EOF)"` 형태의 heredoc 으로 넘긴다.
 > `hooks` 가 객체가 아니거나, settings.json 이 깨진 링크이거나 읽기 전용이면 바꾸지 않고 오류로 끝난다.
 > 객체 하나에 같은 key 가 두 번 있는 파일도 바꾸지 않고 오류로 끝난다. 그대로 저장하면 앞에 적은 값이 지워지기 때문이다. 편집기로 두 값을 하나로 합치고 다시 실행한다.
-> 이 세 명령은 `<project-dir>/.claude/settings.json` 만 본다. `CLAUDE_CONFIG_DIR` 을 따르지 않으므로, 그 폴더의 `settings.json` 은 편집기로 고친다.
+> 이 세 명령은 `<project-dir>/.claude/settings.json` 만 본다. `CLAUDE_CONFIG_DIR` 을 따르지 않으므로, 그 폴더의 `settings.json` 은 편집기로 고친다. 이 변수가 다른 폴더를 가리킬 때 `$HOME/.claude/settings.json` 을 다루면, Claude Code 가 읽는 파일이 따로 있다고 stderr 에 `경고:` 로 알린다. 종료 코드와 stdout 은 그대로다.
 
 ## 4. Guard hook 설치 (`setup guard`)
 

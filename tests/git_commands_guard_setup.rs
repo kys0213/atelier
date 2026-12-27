@@ -4,6 +4,7 @@ mod git_mocks;
 
 use atelier::git::commands::guard_setup::{run, GuardSetupDeps, GuardSetupInput};
 use atelier::git::commands::hook::create_hook_command;
+use atelier::git::commands::user_folders::UserFolders;
 use atelier::git::types::{CmdResult, GuardSetupOutput, HookScope};
 use git_mocks::{MockFs, MockGit, MockGitHub, MockInstalledCli, MockWarmer, Recorder};
 use serde_json::{json, Value};
@@ -55,8 +56,10 @@ fn try_setup(fs: &MockFs, s: Scenario) -> CmdResult<GuardSetupOutput> {
         scope: s.scope,
         existing_only: s.existing_only,
         dry_run: s.dry_run,
-        home: Some(HOME.into()),
-        claude_config_dir: None,
+        user: UserFolders {
+            home: Some(HOME.into()),
+            claude_config_dir: None,
+        },
     };
     run(&deps, &input)
 }
