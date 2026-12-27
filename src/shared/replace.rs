@@ -90,6 +90,7 @@ mod tests {
         replace_file(&path, Some("old"), "new").unwrap();
         assert_only(&folder, &path, "new");
     }
+
     /// `old.json` and `new.json`, and `settings.json` linked to the old one.
     fn linked(new: &str) -> (tempfile::TempDir, [PathBuf; 3]) {
         let folder = tempfile::TempDir::new().unwrap();
