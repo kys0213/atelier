@@ -1,8 +1,10 @@
 use crate::config::core::key::Job;
+use crate::shared::store::{Document, StoreError};
 use crate::sources::orca::{Automation, AutomationBot};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use std::time::Duration;
 
 /// Which automations this program registered. Fields and jobs this version does
 /// not know are kept.
@@ -106,6 +108,24 @@ impl InstallRecord {
             foreign_jobs: jobs,
             extra: document,
         })
+    }
+
+    /// Changes the record in `document` under its lock.
+    pub fn update(
+        document: &Document,
+        wait: Duration,
+        change: impl FnOnce(&mut InstallRecord),
+    ) -> Result<(), StoreError> {
+        let updated = document.update(wait, |fields| {
+            let read = InstallRecord::from_document(std::mem::take(fields));
+            let mut record = read.map_err(|_| StoreError::FileChanged {
+                path: document.path().to_path_buf(),
+            })?;
+            change(&mut record);
+            *fields = record.into_document();
+            Ok(())
+        });
+        updated.map(|_| ())
     }
 
     pub fn into_document(self) -> Map<String, Value> {

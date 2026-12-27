@@ -1,3 +1,7 @@
+pub use super::dialog::Mode;
+use super::dialog::{
+    again, code_of, confirm, only_shown, stopped, Declined, FAILED, OK, UNCHANGED, USAGE,
+};
 use super::output::{Ask, Output};
 use super::render;
 use crate::ade::core::bots::Bots;
@@ -8,20 +12,6 @@ use crate::config::core::key::Key;
 use crate::shared::text::{escape_unprintable, shell_quote};
 use crate::sources::orca::Bot;
 use std::path::PathBuf;
-
-const OK: i32 = 0;
-const FAILED: i32 = 1;
-const USAGE: i32 = 2;
-const UNCHANGED: &str = "아무것도 바꾸지 않았습니다";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    /// Only show the plan.
-    Show,
-    /// Ask in a terminal.
-    Ask,
-    Apply,
-}
 
 pub struct Options {
     pub mode: Mode,
@@ -51,17 +41,9 @@ pub struct Call<'a> {
     pub orca: Option<PathBuf>,
 }
 
-/// The answers will not come.
-struct Declined;
-
 pub fn run(call: &Call, ask: &mut dyn Ask, output: &mut Output) -> i32 {
-    match install(call, ask, output) {
-        Ok(code) => code,
-        Err(Declined) => {
-            output.line(&format!("\n{UNCHANGED}"));
-            FAILED
-        }
-    }
+    let ended = install(call, ask, output);
+    code_of(ended, output)
 }
 
 fn install(call: &Call, ask: &mut dyn Ask, output: &mut Output) -> Result<i32, Declined> {
@@ -70,7 +52,7 @@ fn install(call: &Call, ask: &mut dyn Ask, output: &mut Output) -> Result<i32, D
         Ok(facts) => facts,
         Err(unready) => {
             let lines = render::unready(&unready, installer.files);
-            return Ok(stopped(&lines, options, output));
+            return Ok(stopped(&lines, &options.command_line(), output));
         }
     };
     if let Ok(settings) = facts.config.settings() {
@@ -96,7 +78,7 @@ fn install(call: &Call, ask: &mut dyn Ask, output: &mut Output) -> Result<i32, D
         Ok(jobs) => !jobs.is_empty(),
         Err(problems) => {
             let lines = render::problems(&problems, installer.files);
-            return Ok(stopped(&lines, options, output));
+            return Ok(stopped(&lines, &options.command_line(), output));
         }
     };
     let mut answered = None;
@@ -104,7 +86,7 @@ fn install(call: &Call, ask: &mut dyn Ask, output: &mut Output) -> Result<i32, D
         let usable = bots.usable();
         if usable.is_empty() {
             let lines = [render::no_bots(&facts.bots)];
-            return Ok(stopped(&lines, options, output));
+            return Ok(stopped(&lines, &options.command_line(), output));
         }
         if options.mode == Mode::Apply {
             output.say("오류: 자동화를 맡을 봇을 정할 수 없습니다. `--bot <이름>`으로 고르세요");
@@ -130,7 +112,7 @@ fn install(call: &Call, ask: &mut dyn Ask, output: &mut Output) -> Result<i32, D
         Ok(plan) => plan,
         Err(error) => {
             let lines = render::unplannable(&error, installer.files);
-            return Ok(stopped(&lines, options, output));
+            return Ok(stopped(&lines, &options.command_line(), output));
         }
     };
     output.print(&render::plan(&plan, installer.files));
@@ -139,9 +121,7 @@ fn install(call: &Call, ask: &mut dyn Ask, output: &mut Output) -> Result<i32, D
         let jobs = plan.standing();
         if options.mode == Mode::Show {
             output.print(&render::standing(&jobs));
-            output.line("\n적용하려면 터미널에서 실행해 확인하거나 `--yes`를 붙이세요");
-            output.line(UNCHANGED);
-            return Ok(OK);
+            return Ok(only_shown(output));
         }
         output.line("\n바꿀 것이 없습니다");
         output.print(&render::reports(&jobs));
@@ -159,7 +139,7 @@ fn install(call: &Call, ask: &mut dyn Ask, output: &mut Output) -> Result<i32, D
         Ok(applied) => applied,
         Err(halted) => {
             let lines = render::halted(&halted);
-            return Ok(stopped(&lines, options, output));
+            return Ok(stopped(&lines, &options.command_line(), output));
         }
     };
     if let Some(error) = &applied.unsynced {
@@ -176,30 +156,8 @@ fn finish(jobs: &[JobReport], options: &Options, output: &mut Output) -> i32 {
     if jobs.iter().all(JobReport::is_finished) {
         return OK;
     }
-    output.line(&again(options));
+    output.line(&again(&options.command_line()));
     FAILED
-}
-
-/// Tells why nothing was changed.
-fn stopped(lines: &[String], options: &Options, output: &mut Output) -> i32 {
-    for line in lines {
-        output.line(line);
-    }
-    output.line(&again(options));
-    output.line(UNCHANGED);
-    FAILED
-}
-
-fn again(options: &Options) -> String {
-    format!("해결한 뒤 다시 실행하세요: {}", options.command_line())
-}
-
-fn confirm(ask: &mut dyn Ask, output: &mut Output) -> Answer {
-    output.print("\n계속할까요? [y/N] ");
-    match ask.answer() {
-        Some(answer) if ["y", "yes"].contains(&answer.to_lowercase().as_str()) => Answer::Yes,
-        _ => Answer::No,
-    }
 }
 
 fn ask_bot<'a>(

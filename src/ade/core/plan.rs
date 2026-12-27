@@ -43,6 +43,17 @@ pub enum Stop {
     NewerRecord,
 }
 
+impl Stop {
+    /// The automations that stand in the way.
+    pub fn into_ids(self) -> Vec<String> {
+        match self {
+            Stop::NotOurs(id) => vec![id],
+            Stop::Several(ids) | Stop::SameName(ids) => ids,
+            Stop::BrokenRecord | Stop::NewerRecord => Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Install<'a> {
     /// Claim it in the record first.

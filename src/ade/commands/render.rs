@@ -403,7 +403,7 @@ fn stopped(stop: &Stop) -> String {
     }
 }
 
-fn listed(ids: &[String]) -> String {
+pub(super) fn listed(ids: &[String]) -> String {
     let ids: Vec<_> = ids.iter().map(|id| escape_unprintable(id)).collect();
     ids.join(", ")
 }
@@ -440,7 +440,7 @@ fn ended(end: &End) -> String {
     format!(": {code}{lines}")
 }
 
-fn because(error: Option<&OrcaError>) -> String {
+pub(super) fn because(error: Option<&OrcaError>) -> String {
     error.map_or(String::new(), |error| format!(": {}", orca_error(error)))
 }
 

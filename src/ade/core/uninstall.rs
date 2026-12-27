@@ -1,0 +1,217 @@
+//! Plans an uninstall from what was read, and does what was approved.
+
+use super::facts::{read_runtime, Files, Unready};
+use super::install::{same_automations, Approved, Halted};
+use super::plan::{uninstall, RecordFile, Uninstall, UninstallStep, Why};
+use super::record::InstallRecord;
+use crate::config::core::draft::Draft;
+use crate::config::core::key::Job;
+use crate::shared::store::{StoreError, LOCK_WAIT};
+use crate::sources::orca::{Automation, Orca, OrcaError, Runtime};
+
+/// What an uninstall is planned from.
+pub struct Registered {
+    pub runtime: Runtime,
+    automations: Vec<Automation>,
+    record: RecordFile,
+    /// Why the record cannot be used, when it is broken.
+    pub broken: Option<Broken>,
+}
+
+/// Holds the line for the user, unless only the form of an entry is wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Broken(pub Option<String>);
+
+pub struct UninstallPlan<'a> {
+    registered: &'a Registered,
+    jobs: Vec<(Job, Uninstall)>,
+}
+
+/// What became of the automation of a job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Left {
+    pub job: Job,
+    pub outcome: Outcome,
+    /// Whether the job left the record.
+    pub forgotten: bool,
+    /// The record could not be written. Holds the line for the user.
+    pub unrecorded: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Nothing,
+    Removed {
+        id: String,
+    },
+    TurnedOff {
+        id: String,
+        why: Why,
+    },
+    /// It was off already.
+    LeftOff {
+        id: String,
+        why: Why,
+    },
+    LeftSameName(Vec<String>),
+    /// More than one carries the mark.
+    Several(Vec<String>),
+    /// `error` is `None` when Orca said that it was removed.
+    NotRemoved {
+        id: String,
+        error: Option<OrcaError>,
+    },
+    NotTurnedOff {
+        id: String,
+        error: Option<OrcaError>,
+    },
+}
+
+impl Left {
+    pub fn is_finished(&self) -> bool {
+        let done = match self.outcome {
+            Outcome::Nothing
+            | Outcome::Removed { .. }
+            | Outcome::TurnedOff { .. }
+            | Outcome::LeftOff { .. }
+            | Outcome::LeftSameName(_) => true,
+            Outcome::Several(_) | Outcome::NotRemoved { .. } | Outcome::NotTurnedOff { .. } => {
+                false
+            }
+        };
+        done && self.unrecorded.is_none()
+    }
+}
+
+impl<'a> UninstallPlan<'a> {
+    pub fn make(registered: &'a Registered) -> Self {
+        let step = |job| uninstall(job, &registered.record, &registered.automations);
+        UninstallPlan {
+            registered,
+            jobs: Job::ALL.map(|job| (job, step(job))).to_vec(),
+        }
+    }
+
+    pub fn jobs(&self) -> &[(Job, Uninstall)] {
+        &self.jobs
+    }
+
+    pub fn has_changes(&self) -> bool {
+        self.jobs.iter().any(|(_, planned)| {
+            let acts = matches!(
+                planned.step,
+                UninstallStep::Remove { .. } | UninstallStep::TurnOff { .. }
+            );
+            acts || planned.forgets
+        })
+    }
+
+    pub fn removes(&self) -> bool {
+        let mut steps = self.jobs.iter().map(|(_, planned)| &planned.step);
+        steps.any(|step| matches!(step, UninstallStep::Remove { .. }))
+    }
+}
+
+pub struct Uninstaller<'a> {
+    pub orca: &'a dyn Orca,
+    pub files: &'a Files,
+}
+
+impl Uninstaller<'_> {
+    pub fn read(&self) -> Result<Registered, Unready> {
+        // The settings can name the `orca` to use.
+        let config = self.files.config.read().map_err(Unready::Config)?;
+        Draft::new(config).map_err(Unready::Settings)?;
+        let read = self.files.record.read();
+        let line = read.as_ref().err().map(StoreError::line);
+        let record = RecordFile::from_read(read);
+        let broken = match record {
+            RecordFile::Newer => return Err(Unready::Record(line)),
+            RecordFile::Broken => Some(Broken(line)),
+            RecordFile::Read(_) => None,
+        };
+        Ok(Registered {
+            runtime: read_runtime(self.orca)?,
+            automations: self.orca.automations().map_err(Unready::Orca)?,
+            record,
+            broken,
+        })
+    }
+
+    pub fn apply(&self, plan: Approved<UninstallPlan>) -> Result<Vec<Left>, Halted> {
+        let plan = plan.into_inner();
+        let now = self.orca.automations().map_err(Halted::Orca)?;
+        if !same_automations(&now, &plan.registered.automations) {
+            return Err(Halted::Changed);
+        }
+        let jobs = plan.jobs.into_iter();
+        Ok(jobs
+            .map(|(job, planned)| self.finish(job, planned))
+            .collect())
+    }
+
+    fn finish(&self, job: Job, planned: Uninstall) -> Left {
+        let mut left = Left {
+            job,
+            outcome: self.act(planned.step),
+            forgotten: false,
+            unrecorded: None,
+        };
+        if planned.forgets && left.is_finished() {
+            match self.forget(job) {
+                Ok(()) => left.forgotten = true,
+                Err(error) => left.unrecorded = Some(error.to_string()),
+            }
+        }
+        left
+    }
+
+    fn act(&self, step: UninstallStep) -> Outcome {
+        match step {
+            UninstallStep::Nothing => Outcome::Nothing,
+            UninstallStep::LeaveOff { id, why } => Outcome::LeftOff { id, why },
+            UninstallStep::LeaveSameName(ids) => Outcome::LeftSameName(ids),
+            UninstallStep::Stop(stop) => Outcome::Several(stop.into_ids()),
+            UninstallStep::Remove { id } => {
+                let sent = self.orca.remove(&id);
+                match self.settled(sent, |listed| find(listed, &id).is_none()) {
+                    Ok(()) => Outcome::Removed { id },
+                    Err(error) => Outcome::NotRemoved { id, error },
+                }
+            }
+            UninstallStep::TurnOff { id, why } => {
+                let sent = self.orca.set_enabled(&id, false);
+                let is_off = |listed: &[Automation]| !find(listed, &id).is_some_and(|a| a.enabled);
+                match self.settled(sent, is_off) {
+                    Ok(()) => Outcome::TurnedOff { id, why },
+                    Err(error) => Outcome::NotTurnedOff { id, error },
+                }
+            }
+        }
+    }
+
+    /// The list tells whether a change was made, unless Orca refused it.
+    fn settled(
+        &self,
+        sent: Result<(), OrcaError>,
+        is_done: impl FnOnce(&[Automation]) -> bool,
+    ) -> Result<(), Option<OrcaError>> {
+        if let Err(refused @ OrcaError::Refused(_)) = sent {
+            return Err(Some(refused));
+        }
+        let listed = self.orca.automations().map_err(Some)?;
+        if is_done(&listed) {
+            Ok(())
+        } else {
+            Err(sent.err())
+        }
+    }
+
+    fn forget(&self, job: Job) -> Result<(), StoreError> {
+        InstallRecord::update(&self.files.record, LOCK_WAIT, |record| record.forget(job))
+    }
+}
+
+fn find<'a>(listed: &'a [Automation], id: &str) -> Option<&'a Automation> {
+    listed.iter().find(|automation| automation.id == id)
+}

@@ -332,6 +332,10 @@ impl<T> Approved<T> {
     pub fn by(answer: Answer, shown: T) -> Option<Self> {
         (answer == Answer::Yes).then_some(Approved(shown))
     }
+
+    pub(super) fn into_inner(self) -> T {
+        self.0
+    }
 }
 
 /// Why nothing was changed.
@@ -357,9 +361,9 @@ pub struct Installer<'a> {
 
 impl Installer<'_> {
     pub fn apply(&self, plan: Approved<Plan>) -> Result<Applied, Halted> {
-        let plan = plan.0;
+        let plan = plan.into_inner();
         let now = self.outside.orca.automations().map_err(Halted::Orca)?;
-        if sorted(&now) != sorted(&plan.facts.automations) {
+        if !same_automations(&now, &plan.facts.automations) {
             return Err(Halted::Changed);
         }
         let mut unsynced = None;
@@ -381,6 +385,11 @@ impl Installer<'_> {
             unsynced,
         })
     }
+}
+
+/// Whether nothing was changed in between. The order does not matter.
+pub(super) fn same_automations(one: &[Automation], other: &[Automation]) -> bool {
+    sorted(one) == sorted(other)
 }
 
 fn sorted(automations: &[Automation]) -> Vec<&Automation> {
@@ -420,20 +429,8 @@ impl Work<'_> {
     }
 
     fn record(&mut self, change: impl FnOnce(&mut InstallRecord)) -> Result<(), Ended> {
-        let document = &self.installer.files.record;
-        let updated = document.update(LOCK_WAIT, |fields| {
-            let read = InstallRecord::from_document(std::mem::take(fields));
-            let mut record = read.map_err(|_| StoreError::FileChanged {
-                path: document.path().to_path_buf(),
-            })?;
-            change(&mut record);
-            *fields = record.into_document();
-            Ok(())
-        });
-        match updated {
-            Ok(_) => Ok(()),
-            Err::<_, StoreError>(error) => self.end(Event::Unrecorded(error.to_string())),
-        }
+        let updated = InstallRecord::update(&self.installer.files.record, LOCK_WAIT, change);
+        updated.or_else(|error| self.end(Event::Unrecorded(error.to_string())))
     }
 
     fn registered(&mut self, change: impl FnOnce(&mut Registration)) -> Result<(), Ended> {

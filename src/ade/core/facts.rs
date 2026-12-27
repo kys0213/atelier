@@ -4,7 +4,7 @@ use crate::config::core::draft::Draft;
 use crate::config::core::settings::Problem;
 use crate::shared::store::{Document, StoreError};
 use crate::sources::gh::GhError;
-use crate::sources::orca::{Automation, Bot, OrcaError, Runtime};
+use crate::sources::orca::{Automation, Bot, Orca, OrcaError, Runtime};
 
 pub const RECORD_SCHEMA: u64 = 1;
 
@@ -44,18 +44,23 @@ impl Facts {
         if !outside.program.is_installed() {
             return Err(Unready::NotInstalled);
         }
-        let runtime = outside.orca.runtime().map_err(Unready::Orca)?;
-        if !(runtime.app_running && runtime.reachable) {
-            return Err(Unready::OrcaOff);
-        }
         Ok(Facts {
-            runtime,
+            runtime: read_runtime(outside.orca)?,
             bots: outside.orca.bots().map_err(Unready::Orca)?,
             automations: outside.orca.automations().map_err(Unready::Orca)?,
             login: outside.accounts.login(),
             config,
             record,
         })
+    }
+}
+
+pub(super) fn read_runtime(orca: &dyn Orca) -> Result<Runtime, Unready> {
+    let runtime = orca.runtime().map_err(Unready::Orca)?;
+    if runtime.app_running && runtime.reachable {
+        Ok(runtime)
+    } else {
+        Err(Unready::OrcaOff)
     }
 }
 

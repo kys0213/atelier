@@ -1,0 +1,447 @@
+//! `ade plugin uninstall` with Orca in memory.
+
+mod ade_support;
+
+use ade_support::dialog::{assert_says, Answers, Said};
+use ade_support::orca::{until_killed, Fault, World, FAULTS};
+use ade_support::{armed, claimed, nothing, registered, stored, unrelated};
+use atelier::ade::commands::install::Mode;
+use atelier::ade::commands::uninstall::{run, Call};
+use atelier::ade::core::record::InstallRecord;
+use atelier::ade::core::uninstall::Uninstaller;
+use atelier::config::core::key::Job;
+use atelier::sources::orca::Automation;
+use serde_json::{json, Value};
+
+const INTAKE: Job = Job::Intake;
+const HEALTH: Job = Job::Health;
+
+fn answering(world: &World, mode: Mode, given: &[&str], before: &dyn Fn()) -> Said {
+    let files = world.files();
+    let call = Call {
+        uninstaller: Uninstaller {
+            orca: world,
+            files: &files,
+        },
+        mode,
+    };
+    let mut answers = Answers {
+        given: given.to_vec(),
+        before,
+    };
+    Said::by(|output| run(&call, &mut answers, output))
+}
+
+fn apply(world: &World) -> Said {
+    answering(world, Mode::Apply, &[], &|| {})
+}
+
+fn on(automation: Automation) -> Automation {
+    Automation {
+        enabled: true,
+        ..automation
+    }
+}
+
+fn changed(automation: Automation) -> Automation {
+    Automation {
+        rrule: Some("theirs".to_string()),
+        ..automation
+    }
+}
+
+fn world(record: Value, automations: &[Automation]) -> World {
+    let world = World::new();
+    world.write("install.json", record);
+    *world.automations.borrow_mut() = automations.to_vec();
+    world
+}
+
+fn saved(record: InstallRecord) -> Value {
+    Value::Object(record.into_document())
+}
+
+/// Both automations are on, and as this program wrote them.
+fn whole() -> World {
+    let mut record = armed(INTAKE, &stored(INTAKE));
+    record.claim(HEALTH, 1);
+    let entry = record.entry_mut(HEALTH).unwrap();
+    entry.register(&stored(HEALTH));
+    entry.registration_mut().unwrap().arm(2);
+    let automations = Job::ALL.map(|job| on(stored(job)));
+    world(
+        saved(record),
+        &[&automations[..], &[on(unrelated())]].concat(),
+    )
+}
+
+/// The user changed the schedule of `health`.
+fn mixed() -> World {
+    let world = whole();
+    world.change(HEALTH, |a| a.rrule = Some("theirs".to_string()));
+    world
+}
+
+fn left(world: &World) -> Vec<(String, bool)> {
+    let automations = world.automations.borrow();
+    let states = automations.iter().map(|a| (a.id.clone(), a.enabled));
+    states.filter(|(id, _)| id != "auto-other").collect()
+}
+
+fn jobs(world: &World) -> Value {
+    world.json("install.json")["jobs"].clone()
+}
+
+#[test]
+fn what_is_unchanged_is_removed_and_the_rest_is_kept() {
+    let world = whole();
+    let config = json!({"schema": 1, "repos": ["example-org/app"]});
+    world.write("config.json", &config);
+    let said = apply(&world);
+    let parts = [
+        "지운 자동화: atelier/intake (ID auto-intake)",
+        "지운 자동화: atelier/health (ID auto-health)",
+        "실행 기록도 함께 지워집니다",
+        "~/.local/bin/atelier",
+        "~/.atelier",
+    ];
+    assert_says(&said, 0, &parts);
+    assert_eq!(
+        world.changes(),
+        ["remove auto-intake", "remove auto-health"]
+    );
+    assert_eq!(jobs(&world), json!({}));
+    assert_eq!(world.json("config.json"), config);
+    assert_eq!(*world.automations.borrow(), [on(unrelated())]);
+
+    let again = apply(&world);
+    assert_says(&again, 0, &["바꿀 것이 없습니다"]);
+    assert_eq!(world.changes(), [""; 0]);
+}
+
+#[test]
+fn what_the_user_changed_is_turned_off_and_told_apart() {
+    let world = mixed();
+    let said = apply(&world);
+    let parts = [
+        "지운 자동화: atelier/intake (ID auto-intake)",
+        "끄기만 한 자동화: atelier/health (ID auto-health)",
+        "직접 고친 값: 주기",
+        "Orca에서 먼저 지우세요",
+    ];
+    assert_says(&said, 0, &parts);
+    assert_eq!(world.changes(), ["remove auto-intake", "off auto-health"]);
+    assert_eq!(left(&world), [("auto-health".to_string(), false)]);
+    assert_eq!(jobs(&world), json!({}));
+}
+
+#[test]
+fn each_state_of_one_job_has_its_end() {
+    struct Case {
+        record: InstallRecord,
+        automations: Vec<Automation>,
+        code: i32,
+        told: &'static str,
+        calls: Vec<&'static str>,
+        forgets: bool,
+    }
+    let ours = || stored(INTAKE);
+    let twin = Automation {
+        id: "twin".to_string(),
+        ..on(ours())
+    };
+    let namesake = Automation {
+        prompt: "no mark".to_string(),
+        ..on(ours())
+    };
+    let case = |record, automations, code, told, calls, forgets| Case {
+        record,
+        automations,
+        code,
+        told,
+        calls,
+        forgets,
+    };
+    let cases = [
+        case(nothing(), vec![], 0, "바꿀 것이 없습니다", vec![], true),
+        case(
+            nothing(),
+            vec![on(ours())],
+            0,
+            "끄기만 한",
+            vec!["off auto-intake"],
+            true,
+        ),
+        case(nothing(), vec![ours()], 0, "이미 꺼져", vec![], true),
+        case(claimed(INTAKE), vec![], 0, "기록", vec![], true),
+        case(
+            claimed(INTAKE),
+            vec![on(ours())],
+            0,
+            "끄기만 한",
+            vec!["off auto-intake"],
+            true,
+        ),
+        case(claimed(INTAKE), vec![ours()], 0, "이미 꺼져", vec![], true),
+        case(
+            claimed(INTAKE),
+            vec![ours(), twin.clone()],
+            1,
+            "auto-intake, twin",
+            vec![],
+            false,
+        ),
+        case(
+            nothing(),
+            vec![namesake.clone()],
+            0,
+            "auto-intake",
+            vec![],
+            true,
+        ),
+        case(
+            claimed(INTAKE),
+            vec![namesake],
+            0,
+            "auto-intake",
+            vec![],
+            true,
+        ),
+        case(registered(INTAKE, &ours()), vec![], 0, "기록", vec![], true),
+        case(
+            registered(INTAKE, &ours()),
+            vec![ours()],
+            0,
+            "지운",
+            vec!["remove auto-intake"],
+            true,
+        ),
+        case(
+            registered(INTAKE, &ours()),
+            vec![on(ours()), twin],
+            0,
+            "지운",
+            vec!["remove auto-intake"],
+            true,
+        ),
+        case(
+            armed(INTAKE, &ours()),
+            vec![ours()],
+            0,
+            "지운",
+            vec!["remove auto-intake"],
+            true,
+        ),
+        case(
+            armed(INTAKE, &ours()),
+            vec![on(ours())],
+            0,
+            "지운",
+            vec!["remove auto-intake"],
+            true,
+        ),
+        case(
+            armed(INTAKE, &ours()),
+            vec![changed(ours())],
+            0,
+            "이미 꺼져",
+            vec![],
+            true,
+        ),
+        case(
+            armed(INTAKE, &ours()),
+            vec![on(changed(ours()))],
+            0,
+            "끄기만 한",
+            vec!["off auto-intake"],
+            true,
+        ),
+    ];
+    for (index, case) in cases.into_iter().enumerate() {
+        let world = world(saved(case.record), &case.automations);
+        let said = apply(&world);
+        assert_says(&said, case.code, &[case.told]);
+        assert_eq!(world.changes(), case.calls, "{index}");
+        let entry = &jobs(&world)["intake"];
+        assert_eq!(entry.is_null(), case.forgets, "{index}: {entry}");
+    }
+}
+
+#[test]
+fn nothing_changes_before_a_yes() {
+    let world = mixed();
+    let before = (
+        world.json("install.json"),
+        world.automations.borrow().clone(),
+    );
+    for given in [&[][..], &[""], &["n"]] {
+        let said = answering(&world, Mode::Ask, given, &|| {});
+        let parts = ["계속할까요? [y/N]", "아무것도 바꾸지 않았습니다"];
+        assert_says(&said, 1, &parts);
+    }
+    let shown = answering(&world, Mode::Show, &[], &|| {});
+    let parts = [
+        "자동화 atelier/intake (ID auto-intake): 지움",
+        "자동화 atelier/health (ID auto-health): 끄기만 함",
+        "직접 고친 값: 주기",
+        "실행 기록도 함께 지워집니다",
+        "아무것도 바꾸지 않았습니다",
+    ];
+    assert_says(&shown, 0, &parts);
+    assert!(!shown.out.contains("계속할까요?") && !shown.out.contains("지운 자동화"));
+    assert_eq!(world.changes(), [""; 0]);
+    let after = (
+        world.json("install.json"),
+        world.automations.borrow().clone(),
+    );
+    assert_eq!(after, before);
+
+    assert_says(
+        &answering(&world, Mode::Ask, &["y"], &|| {}),
+        0,
+        &["지운 자동화"],
+    );
+}
+
+#[test]
+fn an_automation_that_changes_while_the_question_waits_is_not_removed() {
+    let world = whole();
+    let edit = || world.change(INTAKE, |a| a.prompt.insert(0, 'x'));
+    let said = answering(&world, Mode::Ask, &["y"], &edit);
+    assert_says(&said, 1, &["실패:", "아무것도 바꾸지 않았습니다"]);
+    assert_eq!(world.changes(), [""; 0]);
+}
+
+#[test]
+fn nothing_to_do_needs_no_question() {
+    let world = World::new();
+    let said = answering(&world, Mode::Ask, &[], &|| {});
+    assert_says(&said, 0, &["바꿀 것이 없습니다"]);
+    assert!(!said.out.contains("계속할까요?"));
+    assert!(!world.path("").exists());
+}
+
+#[test]
+fn a_broken_record_removes_nothing_and_is_kept() {
+    for content in ["{", "", r#"{"schema": 1, "jobs": {"intake": {"id": "a"}}}"#] {
+        let world = whole();
+        world.write("install.json", content);
+        let said = apply(&world);
+        assert_says(&said, 1, &["할 일:", "install.json", "끄기만 한"]);
+        assert!(!said.out.contains("지운 자동화"));
+        assert_eq!(world.changes(), ["off auto-intake", "off auto-health"]);
+        let kept = std::fs::read_to_string(world.path("install.json")).unwrap();
+        assert_eq!(kept, content);
+
+        assert_says(&apply(&world), 1, &["할 일:", "이미 꺼져"]);
+        assert_eq!(world.changes(), [""; 0]);
+    }
+}
+
+#[test]
+fn copies_and_a_broken_record_leave_everything_as_it_is() {
+    let world = whole();
+    world.write("install.json", "{");
+    let twin = Automation {
+        id: "twin".to_string(),
+        ..on(stored(INTAKE))
+    };
+    world.automations.borrow_mut().push(twin);
+    assert_says(&apply(&world), 1, &["auto-intake, twin"]);
+    assert_eq!(world.changes(), ["off auto-health"]);
+}
+
+#[test]
+fn nothing_is_planned_from_what_cannot_be_read() {
+    type Case = (fn(&World), &'static str);
+    let cases: [Case; 4] = [
+        (|world| world.running.set(false), "할 일: Orca가 실행 중이"),
+        (|world| world.fail(1, Fault::NotDone), "실패:"),
+        (|world| world.write("config.json", "{"), "실패:"),
+        (
+            |world| world.write("install.json", json!({"schema": 2})),
+            "업데이트",
+        ),
+    ];
+    for (spoil, told) in cases {
+        for mode in [Mode::Apply, Mode::Ask, Mode::Show] {
+            let world = whole();
+            spoil(&world);
+            let said = answering(&world, mode, &["y"], &|| {});
+            let again = "다시 실행하세요: atelier ade plugin uninstall --orca";
+            assert_says(&said, 1, &[told, again, "바꾸지 않았습니다"]);
+            assert_eq!((world.changes(), left(&world).len()), (vec![], 2));
+        }
+    }
+}
+
+#[test]
+fn what_cannot_be_removed_is_told_and_the_other_job_goes_on() {
+    // status, automations, automations, remove
+    for fault in [Fault::Refused, Fault::NotDone] {
+        let world = whole();
+        world.fail(4, fault);
+        let said = apply(&world);
+        let parts = [
+            "실패: atelier/intake",
+            "auto-intake",
+            "지운 자동화: atelier/health",
+        ];
+        assert_says(&said, 1, &parts);
+        assert_eq!(left(&world), [("auto-intake".to_string(), true)]);
+        assert!(jobs(&world)["intake"].is_object());
+        assert!(!said.out.contains("~/.local/bin/atelier"), "{}", said.out);
+    }
+    let world = mixed();
+    world
+        .automations
+        .borrow_mut()
+        .retain(|a| a.id != "auto-intake");
+    world.fail(4, Fault::Refused);
+    let told = [
+        "실패: atelier/health",
+        "orca automations edit 'auto-health' --disabled",
+    ];
+    assert_says(&apply(&world), 1, &told);
+    assert!(jobs(&world)["health"].is_object());
+}
+
+#[test]
+fn text_of_orca_cannot_reach_the_terminal() {
+    let mut theirs = stored(INTAKE);
+    theirs.id = "a\u{1b}[2J".to_string();
+    let world = world(saved(armed(INTAKE, &theirs)), &[theirs]);
+    let said = apply(&world);
+    assert_says(&said, 0, &["a\\u{1b}[2J"]);
+    assert!(!said.out.contains('\u{1b}'));
+}
+
+#[test]
+fn an_uninstall_goes_on_wherever_it_was_cut() {
+    let ends = |prepare: fn() -> World, expected: &[(String, bool)]| {
+        for fault in FAULTS {
+            let counted = prepare();
+            counted.fail(usize::MAX, fault);
+            assert_eq!(apply(&counted).code, 0);
+            let calls = counted.calls();
+            assert!(calls >= 7, "{calls}");
+            for call in 1..=calls {
+                let world = prepare();
+                world.fail(call, fault);
+                until_killed(|| apply(&world));
+                let others = world.automations.borrow();
+                assert!(others.contains(&on(unrelated())), "{fault:?} at {call}");
+                drop(others);
+                world.recover();
+                assert_says(&apply(&world), 0, &[]);
+                assert_eq!(left(&world), expected, "{fault:?} at {call}");
+                assert_eq!(jobs(&world), json!({}));
+                world.changes();
+                assert_says(&apply(&world), 0, &["바꿀 것이 없습니다"]);
+                assert_eq!(world.changes(), [""; 0]);
+            }
+        }
+    };
+    ends(whole, &[]);
+    ends(mixed, &[("auto-health".to_string(), false)]);
+}
