@@ -58,7 +58,7 @@ fn the_state_is_told_and_nothing_is_changed() {
         "atelier/health: 켜짐",
         "실행 1회",
         "건너뜀 1회",
-        "할 일 없음",
+        "24시간 넘게",
     ];
     assert_reports(&ended, &parts);
     assert!(own() == files && ade.automations() == automations);

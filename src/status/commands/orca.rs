@@ -1,12 +1,14 @@
-use crate::ade::commands::render::{orca_error, stopped, turn_on, unready};
+use crate::ade::commands::render::{copy, orca_error, stopped, turn_on, unready};
 use crate::ade::commands::render_uninstall::changed;
 use crate::ade::core::facts::Files;
 use crate::ade::core::texts::texts;
+use crate::check::core::engine::Exit;
+use crate::config::core::key::Job;
 use crate::shared::clock::{local_time, Clock};
 use crate::shared::text::escape_unprintable;
 use crate::sources::orca::Orca;
 use crate::status::core::registration::{
-    Checked, JobStatus, Missing, Note, Registration, Runs, State,
+    Checked, Copied, Failing, JobStatus, Missing, Note, Registration, Runs, State,
 };
 
 pub const TITLE: &str = "Orca 자동화";
@@ -92,6 +94,30 @@ fn job(found: &JobStatus, now: u64) -> Told {
         )),
         None => {}
     }
+    for check in &found.failing.checks {
+        told.todo(format!(
+            "{} 확인이 {}부터 실패합니다: {} (code {}). 이유를 보세요: {}",
+            check.rule.name(),
+            local_time(check.since, now),
+            escape_unprintable(&check.unit),
+            escape_unprintable(&check.code),
+            preview(found.job)
+        ));
+    }
+    if found.is_quiet {
+        told.todo(format!(
+            "켜져 있지만 24시간 넘게 끝난 확인이 없습니다. Orca에서 이 자동화의 실행 기록을 보세요. 확인만 해 보려면: {}",
+            preview(found.job)
+        ));
+    }
+    for Copied { id, name, enabled } in &found.copies {
+        let line = copy(id, name, *enabled);
+        if found.has_rivals() {
+            told.todo(line);
+        } else {
+            told.notice(line);
+        }
+    }
     match &found.state {
         State::Unknown => {}
         State::NotRegistered => told.todo(format!("등록하세요: {INSTALL}")),
@@ -121,6 +147,10 @@ fn job(found: &JobStatus, now: u64) -> Told {
         }
     }
     told
+}
+
+fn preview(job: Job) -> String {
+    format!("atelier check preview {}", job.name())
 }
 
 fn tell(note: &Note, id: &str, told: &mut Told) {
@@ -154,10 +184,17 @@ fn checked(found: &JobStatus, now: u64, told: &mut Told) -> String {
         0 => "처리할 건이 있음".to_string(),
         1 => "변화 없음".to_string(),
         code => {
-            told.todo(format!(
-                "마지막 확인이 실패했습니다. 이유를 보세요: atelier check preview {}",
-                found.job.name()
-            ));
+            let Failing { checks, passing } = &found.failing;
+            if Exit::FAILED.code() == code && checks.is_empty() && *passing > 0 {
+                told.notice(
+                    "마지막 확인이 실패했습니다. 잠깐의 실패일 수 있어 다음 확인을 기다립니다",
+                );
+            } else if checks.is_empty() && found.state.is_watched() {
+                told.todo(format!(
+                    "마지막 확인이 실패했습니다. 이유를 보세요: {}",
+                    preview(found.job)
+                ));
+            }
             format!("실패 (종료 코드 {code})")
         }
     };

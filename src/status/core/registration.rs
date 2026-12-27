@@ -1,9 +1,12 @@
 //! Reads how the automations in Orca are doing. Changes nothing.
 
 use crate::ade::core::facts::{lacks_baseline, read_record, read_runtime, Files, Unready};
-use crate::ade::core::plan::{install, Continue, Install, Next, RecordFile, Stop, TextStep};
-use crate::ade::core::record::{Field, InstallRecord};
-use crate::check::core::engine::{LastCheck, Ledger};
+use crate::ade::core::plan::{
+    copies, install, Continue, Install, Next, RecordFile, Stop, TextStep,
+};
+use crate::ade::core::record::{Entry, Field, InstallRecord};
+use crate::check::core::engine::{Condition, LastCheck, Ledger};
+use crate::check::core::rules::health_check::{needs_help, WatchedUnit};
 use crate::config::core::checks::Rule;
 use crate::config::core::draft::Draft;
 use crate::config::core::key::{Job, Key};
@@ -11,6 +14,9 @@ use crate::config::core::settings::Settings;
 use crate::shared::clock::Clock;
 use crate::shared::store::Document;
 use crate::sources::orca::{Automation, Orca, OrcaError};
+
+/// A computer that sleeps through a night leaves no longer gap.
+const QUIET_LIMIT: u64 = 24 * 60 * 60;
 
 pub struct Registration {
     pub settings: Result<Settings, Unready>,
@@ -28,6 +34,33 @@ pub struct JobStatus {
     pub runs: Option<Result<Runs, OrcaError>>,
     /// Values that the settings lack, for a job that is registered.
     pub missing: Vec<Missing>,
+    pub failing: Failing,
+    /// It is on, and no check has ended for longer than `QUIET_LIMIT`.
+    pub is_quiet: bool,
+    /// Automations of the user with the mark of the job.
+    pub copies: Vec<Copied>,
+}
+
+pub struct Copied {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+}
+
+/// How the units of the settings failed.
+#[derive(Default)]
+pub struct Failing {
+    /// Each needs the user.
+    pub checks: Vec<FailingCheck>,
+    /// The others, which may pass on their own.
+    pub passing: usize,
+}
+
+pub struct FailingCheck {
+    pub rule: Rule,
+    pub unit: String,
+    pub code: String,
+    pub since: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +111,46 @@ pub enum Missing {
     Repos,
     Baseline,
     Account,
+}
+
+impl JobStatus {
+    /// Whether more than one automation can do the work, or one that only the
+    /// user knows about does it.
+    pub fn has_rivals(&self) -> bool {
+        let own = usize::from(matches!(self.state, State::Found { .. }));
+        let is_rival = own + self.copies.len() > 1;
+        !self.copies.is_empty() && (is_rival || self.copies.iter().any(|copy| copy.enabled))
+    }
+}
+
+impl State {
+    /// Whether the user may expect that the checks go on.
+    pub fn is_watched(&self) -> bool {
+        match self {
+            State::NotRegistered | State::Gone(_) => false,
+            State::Found { notes, .. } => !notes.contains(&Note::TurnedOff),
+            State::Unknown | State::Stopped(_) => true,
+        }
+    }
+}
+
+impl Failing {
+    fn find(units: &[WatchedUnit], condition: &Condition, now: u64) -> Self {
+        let mut found = Failing::default();
+        for unit in units {
+            match unit.failing(condition) {
+                Some(failing) if needs_help(failing, now) => found.checks.push(FailingCheck {
+                    rule: unit.scope.rule(),
+                    unit: unit.name.clone(),
+                    code: failing.code.clone(),
+                    since: failing.since,
+                }),
+                Some(_) => found.passing += 1,
+                None => {}
+            }
+        }
+        found
+    }
 }
 
 impl Registration {
@@ -135,7 +208,22 @@ impl Registration {
                 (State::Found { .. }, Ok(settings)) => missing(job, settings, ledger.as_ref()),
                 _ => Vec::new(),
             };
+            let condition = ledger.as_ref().map(Ledger::condition);
+            let failing = match (&condition, &read.settings) {
+                (Some(condition), Ok(settings)) if state.is_watched() => {
+                    Failing::find(&WatchedUnit::of(job, settings), condition, clock.now())
+                }
+                _ => Failing::default(),
+            };
+            let own = listed.as_ref().and_then(|(record, _)| record.entry(job));
+            let is_quiet = is_quiet(&state, own, &checked, clock.now());
+            let copies = listed
+                .as_ref()
+                .map(|(record, listed)| copied(job, record, listed));
             read.jobs.push(JobStatus {
+                failing,
+                is_quiet,
+                copies: copies.unwrap_or_default(),
                 job,
                 state,
                 checked,
@@ -174,6 +262,29 @@ fn last_check(document: &Document, now: u64) -> (Checked, Option<Ledger>) {
             (Checked::Unreadable(line), None)
         }
     }
+}
+
+fn is_quiet(state: &State, own: Option<&Entry>, checked: &Checked, now: u64) -> bool {
+    let last = match checked {
+        Checked::Ended(last) => Some(last.at),
+        Checked::Never => own
+            .and_then(|entry| entry.registration())
+            .and_then(|own| own.on_since()),
+        Checked::Unreadable(_) => None,
+    };
+    matches!(state, State::Found { enabled: true, .. })
+        && last.is_some_and(|last| now.saturating_sub(last) > QUIET_LIMIT)
+}
+
+fn copied(job: Job, record: &InstallRecord, listed: &[Automation]) -> Vec<Copied> {
+    let record = RecordFile::Read(record.clone());
+    let copies = copies(job, &record, listed).into_iter();
+    let copied = copies.map(|copy| Copied {
+        id: copy.id.clone(),
+        name: copy.name.clone(),
+        enabled: copy.enabled,
+    });
+    copied.collect()
 }
 
 fn missing(job: Job, settings: &Settings, ledger: Option<&Ledger>) -> Vec<Missing> {

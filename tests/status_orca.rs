@@ -335,3 +335,113 @@ fn text_of_orca_cannot_reach_the_terminal() {
         "{shown}"
     );
 }
+
+#[test]
+fn a_copy_of_the_user_is_told() {
+    let copy = |id: &str, enabled| Automation {
+        id: id.to_string(),
+        name: "my copy".to_string(),
+        enabled,
+        ..stored(INTAKE)
+    };
+    for (own, copies, todo) in [
+        (true, vec![copy("copy-1", true)], true),
+        (true, vec![copy("copy-1", false)], true),
+        (false, vec![copy("copy-1", true)], true),
+        (false, vec![copy("copy-1", false)], false),
+        (
+            false,
+            vec![copy("copy-1", false), copy("copy-2", false)],
+            true,
+        ),
+    ] {
+        let world = with(
+            armed(INTAKE, &stored(INTAKE)),
+            own.then(|| on(stored(INTAKE))),
+        );
+        world.automations.borrow_mut().extend(copies.clone());
+        let shown = assert_shows(&world, &["my copy"]);
+        for copy in copies {
+            assert!(shown.contains(&copy.id), "{shown}");
+        }
+        assert_eq!(shown.contains("할 일:"), todo, "{shown}");
+        assert_eq!(shown.contains("할 일 없음"), !todo, "{shown}");
+    }
+}
+
+#[test]
+fn a_repo_that_goes_on_failing_is_told_beside_work_that_waits() {
+    const MINUTE: u64 = 60;
+    let failing = |exit: u8, code: &str, since: u64, count: u64| {
+        let world = healthy();
+        let mut ledger = ledger(exit);
+        ledger["scopes"]["new.issue"][REPO]["fail"] =
+            json!({"code": code, "since": since, "count": count});
+        world.write("state/intake.json", ledger);
+        world
+    };
+    let told = ["할 일:", REPO, "new.issue", "atelier check preview intake"];
+    for (exit, code, minutes, count, todo) in [
+        (0, "auth", 0, 1, true),
+        (5, "auth", 0, 1, true),
+        (0, "network", 30, 2, true),
+        (0, "network", 29, 2, false),
+        (0, "network", 30, 1, false),
+        (5, "network", 29, 2, false),
+    ] {
+        let world = failing(exit, code, AT - minutes * MINUTE, count);
+        let shown = assert_shows(&world, if todo { &told } else { &[] });
+        assert_eq!(shown.contains("할 일:"), todo, "{shown}");
+        assert_eq!(shown.contains(&format!("code {code}")), todo, "{shown}");
+        assert_eq!(shown.contains("할 일 없음"), !todo, "{shown}");
+    }
+
+    let world = failing(0, "auth", 1_000_000_000, 9);
+    assert_shows(&world, &["2001-09-0"]);
+    world.change(INTAKE, |a| a.enabled = false);
+    let shown = assert_shows(&world, &["Orca에서 끈"]);
+    assert!(!shown.contains("할 일:"), "{shown}");
+
+    let world = failing(0, "auth", AT, 1);
+    let mut left = world.json("state/intake.json");
+    let scope = left["scopes"]["new.issue"][REPO].clone();
+    left["scopes"]["new.issue"] = json!({REPO: ledger(0)["scopes"]["new.issue"][REPO],
+                                         "example-org/removed": scope});
+    world.write("state/intake.json", left);
+    let shown = assert_shows(&world, &["할 일 없음"]);
+    assert!(!shown.contains("removed"), "{shown}");
+}
+
+#[test]
+fn a_check_that_stopped_is_told_after_a_day() {
+    const DAY: u64 = 24 * 60 * 60;
+    let told = ["할 일:", "24시간", "atelier check preview health"];
+    let assert_told = |world: &World, limit: u64| {
+        let mut intake = ledger(1);
+        intake["runs"]["done"]["end"] = json!(AT + DAY);
+        world.write("state/intake.json", intake);
+        world.now.set(limit);
+        let shown = assert_shows(world, &["atelier/health: 켜짐"]);
+        assert!(!shown.contains("24시간"), "{shown}");
+        world.now.set(limit + 1);
+        assert_shows(world, &told);
+    };
+    let ended = healthy();
+    assert_told(&ended, AT - 3 + DAY);
+
+    let never = healthy();
+    std::fs::remove_file(never.path("state/health.json")).unwrap();
+    assert_told(&never, AT + 50 + DAY);
+
+    let mut open = ledger(1);
+    open["runs"] = json!({"open": {"2": {"at": AT + DAY}, "3": {"at": AT + DAY + 5}}});
+    let unfinished = healthy();
+    unfinished.write("state/health.json", open);
+    assert_told(&unfinished, AT + 50 + DAY);
+
+    for job in Job::ALL {
+        ended.change(job, |a| a.enabled = false);
+    }
+    let shown = assert_shows(&ended, &["할 일 없음"]);
+    assert!(!shown.contains("24시간"), "{shown}");
+}

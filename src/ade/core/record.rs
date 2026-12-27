@@ -226,6 +226,11 @@ impl Registration {
         self.armed_at.is_some()
     }
 
+    /// Since when it can be on, when this program turned it on or found it on.
+    pub fn on_since(&self) -> Option<u64> {
+        self.armed_at.or(self.arming_at)
+    }
+
     /// Whether it may have been turned on without a record of it.
     pub fn is_arming(&self) -> bool {
         self.arming_at.is_some() && !self.is_armed()
