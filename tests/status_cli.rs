@@ -225,3 +225,60 @@ fn help_lists_the_command() {
         .success()
         .stdout(contains("  status "));
 }
+
+const RELATIVE_PATHS: [&str; 5] = ["", ".", ":/nonexistent", "/nonexistent:", "bin"];
+
+fn plant_claude_in_the_current_folder(fake: &FakeClaude) {
+    let work = fake.dir("work");
+    std::fs::create_dir(work.join("bin")).unwrap();
+    for program in [work.join("claude"), work.join("bin/claude")] {
+        fake.add_script(&program, ": > \"${0%claude}ran\"\nprintf '[]'");
+    }
+}
+
+fn planted_claude_ran(fake: &FakeClaude) -> bool {
+    let work = fake.dir("work");
+    work.join("ran").exists() || work.join("bin/ran").exists()
+}
+
+#[test]
+fn a_claude_reached_through_a_relative_path_entry_is_not_run() {
+    let fake = FakeClaude::absent();
+    plant_claude_in_the_current_folder(&fake);
+    for path in RELATIVE_PATHS {
+        fake.atelier()
+            .env("PATH", path)
+            .arg("status")
+            .assert()
+            .success()
+            .stdout(contains("PATH 에서 `claude` 를 찾지 못했습니다"));
+        assert!(!planted_claude_ran(&fake), "PATH={path:?}");
+    }
+}
+
+#[test]
+fn an_absolute_entry_after_a_relative_one_is_used() {
+    let fake = listing(json!([plugin("0.68.0", "user")]));
+    plant_claude_in_the_current_folder(&fake);
+    for path in RELATIVE_PATHS {
+        let path = format!("{path}:{}", fake.dir("bin").display());
+        fake.atelier()
+            .env("PATH", &path)
+            .arg("status")
+            .assert()
+            .success()
+            .stdout(contains("0.68.0 (scope: user)"));
+        assert!(!planted_claude_ran(&fake), "PATH={path:?}");
+    }
+}
+
+#[test]
+fn an_unset_path_finds_no_claude() {
+    FakeClaude::absent()
+        .atelier()
+        .env_remove("PATH")
+        .arg("status")
+        .assert()
+        .success()
+        .stdout(contains("PATH 에서 `claude` 를 찾지 못했습니다"));
+}

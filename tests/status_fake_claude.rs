@@ -69,6 +69,10 @@ impl FakeClaude {
         std::fs::write(self.tmp.path().join("output"), output).unwrap();
     }
 
+    pub fn dir(&self, name: &str) -> PathBuf {
+        self.tmp.path().join(name)
+    }
+
     pub fn create_dir(&self, name: &str) -> PathBuf {
         let dir = self.tmp.path().join(name);
         std::fs::create_dir(&dir).unwrap();

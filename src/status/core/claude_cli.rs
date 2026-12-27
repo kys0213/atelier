@@ -1,7 +1,7 @@
 //! The edge to the `claude` executable.
 
-use std::ffi::OsString;
 use std::io::{ErrorKind, Read};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
@@ -25,16 +25,13 @@ pub trait PluginList {
 }
 
 pub struct ClaudeCli {
-    program: OsString,
+    program: PathBuf,
     timeout: Duration,
 }
 
 impl ClaudeCli {
-    pub fn new(program: impl Into<OsString>, timeout: Duration) -> Self {
-        Self {
-            program: program.into(),
-            timeout,
-        }
+    pub fn new(program: PathBuf, timeout: Duration) -> Self {
+        Self { program, timeout }
     }
 
     fn collect(&self, child: &mut Child, deadline: Instant) -> Result<Vec<u8>, ListError> {
