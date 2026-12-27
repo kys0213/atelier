@@ -155,6 +155,7 @@ fn run(session: &Session, output: &mut Output) -> Exit {
             report.failures.len()
         ));
         session.tell_failures(&report.failures, output);
+        session.tell_ongoing(output);
     }
     exit
 }

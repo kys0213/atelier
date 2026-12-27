@@ -1,4 +1,4 @@
-use super::{item_key, CheckRule, ScanContext};
+use super::{item_key, CheckRule, Ongoing, ScanContext};
 use crate::check::core::engine::{
     Class, Condition, FailingUnit, Failure, Found, Ledger, Scan, ScopeId,
 };
@@ -7,6 +7,7 @@ use crate::config::core::key::Job;
 use crate::shared::store::Document;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::borrow::Borrow;
 
 const MINUTE: u64 = 60;
 const DAY: u64 = 24 * 60 * MINUTE;
@@ -76,6 +77,11 @@ impl CheckRule for HealthCheck {
     fn describe_baseline(&self, _memo: Option<&Value>) -> Option<String> {
         None
     }
+
+    fn ongoing(&self, now: u64) -> Vec<Ongoing> {
+        let jobs = self.jobs.iter();
+        jobs.flat_map(|watched| watched.ongoing(now)).collect()
+    }
 }
 
 enum Seen {
@@ -92,6 +98,20 @@ impl WatchedJob {
                 .map_or(Seen::Unreadable, |ledger| Seen::Read(ledger.condition())),
             Err(_) => Seen::Unreadable,
         }
+    }
+
+    fn ongoing(&self, now: u64) -> Vec<Ongoing> {
+        let Seen::Read(condition) = self.look(now) else {
+            return Vec::new();
+        };
+        let failing = needing_help(condition.failing, &self.units, now);
+        failing
+            .map(|(unit, failing)| Ongoing {
+                job: self.job,
+                unit: unit.name.clone(),
+                failing,
+            })
+            .collect()
     }
 }
 
@@ -184,6 +204,19 @@ fn needs_help(unit: &FailingUnit, now: u64) -> bool {
     }
 }
 
+/// The units in the settings with a failure that does not pass by itself.
+fn needing_help<F: Borrow<FailingUnit>>(
+    failing: impl IntoIterator<Item = F>,
+    units: &[WatchedUnit],
+    now: u64,
+) -> impl Iterator<Item = (&WatchedUnit, F)> {
+    failing.into_iter().filter_map(move |failing| {
+        let known: &FailingUnit = failing.borrow();
+        let unit = units.iter().find(|unit| unit.scope == known.scope)?;
+        needs_help(known, now).then_some((unit, failing))
+    })
+}
+
 fn judge(job: Job, units: &[WatchedUnit], seen: &Seen, memo: Option<&Value>, now: u64) -> Scan {
     let memo = Memo::read(memo).next(seen, now);
     let mut troubles = Vec::new();
@@ -198,15 +231,12 @@ fn judge(job: Job, units: &[WatchedUnit], seen: &Seen, memo: Option<&Value>, now
             troubles.extend(began.map(|it| Trouble::of_job("round_unfinished", it.since)));
             let began = memo.items_unclaimed.iter();
             troubles.extend(began.map(|it| Trouble::of_job("items_unclaimed", it.since)));
-            let failing = condition.failing.iter();
-            let failing = failing.filter(|failing| needs_help(failing, now));
-            troubles.extend(failing.filter_map(|failing| {
-                Some(Trouble {
-                    unit: Some(units.iter().find(|unit| unit.scope == failing.scope)?),
-                    code: &failing.code,
-                    class: failing.class,
-                    since: failing.since,
-                })
+            let failing = needing_help(&condition.failing, units, now);
+            troubles.extend(failing.map(|(unit, failing)| Trouble {
+                unit: Some(unit),
+                code: &failing.code,
+                class: failing.class,
+                since: failing.since,
             }));
         }
     }

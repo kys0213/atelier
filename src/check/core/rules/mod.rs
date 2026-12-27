@@ -3,8 +3,9 @@
 pub mod health_check;
 pub mod new_issue;
 
-use crate::check::core::engine::{Failure, Scan};
+use crate::check::core::engine::{FailingUnit, Failure, Scan};
 use crate::config::core::checks::Rule;
+use crate::config::core::key::Job;
 use crate::shared::clock::Deadline;
 use crate::sources::gh::GhError;
 use serde_json::{Map, Value};
@@ -41,6 +42,18 @@ pub trait CheckRule {
 
     /// What `memo` marks as seen, for the user. `None` when it cannot be read.
     fn describe_baseline(&self, memo: Option<&Value>) -> Option<String>;
+
+    /// The failures of other jobs that go on, also when their items were taken.
+    fn ongoing(&self, _now: u64) -> Vec<Ongoing> {
+        Vec::new()
+    }
+}
+
+pub struct Ongoing {
+    pub job: Job,
+    /// The name in the settings.
+    pub unit: String,
+    pub failing: FailingUnit,
 }
 
 /// What a baseline marks as seen.
