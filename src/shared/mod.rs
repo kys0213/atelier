@@ -1,5 +1,6 @@
-//! Helpers shared by the `git` and `session` subsystems.
+//! Helpers used by more than one subsystem.
 
 pub mod path;
 pub mod process;
 pub mod shell;
+pub mod store;
