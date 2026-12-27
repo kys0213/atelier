@@ -14,8 +14,7 @@ use std::time::Duration;
 pub const CALL_LIMIT: Duration = Duration::from_secs(20);
 /// For a report that should not keep its reader waiting.
 pub const STATUS_CALL_LIMIT: Duration = Duration::from_secs(5);
-/// Seconds.
-const PRECHECK_TIMEOUT: &str = "60";
+pub const PRECHECK_TIMEOUT_SECONDS: u64 = 60;
 /// The command inside the macOS app.
 pub const APP_PATH: &str = "/Applications/Orca.app/Contents/Resources/bin/orca";
 
@@ -270,7 +269,7 @@ impl Orca for OrcaCli {
             "--precheck",
             new.precheck,
             "--precheck-timeout",
-            PRECHECK_TIMEOUT,
+            &PRECHECK_TIMEOUT_SECONDS.to_string(),
             "--disabled",
         ])
     }

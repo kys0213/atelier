@@ -1,0 +1,266 @@
+use crate::config::core::key::Job;
+use crate::sources::orca::{Automation, AutomationBot};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+
+/// Which automations this program registered. Fields and jobs this version does
+/// not know are kept.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct InstallRecord {
+    entries: Vec<(Job, Entry)>,
+    foreign_jobs: Map<String, Value>,
+    extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BadRecord;
+
+/// A job for which this program began to create an automation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "RawEntry", into = "RawEntry")]
+pub struct Entry {
+    claimed_at: u64,
+    registration: Option<Registration>,
+    extra: Map<String, Value>,
+}
+
+/// An automation whose ID is known.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Registration {
+    id: String,
+    /// Digests under the names of their fields. One that is missing or in
+    /// another form is equal to none.
+    written: Map<String, Value>,
+    armed_at: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RawEntry {
+    claimed_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    written: Option<Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    armed_at: Option<u64>,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
+}
+
+impl TryFrom<RawEntry> for Entry {
+    type Error = &'static str;
+
+    fn try_from(raw: RawEntry) -> Result<Self, Self::Error> {
+        let registration = match (raw.id, raw.written, raw.armed_at) {
+            (None, None, None) => None,
+            (Some(id), written, armed_at) if !id.is_empty() => Some(Registration {
+                id,
+                written: written.unwrap_or_default(),
+                armed_at,
+            }),
+            _ => return Err("a registration without an ID"),
+        };
+        Ok(Entry {
+            claimed_at: raw.claimed_at,
+            registration,
+            extra: raw.extra,
+        })
+    }
+}
+
+impl From<Entry> for RawEntry {
+    fn from(entry: Entry) -> Self {
+        let mut raw = RawEntry {
+            claimed_at: entry.claimed_at,
+            id: None,
+            written: None,
+            armed_at: None,
+            extra: entry.extra,
+        };
+        if let Some(registration) = entry.registration {
+            raw.id = Some(registration.id);
+            raw.written = Some(registration.written);
+            raw.armed_at = registration.armed_at;
+        }
+        raw
+    }
+}
+
+impl InstallRecord {
+    pub fn from_document(mut document: Map<String, Value>) -> Result<Self, BadRecord> {
+        let mut jobs = match document.shift_remove("jobs") {
+            None => Map::new(),
+            Some(Value::Object(jobs)) => jobs,
+            Some(_) => return Err(BadRecord),
+        };
+        let mut entries = Vec::new();
+        for job in Job::ALL {
+            if let Some(entry) = jobs.shift_remove(job.name()) {
+                let entry = serde_json::from_value(entry).map_err(|_| BadRecord)?;
+                entries.push((job, entry));
+            }
+        }
+        Ok(InstallRecord {
+            entries,
+            foreign_jobs: jobs,
+            extra: document,
+        })
+    }
+
+    pub fn into_document(self) -> Map<String, Value> {
+        let mut jobs = self.foreign_jobs;
+        for (job, entry) in self.entries {
+            jobs.insert(job.name().to_string(), json!(entry));
+        }
+        let mut document = self.extra;
+        document.insert("jobs".to_string(), Value::Object(jobs));
+        document
+    }
+
+    pub fn entry(&self, job: Job) -> Option<&Entry> {
+        let mut entries = self.entries.iter();
+        entries.find(|(own, _)| *own == job).map(|(_, entry)| entry)
+    }
+
+    pub fn entry_mut(&mut self, job: Job) -> Option<&mut Entry> {
+        let mut entries = self.entries.iter_mut();
+        entries.find(|(own, _)| *own == job).map(|(_, entry)| entry)
+    }
+
+    /// Before the automation is created, and again before it is tried again.
+    pub fn claim(&mut self, job: Job, at: u64) {
+        match self.entry_mut(job) {
+            Some(entry) => entry.claimed_at = at,
+            None => {
+                let entry = Entry {
+                    claimed_at: at,
+                    registration: None,
+                    extra: Map::new(),
+                };
+                self.entries.push((job, entry));
+            }
+        }
+    }
+
+    pub fn forget(&mut self, job: Job) {
+        self.entries.retain(|(own, _)| *own != job);
+    }
+}
+
+impl Entry {
+    pub fn registration(&self) -> Option<&Registration> {
+        self.registration.as_ref()
+    }
+
+    pub fn registration_mut(&mut self) -> Option<&mut Registration> {
+        self.registration.as_mut()
+    }
+
+    /// `stored` is what the list shows, not what was sent.
+    pub fn register(&mut self, stored: &Automation) {
+        let mut registration = Registration {
+            id: stored.id.clone(),
+            written: Map::new(),
+            armed_at: None,
+        };
+        for field in Field::ALL {
+            registration.record(field, stored);
+        }
+        self.registration = Some(registration);
+    }
+}
+
+impl Registration {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn is_armed(&self) -> bool {
+        self.armed_at.is_some()
+    }
+
+    pub fn arm(&mut self, at: u64) {
+        self.armed_at = Some(at);
+    }
+
+    /// Only for a field that this program has just written: recording one that
+    /// the user changed would make it look like this program's own.
+    pub fn record(&mut self, field: Field, stored: &Automation) {
+        let digest = Value::String(field.digest(stored));
+        self.written.insert(field.name().to_string(), digest);
+    }
+
+    /// The fields that no longer hold what was recorded.
+    pub fn changed(&self, stored: &Automation) -> Vec<Field> {
+        let fields = Field::ALL.into_iter();
+        fields.filter(|field| !self.holds(*field, stored)).collect()
+    }
+
+    pub fn holds(&self, field: Field, stored: &Automation) -> bool {
+        let written = self.written.get(field.name()).and_then(Value::as_str);
+        written == Some(&field.digest(stored))
+    }
+}
+
+/// A value whose change makes an automation the user's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    Name,
+    Prompt,
+    Precheck,
+    Schedule,
+    Bot,
+    Model,
+}
+
+impl Field {
+    pub const ALL: [Field; 6] = [
+        Field::Name,
+        Field::Prompt,
+        Field::Precheck,
+        Field::Schedule,
+        Field::Bot,
+        Field::Model,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Field::Name => "name",
+            Field::Prompt => "prompt",
+            Field::Precheck => "precheck",
+            Field::Schedule => "schedule",
+            Field::Bot => "bot",
+            Field::Model => "model",
+        }
+    }
+
+    fn digest(self, stored: &Automation) -> String {
+        let bot = stored.bot.as_ref();
+        let value = match self {
+            Field::Name => json!(stored.name),
+            Field::Prompt => json!(stored.prompt),
+            Field::Precheck => json!(stored.precheck.as_ref().map(|precheck| json!({
+                "command": precheck.command,
+                "timeoutSeconds": precheck.timeout_seconds,
+            }))),
+            Field::Schedule => json!(stored.rrule),
+            Field::Bot => json!(bot.map(|bot| &bot.id)),
+            Field::Model => json!(bot.and_then(|bot: &AutomationBot| bot.agent_setup.as_ref())),
+        };
+        format!("{:x}", Sha256::digest(with_sorted_keys(value).to_string()))
+    }
+}
+
+fn with_sorted_keys(value: Value) -> Value {
+    match value {
+        Value::Object(fields) => {
+            let mut fields: Vec<_> = fields.into_iter().collect();
+            fields.sort_by(|(one, _), (other, _)| one.cmp(other));
+            let fields = fields.into_iter();
+            Value::Object(fields.map(|(k, v)| (k, with_sorted_keys(v))).collect())
+        }
+        Value::Array(items) => items.into_iter().map(with_sorted_keys).collect(),
+        other => other,
+    }
+}

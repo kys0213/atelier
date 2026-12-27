@@ -1,0 +1,132 @@
+mod fake_command;
+
+use atelier::ade::core::texts::{is_marked, texts, Difference};
+use atelier::config::core::key::Job;
+use atelier::sources::orca::Precheck;
+use fake_command::add_command;
+use std::fs;
+use std::process::Command;
+use tempfile::TempDir;
+
+/// The exit code and stdout of a shell with the environment of an automation.
+fn shell(home: &TempDir, line: &str) -> (i32, String) {
+    let mut shell = Command::new("/bin/sh");
+    shell.args(["-c", line]).env_clear();
+    shell.env("HOME", home.path()).env("PATH", "/usr/bin:/bin");
+    let ended = shell.output().unwrap();
+    let stdout = String::from_utf8(ended.stdout).unwrap();
+    (ended.status.code().unwrap(), stdout)
+}
+
+fn home_with_program(body: &str) -> TempDir {
+    let home = TempDir::new().unwrap();
+    fs::create_dir_all(home.path().join(".local/bin")).unwrap();
+    add_command(&home.path().join(".local/bin/atelier"), body);
+    home
+}
+
+#[test]
+fn each_job_has_its_own_name_schedule_and_mark() {
+    let found = Job::ALL.map(texts).map(|t| (t.name, t.schedule, t.mark));
+    let expected = [
+        ("atelier/intake", "*/10 * * * *", "[atelier:intake]"),
+        ("atelier/health", "0 * * * *", "[atelier:health]"),
+    ];
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn the_check_and_the_prompt_call_the_installed_program() {
+    let home = home_with_program("echo \"$*\"; exit 5");
+    for (job, checked) in [
+        (Job::Intake, "check run intake\n"),
+        (Job::Health, "check run health --wake-on-failure\n"),
+    ] {
+        let texts = texts(job);
+        assert_eq!(shell(&home, texts.precheck), (5, checked.to_string()));
+        let (command, _) = texts.prompt.split_once(" 를 실행하고").unwrap();
+        let guided = format!("check guide {}\n", job.name());
+        assert_eq!(shell(&home, command), (5, guided));
+    }
+}
+
+#[test]
+fn a_mark_is_the_whole_last_line() {
+    for job in Job::ALL {
+        let (prompt, mark) = (texts(job).prompt, texts(job).mark);
+        assert_eq!(Job::ALL.map(|other| is_marked(prompt, other)), {
+            Job::ALL.map(|other| other == job)
+        });
+        for marked in [
+            mark.to_string(),
+            format!("{prompt}\n"),
+            format!("{prompt} \t\r\n\r\n \n"),
+            prompt.replace('\n', "\r\n"),
+            format!("other\n{mark}"),
+        ] {
+            assert!(is_marked(&marked, job), "{marked:?}");
+        }
+        for unmarked in [
+            String::new(),
+            format!("{prompt}\nmore"),
+            format!("x{mark}"),
+            format!(" {mark}"),
+            format!("{mark}x"),
+            mark.to_uppercase(),
+        ] {
+            assert!(!is_marked(&unmarked, job), "{unmarked:?}");
+        }
+    }
+}
+
+#[test]
+fn only_line_ends_and_the_end_of_a_prompt_may_differ() {
+    for job in Job::ALL {
+        let texts = texts(job);
+        let prompt = texts.prompt;
+        for (stored, expected) in [
+            (prompt.to_string(), Difference::Same),
+            (prompt.replace('\n', "\r\n"), Difference::Tolerated),
+            (format!("{prompt}\n"), Difference::Tolerated),
+            (format!("{prompt} \r\n\n"), Difference::Tolerated),
+            (prompt.replacen(' ', "  ", 1), Difference::Changed),
+            (prompt.replacen('\n', " \n", 1), Difference::Changed),
+            (prompt.replacen('\n', "\n\n", 1), Difference::Changed),
+            (prompt.replacen('\n', "\r", 1), Difference::Changed),
+            (format!(" {prompt}"), Difference::Changed),
+            (prompt.replace(texts.mark, ""), Difference::Changed),
+            (String::new(), Difference::Changed),
+        ] {
+            assert_eq!(texts.prompt_difference(&stored), expected, "{stored:?}");
+        }
+    }
+}
+
+#[test]
+fn only_blanks_at_the_end_of_a_check_may_differ() {
+    for job in Job::ALL {
+        let texts = texts(job);
+        let command = texts.precheck;
+        let difference = |command: String, timeout_seconds| {
+            texts.precheck_difference(Some(&Precheck {
+                command,
+                timeout_seconds,
+            }))
+        };
+        for (stored, expected) in [
+            (command.to_string(), Difference::Same),
+            (format!("{command} "), Difference::Tolerated),
+            (format!("{command}\n"), Difference::Tolerated),
+            (format!(" {command}"), Difference::Changed),
+            (command.replacen(' ', "  ", 1), Difference::Changed),
+            (command.replace('"', "“"), Difference::Changed),
+            (command.replace("$HOME", "/home/x"), Difference::Changed),
+            (format!("{command};"), Difference::Changed),
+            (String::new(), Difference::Changed),
+        ] {
+            assert_eq!(difference(stored.clone(), 60), expected, "{stored:?}");
+        }
+        assert_eq!(difference(command.to_string(), 61), Difference::Changed);
+        assert_eq!(texts.precheck_difference(None), Difference::Changed);
+    }
+}

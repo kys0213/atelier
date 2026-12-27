@@ -3,6 +3,8 @@
 
 mod fake_command;
 
+use atelier::ade::core::texts::texts;
+use atelier::config::core::key::Job;
 use fake_command::add_command;
 use serde_json::json;
 use std::fs::{self, File};
@@ -12,8 +14,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
-
-const REGISTERED: &str = r#"A="$HOME/.local/bin/atelier"; "$A" check run health --wake-on-failure; c=$?; case $c in 0|1|3|4|5) exit $c;; esac; S="$HOME/.atelier/wake/cli"; mkdir -p "${S%/*}"; touch "$S.now"; [ -n "$(find "$S" -mmin -50 ! -newer "$S.now" 2>/dev/null)" ] && exit $c; touch "$S"; exit 0"#;
 
 /// A home folder with a space in its path.
 struct Home {
@@ -71,7 +71,8 @@ impl Home {
 
     fn check(&self) -> i32 {
         let mut command = Command::new(self.shell);
-        command.args(["-c", REGISTERED]).env_clear();
+        let registered = texts(Job::Health).precheck;
+        command.args(["-c", registered]).env_clear();
         command.env("HOME", self.at(""));
         command.env("PATH", "/usr/bin:/bin");
         let ended = command.output().unwrap();
