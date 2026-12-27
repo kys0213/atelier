@@ -1,0 +1,7 @@
+# <name> [checksum] [attest]
+# checksum: listed in SHA256SUMS. attest: published only with a build attestation.
+atelier-x86_64-unknown-linux-musl.tar.gz checksum attest
+atelier-aarch64-apple-darwin.tar.gz checksum attest
+install.sh checksum attest
+SHA256SUMS attest
+THIRD-PARTY-LICENSES.md
