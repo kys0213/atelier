@@ -142,6 +142,28 @@ describe('ensure-binary.sh with the install directory missing from PATH', () => 
   })
 })
 
+describe('ensure-binary.sh of an older plugin', () => {
+  beforeEach(() => writeFileSync(join(root, 'plugin/.claude-plugin/plugin.json'), '{"version": "0.68.1"}'))
+
+  for (const version of ['1.0.0', '1.0.0-rc.1']) {
+    for (const [place, path] of [
+      ['on', () => `${installDir}:${fakeBin}:${SYSTEM_PATH}`],
+      ['missing from', () => `${fakeBin}:${SYSTEM_PATH}`],
+    ]) {
+      test(`neither builds nor replaces ${version} with the install directory ${place} PATH`, () => {
+        executable(installed, versionScript(version))
+
+        const r = ensureBinary({ path: path() })
+
+        assert.equal(r.code, 0, r.output)
+        assert.equal(r.output, `atelier CLI is up to date (v${version}).\n`)
+        assert.equal(existsSync(built), false)
+        assert.equal(readFileSync(installed, 'utf8'), versionScript(version))
+      })
+    }
+  }
+})
+
 describe('ensure-binary.sh when the replacement fails', () => {
   beforeEach(() => executable(installed, versionScript(LOWER)))
 
