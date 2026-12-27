@@ -1,9 +1,8 @@
 pub mod cli;
 
 use crate::config::core::key::Key;
-use crate::config::core::settings::{assign, remove, Settings};
-use crate::shared::store::{Document, StoreError};
-use std::fmt;
+use crate::config::core::settings::{change, Change, Problem, Settings};
+use crate::shared::store::{Document, StoreError, Updated};
 use std::time::Duration;
 
 const LOCK_WAIT: Duration = Duration::from_secs(5);
@@ -11,21 +10,12 @@ const LOCK_WAIT: Duration = Duration::from_secs(5);
 #[derive(Debug)]
 pub enum ConfigError {
     Store(StoreError),
-    Invalid(String),
+    Invalid(Vec<Problem>),
 }
 
 impl From<StoreError> for ConfigError {
     fn from(error: StoreError) -> Self {
         ConfigError::Store(error)
-    }
-}
-
-impl fmt::Display for ConfigError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ConfigError::Store(error) => error.fmt(f),
-            ConfigError::Invalid(message) => f.write_str(message),
-        }
     }
 }
 
@@ -44,17 +34,9 @@ impl ConfigService {
     }
 
     /// Empty `values` removes the key.
-    pub fn set(&self, key: Key, values: &[String]) -> Result<(), ConfigError> {
-        let updated = self.document.update(LOCK_WAIT, |document| {
-            if values.is_empty() {
-                remove(document, key)
-            } else {
-                assign(document, key, values)
-            }
-            .and_then(|()| Settings::from_document(document))
-            .map(|_| ())
-            .map_err(ConfigError::Invalid)
-        });
-        updated.map(|_| ())
+    pub fn set(&self, key: Key, values: &[String]) -> Result<Updated<Change>, ConfigError> {
+        self.document.update(LOCK_WAIT, |document| {
+            change(document, key, values).map_err(ConfigError::Invalid)
+        })
     }
 }
