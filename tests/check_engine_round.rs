@@ -538,6 +538,27 @@ fn a_panic_fails_its_unit_and_the_others_are_read() {
 }
 
 #[test]
+fn a_unit_that_panicked_is_handed_out_next_to_the_items_of_another() {
+    let fx = Fixture::new();
+    let rule = FakeRule::new(&[APP, OTHER], |unit, _| {
+        assert_ne!(unit, APP, "a mistake in the rule");
+        holds(&["k"])
+    });
+    assert_eq!(fx.finish(&rule).0, 0);
+    let due = fx.runner(&[&rule]).claim().result.unwrap();
+    assert_eq!(
+        (&due.items[0].key[..], &due.items[0].scope),
+        ("k", &scope(OTHER))
+    );
+    let failing: Vec<_> = due
+        .failing
+        .iter()
+        .map(|it| (&it.scope, &it.code[..]))
+        .collect();
+    assert_eq!(failing, [(&scope(APP), "internal_error")]);
+}
+
+#[test]
 fn a_panic_changes_nothing_that_is_known_of_its_unit() {
     let fx = Fixture::new();
     let read = |keys: &'static [&str], cursor: &'static str| {

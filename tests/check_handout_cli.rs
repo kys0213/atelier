@@ -456,6 +456,40 @@ fn a_mistake_in_the_command_or_the_settings_hands_out_nothing() {
 }
 
 #[test]
+fn a_repo_that_atelier_failed_to_read_is_named_next_to_the_items_of_another() {
+    let home = Home::watching(&["Example-Org/App", OTHER]);
+    home.lists(OTHER, "open", &[issue(OTHER, 11)]);
+    assert_eq!(home.code(&["run", "intake"]), 0);
+    let mut ledger = home.ledger();
+    ledger["scopes"]["new.issue"][APP]["fail"] =
+        json!({"code": "internal_error", "class": "fix", "since": PAST, "count": 1});
+    home.write_ledger(&ledger);
+    let due = due(&home);
+    assert_eq!(due["items"][0]["unit"], OTHER);
+    let expected = json!([{"rule": "new.issue", "unit": "Example-Org/App",
+                           "code": "internal_error", "class": "fix",
+                           "since": PAST, "consecutive": 1}]);
+    assert_eq!(due["errors"], expected);
+}
+
+#[test]
+fn settings_without_repos_leave_the_ledger_alone() {
+    let home = with_waiting_issue();
+    let before = fs::read(home.ledger_path()).unwrap();
+    home.configure(json!({"schema": 1, "repos": []}));
+    for command in [
+        &["run", "intake"][..],
+        &["baseline", "intake"],
+        &["preview", "intake"],
+        &["due", "intake"],
+        &["ack", "intake", "k"],
+    ] {
+        assert_eq!(home.code(command), 3, "{command:?}");
+    }
+    assert_eq!(fs::read(home.ledger_path()).unwrap(), before);
+}
+
+#[test]
 fn errors_carry_the_recorded_class_and_an_unknown_one_has_to_be_fixed() {
     let home = Home::watching(&[APP]);
     for (code, recorded, class) in [
