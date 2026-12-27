@@ -56,7 +56,7 @@ fn shared_executable(content: &str, path: &Path) -> PathBuf {
 /// Linux refuses to execute a file that any process holds open for writing
 /// (ETXTBSY), and a child forked by a parallel test inherits this process's
 /// descriptors. A separate shell does the writing.
-fn write_executable(path: &Path, content: &str) {
+pub fn write_executable(path: &Path, content: &str) {
     let written = Command::new("/bin/sh")
         .args([
             "-c",

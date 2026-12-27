@@ -14,6 +14,7 @@ const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 pub enum ListError {
     NoAbsolutePathEntry,
     ClaudeNotFound,
+    InterpreterNotFound,
     /// `None` when a signal ended the process.
     Failed(Option<i32>),
     TimedOut(Duration),
@@ -82,6 +83,11 @@ impl PluginList for ClaudeCli {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| match e.kind() {
+                // Starting a script whose `#!` interpreter is missing gives the
+                // same error as starting a missing file.
+                ErrorKind::NotFound if self.command.program.exists() => {
+                    ListError::InterpreterNotFound
+                }
                 ErrorKind::NotFound => ListError::ClaudeNotFound,
                 _ => io_error(e),
             })?;

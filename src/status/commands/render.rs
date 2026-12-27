@@ -105,6 +105,15 @@ fn describe(reason: &UnverifiedReason) -> String {
         UnverifiedReason::List(ListError::ClaudeNotFound) => {
             "PATH 에서 `claude` 를 찾지 못했습니다".to_string()
         }
+        UnverifiedReason::List(ListError::InterpreterNotFound) => {
+            "`claude` 를 찾았지만 실행하지 못했습니다. 파일의 첫 줄에 적힌 해석기가 없습니다".to_string()
+        }
+        // The shell and `env` exit with 127 when they cannot find a command.
+        UnverifiedReason::List(ListError::Failed(Some(127))) => {
+            "`claude plugin list --json` 이 종료 코드 127 로 실패했습니다. `claude` 에 필요한 명령(예: `node`)이 \
+             PATH 의 절대 경로 항목에 없을 수 있습니다"
+                .to_string()
+        }
         UnverifiedReason::List(ListError::Failed(Some(code))) => {
             format!("`claude plugin list --json` 이 종료 코드 {code} 로 실패했습니다")
         }

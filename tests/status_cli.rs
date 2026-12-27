@@ -3,7 +3,7 @@ mod status_fake_claude;
 use predicates::prelude::*;
 use predicates::str::contains;
 use serde_json::{json, Value};
-use status_fake_claude::fake_command::{add_command, add_node_script};
+use status_fake_claude::fake_command::{add_command, add_node_script, write_executable};
 use status_fake_claude::FakeClaude;
 use std::time::{Duration, Instant};
 
@@ -179,6 +179,26 @@ fn a_failing_claude_is_unverified() {
         &FakeClaude::script("echo secret-detail >&2\nexit 7"),
         "종료 코드 7",
     );
+}
+
+#[test]
+fn a_claude_whose_interpreter_is_missing_is_not_called_missing() {
+    let fake = FakeClaude::absent();
+    write_executable(&fake.program(), "#!/nonexistent/node\n");
+    assert_unverified(&fake, "`claude` 를 찾았지만 실행하지 못했습니다");
+    report(&fake)
+        .stdout(contains("해석기"))
+        .stdout(contains("찾지 못했습니다").not());
+}
+
+#[test]
+fn a_claude_that_lacks_a_command_points_at_path_not_at_claude() {
+    let fake = FakeClaude::absent();
+    let elsewhere = fake.create_dir("elsewhere");
+    add_command(&elsewhere.join("node"), "");
+    add_node_script(&fake.program(), &elsewhere);
+    assert_unverified(&fake, "종료 코드 127");
+    report(&fake).stdout(contains("`claude` 에 필요한 명령(예: `node`)"));
 }
 
 #[test]
