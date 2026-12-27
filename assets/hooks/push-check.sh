@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/sh
 # push-check.sh — Stop hook shim
 # 열린 PR 이 있는 브랜치에 push 되지 않은 커밋이 남아 있으면 Stop 을 block 합니다.
 #
@@ -7,7 +7,10 @@
 #
 # 트리거: Stop (글로벌 등록)
 
-source "${BASH_SOURCE[0]%/*}/../scripts/absolute-path.sh" 2>/dev/null || exit 0
+# `.` 으로 읽지 못하면 sh 는 0 이 아닌 코드로 바로 끝난다. subshell 에서 먼저 읽어 원인만 stderr 에 남긴다.
+ABSOLUTE_PATH="${0%/*}/../scripts/absolute-path.sh"
+(. "$ABSOLUTE_PATH") || exit 0
+. "$ABSOLUTE_PATH"
 keep_absolute_path_entries || exit 0
 command -v atelier >/dev/null 2>&1 || exit 0
 

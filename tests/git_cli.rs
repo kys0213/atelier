@@ -111,23 +111,18 @@ fn repo_on_branch(branch: &str) -> tempfile::TempDir {
     tmp
 }
 
+fn guard(repo: &std::path::Path, target: &str, tool_input: serde_json::Value) -> Command {
+    let repo = repo.to_str().unwrap();
+    let mut command = atelier();
+    command
+        .args(["git", "guard", target, "--project-dir", repo])
+        .args(["--default-branch", "main"])
+        .write_stdin(serde_json::json!({ "tool_input": tool_input, "cwd": repo }).to_string());
+    command
+}
+
 fn guard_commit(repo: &std::path::Path, command: &str) -> assert_cmd::assert::Assert {
-    let payload = serde_json::json!({
-        "tool_input": { "command": command },
-        "cwd": repo.to_str().unwrap(),
-    });
-    atelier()
-        .args([
-            "git",
-            "guard",
-            "commit",
-            "--project-dir",
-            repo.to_str().unwrap(),
-            "--default-branch",
-            "main",
-        ])
-        .write_stdin(payload.to_string())
-        .assert()
+    guard(repo, "commit", serde_json::json!({ "command": command })).assert()
 }
 
 #[test]
@@ -146,6 +141,29 @@ fn git_guard_commit_passes_opaque_exec_on_work_branch() {
     guard_commit(repo.path(), "python3 -c 'print(1)'")
         .success()
         .stdout(predicate::str::is_empty());
+}
+
+#[test]
+fn git_guard_protects_the_branch_when_path_is_unset() {
+    for (branch, code) in [("main", 2), ("feature", 0)] {
+        let repo = repo_on_branch(branch);
+        for (target, tool_input) in [
+            (
+                "commit",
+                serde_json::json!({ "command": "git commit -m x" }),
+            ),
+            (
+                "write",
+                serde_json::json!({ "file_path": repo.path().join("a") }),
+            ),
+        ] {
+            guard(repo.path(), target, tool_input)
+                .env_clear()
+                .env("HOME", repo.path())
+                .assert()
+                .code(code);
+        }
+    }
 }
 
 #[test]

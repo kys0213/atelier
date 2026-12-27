@@ -388,3 +388,86 @@ fn a_saved_change_that_may_not_be_on_disk_is_a_success_that_says_so() {
     assert_eq!(updated.value, 7);
     assert_eq!(fx.json()["account"], "octocat");
 }
+
+/// Another program acts at the point between reading the file and writing it.
+fn put_while(fx: &Fixture, act: impl FnOnce()) -> Result<(), StoreError> {
+    let insert = |document: &mut Map<String, Value>| {
+        document.insert("account".into(), "octocat".into());
+        act();
+        Ok(())
+    };
+    fx.document().update(SHORT, insert).map(|_| ())
+}
+
+fn assert_refused(fx: &Fixture, result: Result<(), StoreError>) {
+    assert!(
+        matches!(result, Err(StoreError::FileChanged { .. })),
+        "{result:?}"
+    );
+    let names = fs::read_dir(fx.folder()).unwrap();
+    let names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    assert!(!names.into_iter().any(|name| name.ends_with(".tmp")));
+}
+
+#[test]
+fn a_file_that_appears_while_a_new_one_is_written_is_kept() {
+    let theirs = r#"{"schema":1,"repos":["example-org/app"]}"#;
+    let fx = Fixture::new();
+    let result = put_while(&fx, || fs::write(fx.path(), theirs).unwrap());
+    assert_refused(&fx, result);
+    assert_eq!(fs::read_to_string(fx.path()).unwrap(), theirs);
+
+    let fx = Fixture::new();
+    let result = put_while(&fx, || symlink("gone.json", fx.path()).unwrap());
+    assert_refused(&fx, result);
+    assert!(fx.path().is_symlink());
+}
+
+#[test]
+fn a_file_changed_after_it_was_read_is_kept() {
+    let theirs = r#"{"schema":1,"repos":["example-org/app"]}"#;
+    let fx = Fixture::with_file(r#"{"schema":1}"#);
+    let result = put_while(&fx, || fs::write(fx.path(), theirs).unwrap());
+    assert_refused(&fx, result);
+    assert_eq!(fs::read_to_string(fx.path()).unwrap(), theirs);
+
+    let fx = Fixture::with_file(r#"{"schema":1}"#);
+    let result = put_while(&fx, || fs::write(fx.path(), r#"{"schema": 1}"#).unwrap());
+    assert_refused(&fx, result);
+}
+
+#[test]
+fn a_file_replaced_by_a_link_after_it_was_read_stays_a_link() {
+    let same = r#"{"schema":1}"#;
+    let fx = Fixture::with_file(same);
+    let moved = fx.home.path().join("dotfiles.json");
+    let result = put_while(&fx, || {
+        fs::rename(fx.path(), &moved).unwrap();
+        symlink(&moved, fx.path()).unwrap();
+    });
+    assert_refused(&fx, result);
+    assert!(fx.path().is_symlink());
+    assert_eq!(fs::read_to_string(&moved).unwrap(), same);
+}
+
+#[test]
+fn a_file_that_disappears_after_it_was_read_is_not_written_again() {
+    let fx = Fixture::with_file(r#"{"schema":1}"#);
+    let result = put_while(&fx, || fs::remove_file(fx.path()).unwrap());
+    assert_refused(&fx, result);
+    assert!(!fx.path().exists());
+}
+
+#[test]
+fn only_a_first_write_reports_a_new_file() {
+    let fx = Fixture::new();
+    let update = |value: &str| {
+        let insert = |document: &mut Map<String, Value>| {
+            document.insert("account".into(), value.into());
+            Ok::<_, StoreError>(())
+        };
+        fx.document().update(SHORT, insert).unwrap().created
+    };
+    assert_eq!(update("octocat"), Some(fx.path()));
+    assert_eq!(update("hubot"), None);
+}
