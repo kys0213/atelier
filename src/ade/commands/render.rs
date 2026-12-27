@@ -300,6 +300,19 @@ fn report(report: &JobReport) -> String {
     out
 }
 
+pub fn copy(id: &str, name: &str, enabled: bool) -> String {
+    let next = if enabled {
+        "켜져 있어서 같은 일을 할 수 있습니다. Orca에서 끄거나 지우세요"
+    } else {
+        "꺼져 있습니다. 쓰지 않으면 Orca에서 지우세요"
+    };
+    format!(
+        "같은 표시의 다른 자동화가 있습니다: {} (ID {}). `install`은 바꾸지 않습니다. {next}",
+        escape_unprintable(name),
+        escape_unprintable(id)
+    )
+}
+
 fn event(event: &Event, report: &JobReport) -> String {
     let job = report.job.name();
     match event {
@@ -345,6 +358,7 @@ fn event(event: &Event, report: &JobReport) -> String {
         Event::OtherBot { held: false } => {
             "등록된 봇이 --bot과 다릅니다. 봇은 바꾸지 않았으니 Orca에서 바꾸세요".to_string()
         }
+        Event::Copy { id, name, enabled } => copy(id, name, *enabled),
         Event::CreateRefused { reason, bot } => {
             let next = if bot.contains(is_unprintable) {
                 format!(

@@ -64,6 +64,12 @@ pub enum Event {
     OtherBot {
         held: bool,
     },
+    /// The user made another one with the mark.
+    Copy {
+        id: String,
+        name: String,
+        enabled: bool,
+    },
     /// Orca did not create it, and the user can do it from a chat with `bot`.
     CreateRefused {
         reason: Option<Refusal>,
@@ -112,7 +118,11 @@ impl Event {
             | Event::Baselined
             | Event::TurnedOn
             | Event::Tried => Kind::Done,
-            Event::Tidied | Event::TextEdited | Event::LeftOff | Event::Gone(_) => Kind::Notice,
+            Event::Tidied
+            | Event::TextEdited
+            | Event::LeftOff
+            | Event::Gone(_)
+            | Event::Copy { enabled: false, .. } => Kind::Notice,
             Event::Stopped(_)
             | Event::Blocked(_)
             | Event::HeldForText
@@ -120,6 +130,7 @@ impl Event {
             | Event::TextUnexplained(_)
             | Event::LeftUntried
             | Event::OtherBot { .. }
+            | Event::Copy { enabled: true, .. }
             | Event::CreateRefused { .. } => Kind::Todo,
             Event::NotCreated(_)
             | Event::CreateUnknown(_)

@@ -1097,9 +1097,24 @@ fn what_was_turned_off_after_an_unrecorded_start_stays_off() {
     }
     assert_eq!(world.changes(), [""; 0]);
 
+    assert_tested_once_on(&world);
+}
+
+/// The user turns `intake` on, which passed no test yet.
+#[track_caller]
+fn assert_tested_once_on(world: &World) {
+    assert_eq!(entry(world, INTAKE)["armed_at"], Value::Null);
     world.change(INTAKE, |a| a.enabled = true);
-    assert_says(&apply(&world, &[], None), 0, &[]);
-    assert_eq!(entry(&world, INTAKE)["armed_at"], AT);
+    world.changes();
+    *world.ends.borrow_mut() = Box::new(|_, _| exited(5));
+    assert_says(&apply(world, &[], None), 1, &["할 일:", "켜 둔 채"]);
+    assert_eq!(world.changes(), ["run intake"]);
+    *world.ends.borrow_mut() = Box::new(|_, _| exited(1));
+    assert_says(&apply(world, &[], None), 0, &["시험했습니다"]);
+    assert_eq!(entry(world, INTAKE)["armed_at"], AT);
+    world.changes();
+    assert_says(&apply(world, &[], None), 0, &[]);
+    assert_eq!(world.changes(), [""; 0]);
 }
 
 #[test]
@@ -1230,4 +1245,36 @@ fn a_start_without_an_answer_tells_how_to_turn_it_on() {
     assert!(!said.out.contains("다시 실행하세요"), "{}", said.out);
     world.recover();
     assert_says(&apply(&world, &[], None), 0, &["끈 것이라"]);
+    assert_tested_once_on(&world);
+}
+
+#[test]
+fn a_copy_is_told_and_left_as_it_is() {
+    for (is_there, enabled, code, label) in [
+        (true, true, 1, "할 일:"),
+        (true, false, 0, "알림:"),
+        (false, true, 1, "할 일:"),
+        (false, false, 0, "알림:"),
+    ] {
+        let world = ready();
+        let mut automations = world.automations.take();
+        let copy = Automation {
+            id: "auto-copy".to_string(),
+            name: "my\u{1b} copy".to_string(),
+            enabled,
+            ..automations[0].clone()
+        };
+        automations.retain(|a| is_there || a.id != "auto-1");
+        automations.push(copy);
+        *world.automations.borrow_mut() = automations;
+        let before = state(&world);
+        assert_says(&shown(&world, &[], None), 0, &[label, "auto-copy"]);
+        for _ in 0..2 {
+            let said = apply(&world, &[], None);
+            assert_says(&said, code, &[label, "my\\u{1b} copy", "auto-copy"]);
+            assert!(!said.out.contains('\u{1b}'));
+            assert_eq!(world.changes(), [""; 0]);
+        }
+        assert_eq!(state(&world), before);
+    }
 }

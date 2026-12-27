@@ -36,6 +36,9 @@ pub struct Registration {
     replacing: Map<String, Value>,
     /// Since when it may be on without a record of a finished test.
     arming_at: Option<u64>,
+    /// When the user was told that it may be off since `arming_at`.
+    told_at: Option<u64>,
+    /// Since when it is on after a test.
     armed_at: Option<u64>,
 }
 
@@ -51,6 +54,8 @@ struct RawEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     arming_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    told_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     armed_at: Option<u64>,
     #[serde(flatten)]
     extra: Map<String, Value>,
@@ -60,16 +65,15 @@ impl TryFrom<RawEntry> for Entry {
     type Error = &'static str;
 
     fn try_from(raw: RawEntry) -> Result<Self, Self::Error> {
-        let times = (raw.arming_at, raw.armed_at);
+        let times = [raw.arming_at, raw.told_at, raw.armed_at];
         let registration = match raw.id {
-            None if raw.written.is_none() && raw.replacing.is_empty() && times == (None, None) => {
-                None
-            }
+            None if raw.written.is_none() && raw.replacing.is_empty() && times == [None; 3] => None,
             Some(id) if !id.is_empty() => Some(Registration {
                 id,
                 written: raw.written.unwrap_or_default(),
                 replacing: raw.replacing,
                 arming_at: raw.arming_at,
+                told_at: raw.told_at,
                 armed_at: raw.armed_at,
             }),
             _ => return Err("a registration without an ID"),
@@ -90,6 +94,7 @@ impl From<Entry> for RawEntry {
             written: None,
             replacing: Map::new(),
             arming_at: None,
+            told_at: None,
             armed_at: None,
             extra: entry.extra,
         };
@@ -98,6 +103,7 @@ impl From<Entry> for RawEntry {
             raw.written = Some(registration.written);
             raw.replacing = registration.replacing;
             raw.arming_at = registration.arming_at;
+            raw.told_at = registration.told_at;
             raw.armed_at = registration.armed_at;
         }
         raw
@@ -181,6 +187,7 @@ impl Entry {
             written: Map::new(),
             replacing: Map::new(),
             arming_at: None,
+            told_at: None,
             armed_at: None,
         };
         for field in Field::ALL {
@@ -204,24 +211,33 @@ impl Registration {
         self.arming_at.is_some() && !self.is_armed()
     }
 
+    /// Whether the user decides about a start that nothing shows the end of.
+    pub fn is_left_to_user(&self) -> bool {
+        self.is_arming() && self.told_at.is_some()
+    }
+
     /// Before it is turned on, or tested while it is on.
     pub fn begin_arming(&mut self, at: u64) {
         self.arming_at = Some(at);
+        self.told_at = None;
     }
 
     pub fn arm(&mut self, at: u64) {
-        self.arming_at = None;
+        self.disarm();
         self.armed_at = Some(at);
     }
 
     /// The user knows that it may be off, and decides about that from now on.
-    pub fn leave_to_user(&mut self) {
-        self.armed_at = self.armed_at.or(self.arming_at.take());
+    pub fn leave_to_user(&mut self, at: u64) {
+        if self.is_arming() {
+            self.told_at = Some(at);
+        }
     }
 
     /// Lets a later install arm it again.
     pub fn disarm(&mut self) {
         self.arming_at = None;
+        self.told_at = None;
         self.armed_at = None;
     }
 
