@@ -45,7 +45,7 @@ impl ConfigService {
 
     /// Empty `values` removes the key.
     pub fn set(&self, key: Key, values: &[String]) -> Result<(), ConfigError> {
-        self.document.update(LOCK_WAIT, |document| {
+        let updated = self.document.update(LOCK_WAIT, |document| {
             if values.is_empty() {
                 remove(document, key)
             } else {
@@ -54,6 +54,7 @@ impl ConfigService {
             .and_then(|()| Settings::from_document(document))
             .map(|_| ())
             .map_err(ConfigError::Invalid)
-        })
+        });
+        updated.map(|_| ())
     }
 }

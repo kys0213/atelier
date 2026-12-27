@@ -329,7 +329,7 @@ fn a_write_cut_short_keeps_the_original_and_leaves_no_temporary_file() {
         .map(|entry| entry.unwrap().file_name())
         .collect();
     names.sort();
-    assert_eq!(names, ["config.json", "config.lock"]);
+    assert_eq!(names, ["config.json", "config.json.atelier.lock"]);
 }
 
 #[test]
