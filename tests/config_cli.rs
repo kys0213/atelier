@@ -619,3 +619,27 @@ fn only_characters_that_would_change_the_screen_are_escaped() {
     let expected = codes.concat() + &texts.concat();
     assert_eq!(home.run(&["get", "jobs.intake.checks"]).stdout, expected);
 }
+
+#[test]
+fn saved_repos_are_followed_by_the_job_that_needs_a_baseline() {
+    let hint = |job: &str| format!("`atelier check baseline {job}`");
+    let home = Home::new();
+    let set = home.run(&["set", "repos", "example-org/app"]);
+    assert_eq!(set.code, 0);
+    assert!(set.stderr.contains(&hint("intake")), "{}", set.stderr);
+
+    for args in [
+        &["set", "account", "octocat"][..],
+        &["set", "--unset", "repos"],
+    ] {
+        assert!(!home.run(args).stderr.contains("baseline"), "{args:?}");
+    }
+
+    let moved = Home::with_config(json!({"schema": 1, "jobs":
+        {"intake": {"checks": ["health"]}, "health": {"checks": ["new"]}}}));
+    let set = moved.run(&["set", "repos", "example-org/app"]);
+    assert!(set.stderr.contains(&hint("health")), "{}", set.stderr);
+    let unwatched = Home::with_config(json!({"schema": 1, "jobs": {"intake": {"checks": []}}}));
+    let set = unwatched.run(&["set", "repos", "example-org/app"]);
+    assert!(!set.stderr.contains("baseline"), "{}", set.stderr);
+}

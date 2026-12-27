@@ -1,5 +1,6 @@
 use crate::config::commands::{ConfigError, ConfigService};
-use crate::config::core::key::Key;
+use crate::config::core::checks::Rule;
+use crate::config::core::key::{Job, Key};
 use crate::config::core::settings::{Problem, Setting, Settings, SCHEMA};
 use crate::shared::store::AtelierHome;
 use crate::shared::text::escape_unprintable;
@@ -169,6 +170,14 @@ fn execute(service: &ConfigService, command: Commands) -> Result<i32, ConfigErro
                 "저장했습니다"
             };
             say(&format!("{name}: {done}"));
+            if key == Key::Repos && !values.is_empty() {
+                if let Some(job) = job_with(service, Rule::NewIssue) {
+                    say(&format!(
+                        "처음 넣은 저장소가 있으면 `atelier check baseline {}`로 지금 있는 이슈를 확인한 것으로 표시하세요",
+                        job.name()
+                    ));
+                }
+            }
             Ok(OK)
         }
         Commands::List => {
@@ -179,6 +188,13 @@ fn execute(service: &ConfigService, command: Commands) -> Result<i32, ConfigErro
             Ok(print(&lines(&Key::ALL.map(|key| describe(&settings, key)))))
         }
     }
+}
+
+/// `None` when no job has the rule or the settings have mistakes.
+fn job_with(service: &ConfigService, rule: Rule) -> Option<Job> {
+    let settings = service.settings().ok()?;
+    let mut jobs = Job::ALL.into_iter();
+    jobs.find(|job| settings.rules(*job).contains(&rule))
 }
 
 fn describe(settings: &Settings, key: Key) -> String {
