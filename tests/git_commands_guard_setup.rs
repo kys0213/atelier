@@ -911,3 +911,95 @@ fn another_file_that_cannot_be_read_is_reported() {
     assert!(out.elsewhere[0].error.is_some());
     assert_eq!(out.commands.len(), 2);
 }
+
+// ---- timeouts Claude Code refuses ----
+
+fn with_timeout(command: &str, timeout: &Value) -> Value {
+    json!({ "type": "command", "command": command, "timeout": timeout })
+}
+
+fn invalid_timeouts(out: &GuardSetupOutput) -> Value {
+    serde_json::to_value(out).unwrap()["invalidTimeouts"].clone()
+}
+
+#[test]
+fn a_guard_with_a_timeout_that_is_not_above_zero_is_reported_and_kept() {
+    let narrowed = format!("atelier git guard write {ARGS}");
+    let wrapped = "nice atelier git guard commit";
+    for timeout in [json!(0), json!(0.0), json!(-5), json!("900"), json!(null)] {
+        for (existing_only, dry_run) in [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let hooks = [with_timeout(&narrowed, &timeout), hook(&narrowed)];
+            let fs = with_groups(
+                PROJECT_SETTINGS,
+                &[
+                    group("Write|Edit", &hooks),
+                    group("Bash", &[with_timeout(wrapped, &timeout)]),
+                ],
+            );
+            let scenario = || Scenario {
+                existing_only,
+                dry_run,
+                ..Default::default()
+            };
+            let out = setup(&fs, scenario());
+            let entry = |command: &str| json!({ "settingsPath": PROJECT_SETTINGS, "command": command, "timeout": timeout });
+            assert_eq!(
+                invalid_timeouts(&out),
+                json!([entry(&out.commands[0]), entry(wrapped)]),
+                "{timeout} {existing_only} {dry_run}"
+            );
+            assert_eq!(out.left_as_is, [wrapped]);
+            let kept = groups(&fs, PROJECT_SETTINGS);
+            assert_eq!(kept[0]["hooks"][0]["timeout"], timeout);
+            assert_eq!(kept[1]["hooks"][0], with_timeout(wrapped, &timeout));
+            assert_eq!(
+                invalid_timeouts(&setup(&fs, scenario())),
+                invalid_timeouts(&out)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_timeout_above_zero_or_of_another_hook_is_not_reported() {
+    let own = format!("atelier git guard write {ARGS}");
+    let hooks = [
+        hook(&own),
+        with_timeout(&own, &json!(0.5)),
+        with_timeout(&own, &json!(9)),
+        with_timeout("mine.sh", &json!(0)),
+    ];
+    let fs = with_groups(PROJECT_SETTINGS, &[group("Write|Edit", &hooks)]);
+    assert_eq!(invalid_timeouts(&update(&fs)), json!([]));
+}
+
+#[test]
+fn a_refused_timeout_in_another_file_is_reported_with_that_file() {
+    let fs = MockFs::new();
+    setup(&fs, user_scope());
+    let mut user: Value = serde_json::from_str(&fs.get(&user_settings()).unwrap()).unwrap();
+    let changed = &mut user["hooks"]["PreToolUse"][0]["hooks"][0];
+    changed["timeout"] = json!(0);
+    let command = changed["command"].clone();
+    fs.set(&user_settings(), &user.to_string());
+    let wrapped = "nice atelier git guard commit";
+    let local = [group("Bash", &[with_timeout(wrapped, &json!(-1))])];
+    fs.set(
+        LOCAL_SETTINGS,
+        &json!({ "hooks": { "PreToolUse": local } }).to_string(),
+    );
+
+    let out = setup(&fs, Scenario::default());
+
+    assert_eq!(
+        invalid_timeouts(&out),
+        json!([
+            { "settingsPath": user_settings(), "command": command, "timeout": 0 },
+            { "settingsPath": LOCAL_SETTINGS, "command": wrapped, "timeout": -1 },
+        ])
+    );
+    let listed: Vec<_> = out.elsewhere.iter().map(|f| &f.settings_path).collect();
+    assert_eq!(listed, [LOCAL_SETTINGS]);
+    assert_eq!(fs.get(&user_settings()), Some(user.to_string()));
+}
