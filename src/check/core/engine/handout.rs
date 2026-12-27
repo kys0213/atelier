@@ -83,7 +83,7 @@ impl Ledger {
 impl Item {
     fn claim(&mut self, now: u64) {
         self.state = State::Claimed { at: now };
-        self.tries += 1;
+        self.tries = self.tries.saturating_add(1);
     }
 
     fn finish(&mut self, given: Option<AckResult>, now: u64) {
