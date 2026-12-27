@@ -216,6 +216,23 @@ fn a_round_ends_with_what_it_found() {
 }
 
 #[test]
+fn a_slow_round_does_not_hide_the_failure_of_a_later_one() {
+    for (later, code) in [(broken as fn() -> _, 5), (|| holds(&[]), 1)] {
+        let fx = Fixture::new();
+        let slow = FakeRule::new(&[APP], |_, _| {
+            fx.finish(&FakeRule::new(&[APP], |_, _| later()));
+            holds(&["k"])
+        });
+        assert_eq!(fx.finish(&slow).0, code);
+        let runs = &fx.json()["runs"];
+        assert_eq!(
+            (&runs["done"]["gen"], &runs["done"]["exit"]),
+            (&json!(2), &json!(code))
+        );
+    }
+}
+
+#[test]
 fn a_failure_is_recorded_on_its_unit_only() {
     let fx = Fixture::new();
     let rule = FakeRule::new(&[APP, OTHER], |unit, _| {
