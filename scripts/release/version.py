@@ -8,13 +8,13 @@ import tomllib
 from dataclasses import dataclass
 
 from common import (
-    Version, git, list_releases, plain, published, releases_of, run_script, say, version_of_tag, write_output,
+    Version, git, list_all, list_releases, plain, published, releases_of, run_script, say, version_of_tag, write_output,
 )
 
 VERSION_FILES = {"Cargo.toml", "Cargo.lock"}
 TITLE = "chore(release):"
 BRANCH = "release/"
-USE_DISPATCH = "to release this version, run the Release workflow on main with its number"
+USE_DISPATCH = "if it merged a release pull request, run the Release workflow on main with that version"
 
 
 @dataclass(frozen=True)
@@ -114,15 +114,13 @@ def check_tag(version, commit):
         sys.exit(f"{version.tag} already exists at {tagged}, not at {commit}")
 
 
-def plan(version, commit, main, repo):
+def plan(version, commit, repo):
     if cargo_version(commit) != version.text:
         sys.exit(f"Cargo.toml at {commit} has {cargo_version(commit)}, not {version.text}")
     if tagged_commit(version) is None:
         check_new(commit, version)
     else:
         check_lock(commit, version)
-        if not holds("merge-base", "--is-ancestor", commit, main):
-            sys.exit(f"{version.tag} is at {commit}, which is not on main")
     if releases_of(published(list_releases(repo)), version):
         no_release(f"{version.tag} is already published")
         return
@@ -152,14 +150,31 @@ def plan_push(before, commit, repo):
         no_release(f"{new} is not higher than {old}, the version before this push")
         return
     check_tag(version, commit)
-    plan(version, commit, commit, repo)
+    plan(version, commit, repo)
+
+
+def merged_release(version, repo):
+    """Find the commit that the last merged pull request from the release branch of this repository made on main."""
+    branch = f"{BRANCH}{version.text}"
+    head = f"{repo.split('/')[0]}:{branch}"
+    pulls = list_all(f"repos/{repo}/pulls?state=closed&base=main&head={head}&per_page=100")
+    merged = [pull for pull in pulls if pull["merged_at"] and (pull["head"]["repo"] or {}).get("full_name") == repo]
+    if not merged:
+        sys.exit(f"no merged pull request from {branch} to main, so {version.text} is not released")
+    return max(merged, key=lambda pull: pull["merged_at"])["merge_commit_sha"]
 
 
 def plan_dispatch(text, ref, main, repo):
     if ref != "refs/heads/main":
         sys.exit(f"run this workflow on main, not on {ref}")
     version = Version.parse(text)
-    plan(version, tagged_commit(version) or main, main, repo)
+    commit = merged_release(version, repo)
+    check_tag(version, commit)
+    if tagged_commit(version) is None and cargo_version(main) != version.text:
+        sys.exit(f"main has {cargo_version(main)}, not {version.text}, and there is no tag to continue from")
+    if not holds("merge-base", "--is-ancestor", commit, main):
+        sys.exit(f"{commit} is not on main")
+    plan(version, commit, repo)
 
 
 def main():

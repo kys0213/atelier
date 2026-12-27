@@ -230,39 +230,94 @@ class PlanPush(ReleaseTest):
 
 
 class PlanDispatch(ReleaseTest):
-    def test_releases_the_version_on_main(self):
-        merged = self.set_version("1.0.0")
-        self.passes(*self.dispatch("1.0.0"))
-        self.assertEqual(self.outputs["sha"], merged)
+    def pull(self, commit, merged_at="2026-01-01T00:00:00Z", source=REPO, version="1.0.0"):
+        head = {"ref": f"release/{version}", "user": {"login": source.split("/")[0]}, "repo": {"full_name": source}}
+        return {"base": {"ref": "main"}, "head": head, "merged_at": merged_at, "merge_commit_sha": commit}
 
-    def test_continues_from_the_commit_of_an_existing_tag(self):
-        tagged = self.set_version("1.0.0")
+    def merge_release(self, version="1.0.0", **pull):
+        commit = self.set_version(version)
+        self.set_pulls(self.pull(commit, version=version, **pull))
+        return commit
+
+    def releases_commit(self, version, commit):
+        self.passes(*self.dispatch(version))
+        self.assertEqual(self.outputs, {"release": "true", "version": version, "tag": f"v{version}", "sha": commit})
+
+    def test_releases_the_merge_commit_and_nothing_merged_later(self):
+        merged = self.merge_release()
+        self.write("main.rs", "later")
+        self.commit()
+        self.releases_commit("1.0.0", merged)
+
+    def test_continues_from_an_existing_tag_after_main_moved_on(self):
+        tagged = self.merge_release()
         self.git("tag", "-a", "-m", "annotated", "v1.0.0")
         self.set_version("1.0.1")
         self.tag("1.0.1")
-        self.passes(*self.dispatch("1.0.0"))
-        self.assertEqual((self.outputs["version"], self.outputs["sha"]), ("1.0.0", tagged))
+        self.releases_commit("1.0.0", tagged)
 
-    def test_rejects_a_version_that_is_neither_on_main_nor_tagged(self):
-        self.fails("has 0.68.1, not 1.0.0", *self.dispatch("1.0.0"))
+    def test_rejects_the_version_on_main_without_a_release_pull_request(self):
+        self.fails("no merged pull request from release/0.68.1", *self.dispatch("0.68.1"))
+        self.tag("0.68.1")
+        self.fails("no merged pull request from release/0.68.1", *self.dispatch("0.68.1"))
 
-    def test_rejects_a_tag_whose_commit_has_another_version(self):
-        self.tag("1.0.0")
+    def test_rejects_a_pull_request_that_was_closed_without_a_merge(self):
+        self.merge_release(merged_at=None)
+        self.fails("no merged pull request", *self.dispatch("1.0.0"))
+
+    def test_rejects_a_branch_of_the_same_name_in_a_fork(self):
+        for source in ("other/atelier", "someone/fork"):
+            with self.subTest(source):
+                self.merge_release(source=source)
+                self.fails("no merged pull request", *self.dispatch("1.0.0"))
+
+    def test_rejects_a_branch_of_a_deleted_repository(self):
+        pull = self.pull(self.set_version("1.0.0"))
+        pull["head"]["repo"] = None
+        self.set_pulls(pull)
+        self.fails("no merged pull request", *self.dispatch("1.0.0"))
+
+    def test_rejects_a_reverted_version_without_a_tag(self):
+        self.merge_release()
+        self.set_version("0.68.1")
+        self.fails("main has 0.68.1, not 1.0.0", *self.dispatch("1.0.0"))
+
+    def test_releases_the_last_merge_after_a_revert(self):
+        first = self.merge_release()
+        self.set_version("0.68.1")
+        second = self.set_version("1.0.0")
+        self.set_pulls(
+            self.pull(first, "2026-01-01T00:00:00Z"),
+            self.pull(second, "2026-01-03T00:00:00Z"),
+            self.pull(first, None),
+            self.pull(first, "2026-01-02T00:00:00Z"),
+        )
+        self.releases_commit("1.0.0", second)
+
+    def test_rejects_a_tag_at_another_commit(self):
+        self.merge_release()
+        self.tag("1.0.0", self.first)
+        self.fails(f"v1.0.0 already exists at {self.first}", *self.dispatch("1.0.0"))
+
+    def test_rejects_a_merge_commit_with_another_version(self):
         self.set_version("1.0.0")
+        self.set_pulls(self.pull(self.first))
         self.fails("has 0.68.1, not 1.0.0", *self.dispatch("1.0.0"))
 
-    def test_rejects_a_tag_outside_main(self):
+    def test_rejects_a_merge_commit_outside_main(self):
         self.git("checkout", "-q", "-b", "side")
-        self.set_version("1.0.0")
-        self.tag("1.0.0")
+        self.write("side.txt", "side")
+        self.merge_release()
         self.git("checkout", "-q", "main")
+        self.set_version("1.0.0")
         self.fails("not on main", *self.dispatch("1.0.0"))
 
     def test_never_prints_the_given_version_as_a_workflow_command(self):
         self.fails("## [error]stop", *self.dispatch("1.0.0\n##[error]stop"))
 
     def test_rejects_another_branch(self):
-        self.fails("run this workflow on main", *self.dispatch("0.68.1", ref="refs/heads/side"))
+        self.merge_release()
+        self.fails("run this workflow on main", *self.dispatch("1.0.0", ref="refs/heads/side"))
 
 
 class PullRequest(ReleaseTest):

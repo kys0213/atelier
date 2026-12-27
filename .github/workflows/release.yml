@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: The version in Cargo.toml on main, or a version that already has a tag
+        description: Continue a failed release. The version of a merged release/<version> pull request
         type: string
         required: true
 
@@ -23,6 +23,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      pull-requests: read
     outputs:
       release: ${{ steps.plan.outputs.release }}
       version: ${{ steps.plan.outputs.version }}
