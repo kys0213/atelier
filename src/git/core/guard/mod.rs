@@ -1,29 +1,28 @@
-//! Default-branch guard — port of `git-utils/src/core/guard.ts`. Decides
-//! whether a write/commit on a protected branch is allowed, judging each effect
-//! by the repository it lands in. `GuardService` takes the project's
-//! `GitService` and a `GitServiceFactory` for every other repository by
-//! injection, so it is unit-testable with mock gits.
+//! Decides whether a write or commit on a protected branch is allowed, judging
+//! each effect by the repository it lands in.
 
 mod message;
-mod repo_layout;
 
-pub use repo_layout::{find_repo_root, is_inside_any_git_repo, is_inside_project_dir};
+pub use crate::git::core::repo_layout::{
+    find_repo_root, is_inside_any_git_repo, is_inside_project_dir,
+};
 
 use crate::git::core::bash_classifier::{
     classify, is_hooks_path, Anchor, BypassHit, BypassRule, ClassifyInput, Hit, HitKind, WriteRule,
 };
-use crate::git::core::git::{GitService, GitServiceFactory};
+use crate::git::core::git::{GitFailure, GitService, GitServiceFactory};
+use crate::git::core::repo_layout::{
+    is_under, resolve_against, resolve_project_dir, same_repository,
+};
 use crate::git::types::{
     DefaultBranchSource, GuardInput, GuardOutput, GuardTarget, GuardVerdict, OpaqueExecPolicy,
     ProtectionRule,
 };
+pub(super) use message::git_failure_reason;
 use message::{bypass_reason, render_branch_report, BranchReport, Notice};
-use repo_layout::{is_under, resolve_against, resolve_project_dir, same_repository};
 use std::path::{Path, PathBuf};
 
-/// Branch-creation command shown in the block message when the caller passes no
-/// `--create-branch-script`. The default lives with the guard (the code that
-/// renders it), not the CLI router that merely forwards the flag.
+/// Shown in the block message when the caller passes no `--create-branch-script`.
 pub const DEFAULT_CREATE_BRANCH_SCRIPT: &str = "git switch -c";
 
 pub trait GuardService {
@@ -337,6 +336,22 @@ impl RealGuardService<'_> {
         pin: Option<&str>,
         touches: &[&Touch],
     ) -> GuardOutput {
+        self.judge_with(case, git, root, pin, touches)
+            .unwrap_or_else(|failure| {
+                let subject = touches.first().map_or("", |t| &t.subject);
+                let reason = git_failure_reason(subject, &root.display().to_string(), &failure);
+                output(GuardVerdict::Block, Some(reason), root, None, None)
+            })
+    }
+
+    fn judge_with(
+        &self,
+        case: &Case,
+        git: &dyn GitService,
+        root: &Path,
+        pin: Option<&str>,
+        touches: &[&Touch],
+    ) -> Result<GuardOutput, GitFailure> {
         let allow = |reason: &str| {
             output(
                 GuardVerdict::Allow,
@@ -347,8 +362,8 @@ impl RealGuardService<'_> {
             )
         };
 
-        if !git.is_inside_work_tree() {
-            return allow("not a git repository");
+        if !git.is_inside_work_tree()? {
+            return Ok(allow("not a git repository"));
         }
 
         // An empty/whitespace pin (a setup that detected nothing and recorded a
@@ -356,22 +371,18 @@ impl RealGuardService<'_> {
         // protects the true default instead of silently protecting nothing.
         let (default_branch, source) = match pin.map(str::trim) {
             Some(b) if !b.is_empty() => (b.to_string(), DefaultBranchSource::Pinned),
-            // Read-only detection: the guard must not mutate repo state on
-            // every tool invocation.
-            _ => match git.detect_default_branch() {
-                Ok(b) => (b, DefaultBranchSource::Detected),
-                Err(_) => return allow("could not detect default branch"),
+            _ => match git.detect_default_branch()? {
+                Some(b) => (b, DefaultBranchSource::Detected),
+                None => return Ok(allow("could not detect default branch")),
             },
         };
 
-        // The state snapshot also carries the current branch, so the special
-        // state, detached and branch checks cost one git round-trip.
-        let state = git.get_special_state();
+        let state = git.get_special_state()?;
         if state.rebase || state.merge {
-            return allow("special git state (rebase/merge)");
+            return Ok(allow("special git state (rebase/merge)"));
         }
         if state.detached() {
-            return allow("detached HEAD");
+            return Ok(allow("detached HEAD"));
         }
         let current = state.current_branch;
         let extras = case.input.protected_branches.as_deref();
@@ -387,13 +398,13 @@ impl RealGuardService<'_> {
             .find(|(t, ..)| t.is_definite())
             .or_else(|| protected.first())
         else {
-            return output(
+            return Ok(output(
                 GuardVerdict::Allow,
                 None,
                 root,
                 Some((&current, &default_branch)),
                 None,
-            );
+            ));
         };
 
         let decided = |verdict, reason: Option<String>| {
@@ -420,9 +431,9 @@ impl RealGuardService<'_> {
         };
 
         if touch.is_definite() {
-            return decided(GuardVerdict::Block, Some(render(Notice::None)));
+            return Ok(decided(GuardVerdict::Block, Some(render(Notice::None))));
         }
-        match case.input.opaque_exec {
+        Ok(match case.input.opaque_exec {
             OpaqueExecPolicy::Allow => decided(
                 GuardVerdict::Allow,
                 Some("opaque execution allowed by --opaque-exec".to_string()),
@@ -431,6 +442,6 @@ impl RealGuardService<'_> {
                 decided(GuardVerdict::Block, Some(render(Notice::OpaqueBlocked)))
             }
             OpaqueExecPolicy::Ask => decided(GuardVerdict::Ask, Some(render(Notice::OpaqueAsk))),
-        }
+        })
     }
 }

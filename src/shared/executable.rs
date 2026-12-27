@@ -3,6 +3,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+const PATH_WHEN_UNSET: &str = "/usr/bin:/bin";
+
 /// A program and the PATH to start it with. `#!/usr/bin/env` and the program
 /// itself look other programs up in that PATH.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,7 +15,7 @@ pub struct ResolvedCommand {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LookupError {
-    /// PATH is unset, or names nothing but the current folder.
+    /// PATH is set, but every entry depends on the current folder.
     NoAbsoluteEntry,
     NotFound,
 }
@@ -22,7 +24,7 @@ pub enum LookupError {
 /// on the current folder, whose files may not be trusted. A `name` with a slash
 /// is used as it is.
 pub fn resolve_command(name: &str, path: Option<&OsStr>) -> Result<ResolvedCommand, LookupError> {
-    let dirs: Vec<PathBuf> = path.map(absolute_dirs).unwrap_or_default();
+    let dirs: Vec<PathBuf> = absolute_dirs(path.unwrap_or(OsStr::new(PATH_WHEN_UNSET)));
     if dirs.is_empty() {
         return Err(LookupError::NoAbsoluteEntry);
     }
@@ -108,15 +110,24 @@ mod tests {
 
     #[test]
     fn a_path_without_an_absolute_entry_resolves_nothing() {
-        for path in [None, Some(""), Some("."), Some(":"), Some("bin:../x")] {
+        for path in ["", ".", ":", "bin:../x"] {
             for name in ["tool", "/bin/sh"] {
                 assert_eq!(
-                    resolve_command(name, path.map(OsStr::new)),
+                    resolve_command(name, Some(OsStr::new(path))),
                     Err(LookupError::NoAbsoluteEntry),
                     "{path:?} {name}"
                 );
             }
         }
+    }
+
+    #[test]
+    fn an_unset_path_means_the_system_folders() {
+        let command = resolve_command("sh", None).unwrap();
+        assert_eq!(command.path, "/usr/bin:/bin");
+        assert!(["/usr/bin/sh", "/bin/sh"]
+            .map(Path::new)
+            .contains(&&*command.program));
     }
 
     #[test]

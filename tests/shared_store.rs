@@ -434,6 +434,97 @@ fn a_file_changed_after_it_was_read_is_kept() {
     let fx = Fixture::with_file(r#"{"schema":1}"#);
     let result = put_while(&fx, || fs::write(fx.path(), r#"{"schema": 1}"#).unwrap());
     assert_refused(&fx, result);
+
+    let [ours, theirs] =
+        ["hubot-1", "hubot-2"].map(|account| format!(r#"{{"schema":1,"account":"{account}"}}"#));
+    assert_eq!(ours.len(), theirs.len());
+    let fx = Fixture::with_file(&ours);
+    let result = put_while(&fx, || fs::write(fx.path(), &theirs).unwrap());
+    assert_refused(&fx, result);
+    assert_eq!(fs::read_to_string(fx.path()).unwrap(), theirs);
+}
+
+const SAME: &str = r#"{"schema":1}"#;
+
+fn relink(link: &Path, target: &Path) {
+    fs::remove_file(link).unwrap();
+    symlink(target, link).unwrap();
+}
+
+#[test]
+fn a_link_that_leads_to_another_file_after_the_read_is_refused() {
+    let shared = TempDir::new().unwrap();
+    for theirs in [SAME, r#"{"schema":1,"repos":["example-org/app"]}"#] {
+        let [old, new] = ["old.json", "new.json"].map(|name| shared.path().join(name));
+        fs::write(&old, SAME).unwrap();
+        fs::write(&new, theirs).unwrap();
+        let fx = Fixture::linked_to(&old);
+
+        let result = put_while(&fx, || relink(&fx.path(), &new));
+
+        assert_refused(&fx, result);
+        assert_eq!(fs::read_link(fx.path()).unwrap(), new);
+        assert_eq!(fs::read_to_string(&old).unwrap(), SAME);
+        assert_eq!(fs::read_to_string(&new).unwrap(), theirs);
+    }
+}
+
+#[test]
+fn a_link_replaced_by_a_file_or_broken_after_the_read_is_refused() {
+    let shared = TempDir::new().unwrap();
+    let old = shared.path().join("old.json");
+    fs::write(&old, SAME).unwrap();
+
+    let fx = Fixture::linked_to(&old);
+    let result = put_while(&fx, || {
+        fs::remove_file(fx.path()).unwrap();
+        fs::write(fx.path(), SAME).unwrap();
+    });
+    assert_refused(&fx, result);
+    assert_eq!(fs::read_to_string(fx.path()).unwrap(), SAME);
+
+    let fx = Fixture::linked_to(&old);
+    let result = put_while(&fx, || relink(&fx.path(), Path::new("gone.json")));
+    assert_refused(&fx, result);
+
+    assert_eq!(fs::read_to_string(&old).unwrap(), SAME);
+}
+
+#[test]
+fn a_linked_folder_that_leads_elsewhere_after_the_read_is_refused() {
+    let shared = TempDir::new().unwrap();
+    let [old, new] = ["old", "new"].map(|name| shared.path().join(name));
+    for (before, after) in [(Some(SAME), Some(SAME)), (Some(SAME), None), (None, None)] {
+        for (folder, content) in [(&old, before), (&new, after)] {
+            let _ = fs::remove_dir_all(folder);
+            fs::create_dir(folder).unwrap();
+            if let Some(content) = content {
+                fs::write(folder.join("config.json"), content).unwrap();
+            }
+        }
+        let fx = Fixture::new();
+        symlink(&old, fx.folder()).unwrap();
+
+        let result = put_while(&fx, || relink(&fx.folder(), &new));
+
+        assert_refused(&fx, result);
+        for (folder, content) in [(&old, before), (&new, after)] {
+            let now = fs::read_to_string(folder.join("config.json")).ok();
+            assert_eq!(now.as_deref(), content, "{before:?} {after:?}");
+        }
+        assert_eq!(fs::read_dir(&new).unwrap().count(), after.iter().count());
+    }
+}
+
+#[test]
+fn a_link_moved_to_another_name_of_the_same_file_is_saved() {
+    let shared = TempDir::new().unwrap();
+    let [file, link] = ["dotfiles.json", "link.json"].map(|name| shared.path().join(name));
+    fs::write(&file, SAME).unwrap();
+    symlink(&file, &link).unwrap();
+    let fx = Fixture::linked_to(&file);
+    put_while(&fx, || relink(&fx.path(), &link)).unwrap();
+    assert_eq!(fx.json()["account"], "octocat");
 }
 
 #[test]

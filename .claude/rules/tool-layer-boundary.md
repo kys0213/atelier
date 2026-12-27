@@ -39,8 +39,8 @@ paths:
 - 가능하면 settings.json 에는 shim 대신 **CLI 커맨드를 직접** 기록한다:
 
   ```jsonc
-  // ✅ 버전 비의존 — 바이너리가 PATH/등록 경로에서 해석됨
-  { "command": "<cli> <group> <command>" }
+  // ✅ 버전 비의존 — 고정된 설치 위치. 셸이 실행 시점에 HOME 을 푼다
+  { "command": "\"$HOME\"/.local/bin/<cli> <group> <command>" }
 
   // ✅ shim 경유가 필요하면 리터럴 ${CLAUDE_PLUGIN_ROOT} 보존 (expand 금지)
   //    경로에 공백이 있어도 한 단어로 넘어가도록 큰따옴표로 감싼다 (plugin validate 경고)
@@ -62,10 +62,13 @@ paths:
   **쓰는** hook 은 비차단이어도 plugin `userConfig` 동의 값(`CLAUDE_PLUGIN_OPTION_<KEY>`)으로
   self-gate 하고, CLI 는 없는 키만 추가한다(기존 값 덮어쓰기 금지 — 사용자가 끌 수 있어야 한다).
 - **예외 — setup 시점 값 주입이 필요한 hook**: 기본 브랜치처럼 프로젝트별 값을 setup 이 1회 감지해
-  박아야 하는 hook 은 전용 setup 서브커맨드로 등록한다 — warm-up → 값 감지 → 기존 항목 접두 매칭
-  정리 → 단일 쓰기를 원자적으로 수행하며, hook 등록 서브커맨드는 그 안에서 쓰이는 하위 수단이다.
-  이때도 settings.json 에 기록되는 것은 `.sh` 경로가 아니라 **CLI 커맨드 직접** 형태라 PATH
-  해석으로 버전 비의존이다.
+  박아야 하는 hook 은 전용 setup 서브커맨드로 등록한다 — warm-up → 값 감지 → 기존 항목을 제자리에서
+  변환 → 단일 쓰기를 원자적으로 수행한다. 사용자가 고른 인자·matcher·timeout 은 유지하고, 알아볼 수
+  없는 항목은 바꾸지 않고 출력으로 알린다. 이때도 settings.json 에 기록되는 것은 `.sh` 경로가 아니라
+  **CLI 커맨드 직접** 형태다.
+- **차단형 hook 은 실행되지 못한 경우를 명령에서 정한다**: Claude Code 는 exit 2 가 아닌 실패와 시간
+  초과를 기본으로 통과시킨다. 막아야 하는 hook 은 실패를 exit 2 로 바꾸고 `onFailure: "block"` 을 함께
+  기록한다. 이 셸 조각은 CLI 의 한 곳에서만 만들고, 막은 이유와 Claude 밖에서 푸는 방법을 출력한다.
 
 ### 모드(function hooks) 모듈은 TS 형태의 shim
 
@@ -96,7 +99,7 @@ TypeScript 일 뿐 책임은 같다.
 | 가드/카운트/파싱/포맷/상태 판정 | CLI 서브커맨드 | 동일 입력 → 동일 출력, 테스트 가능 |
 | 바이너리 보장·버전 확인 | shim (`.sh`) | 부트스트랩은 CLI 가 없을 때 동작해야 함 |
 | 플러그인 번들 `.sh` hook 등록 | 플러그인 `hooks.json` (plugin-declared) | 실행 시점 `${CLAUDE_PLUGIN_ROOT}` 해석 → frozen 없음 |
-| setup 시점 값 주입 hook 등록 | 전용 setup 서브커맨드 (내부에서 hook 등록 서브커맨드) | 프로젝트별 값 주입 필요, PATH 해석으로 버전 비의존 |
+| setup 시점 값 주입 hook 등록 | 전용 setup 서브커맨드 (내부에서 hook 등록 서브커맨드) | 프로젝트별 값 주입 필요, 고정 설치 위치라 버전 비의존 |
 | 모드 이벤트 어댑터 | `hooks.json` 의 `modules` 진입 모듈 | 이벤트 ↔ CLI JSON 변환만, 판정은 CLI |
 
 헷갈리면 "두 번 호출해서 결과가 항상 같아야 하나?"를 묻는다. 같아야 하면 CLI,

@@ -33,8 +33,7 @@ pub enum SilentReason {
     DivergenceUnknown,
     /// Upstream already has every local commit.
     NothingToPush,
-    /// Mid-rebase, mid-merge or detached HEAD — "push this branch" is not
-    /// meaningful advice in any of them.
+    /// Mid-rebase, mid-merge, detached HEAD, or git did not say.
     SpecialState,
     /// On the default branch, which never carries an open PR of its own.
     DefaultBranch,
@@ -72,7 +71,9 @@ pub fn run(deps: &PushCheckDeps, stop_hook_active: bool) -> PushCheckDecision {
         return silent(S::NothingToPush);
     }
 
-    let state = deps.git.get_special_state();
+    let Ok(state) = deps.git.get_special_state() else {
+        return silent(S::SpecialState);
+    };
     if state.rebase || state.merge || state.detached() {
         return silent(S::SpecialState);
     }
@@ -82,7 +83,7 @@ pub fn run(deps: &PushCheckDeps, stop_hook_active: bool) -> PushCheckDecision {
     if deps
         .git
         .detect_default_branch()
-        .is_ok_and(|default| default == state.current_branch)
+        .is_ok_and(|default| default.as_ref() == Some(&state.current_branch))
     {
         return silent(S::DefaultBranch);
     }

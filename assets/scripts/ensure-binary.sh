@@ -2,6 +2,7 @@
 # ensure-binary.sh — atelier CLI 바이너리 버전 확인 및 조건부 빌드/설치
 set -euo pipefail
 
+# shellcheck source=SCRIPTDIR/absolute-path.sh
 source "${BASH_SOURCE[0]%/*}/absolute-path.sh" || exit 1
 if ! keep_absolute_path_entries; then
   echo "ERROR: PATH has no absolute entry. Set PATH to absolute folders such as /usr/bin." >&2
@@ -79,7 +80,8 @@ if ! command -v cargo &> /dev/null; then
 fi
 
 echo "Building atelier CLI..."
-cargo build --release --manifest-path "$CLI_DIR/Cargo.toml"
+# cargo 는 .cargo/config.toml 을, rustup 은 rust-toolchain.toml 을 현재 폴더와 그 상위에서 찾고, 거기 적힌 프로그램을 실행한다.
+(cd "$CLI_DIR" && cargo build --release --manifest-path "$CLI_DIR/Cargo.toml" --target-dir "$CLI_DIR/target")
 
 mkdir -p "$INSTALL_DIR"
 TMP_BINARY=$(mktemp "$INSTALL_DIR/.$BINARY_NAME.XXXXXX")

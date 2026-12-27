@@ -1,5 +1,4 @@
-//! Port of `git-utils/tests/core/guard.test.ts` — mock-git unit tests plus the
-//! `is_inside_project_dir` / `is_inside_any_git_repo` path helpers.
+//! The branch guard over mock gits, and its path helpers.
 #![allow(clippy::field_reassign_with_default)]
 
 mod git_mocks;
