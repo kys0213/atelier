@@ -1,3 +1,4 @@
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crate::shared::path::normalize;
@@ -5,11 +6,11 @@ use crate::shared::path::normalize;
 /// A relative `path` is anchored at `base`, not the process cwd: the guard runs
 /// as a PreToolUse hook whose cwd may differ from the project (worktree /
 /// subagent contexts).
-pub(super) fn resolve_against(base: &Path, path: &str) -> PathBuf {
+pub(crate) fn resolve_against(base: &Path, path: &str) -> PathBuf {
     normalize(&base.join(path))
 }
 
-pub(super) fn resolve_project_dir(project_dir: &str) -> PathBuf {
+pub(crate) fn resolve_project_dir(project_dir: &str) -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     resolve_against(&cwd, project_dir)
 }
@@ -55,7 +56,27 @@ pub fn find_repo_root(path: &Path) -> Option<PathBuf> {
     None
 }
 
-pub(super) fn is_under(base: &Path, path: &Path) -> bool {
+/// The nearest folder at or above `folder` that git could take for a repository:
+/// one with a `.git` entry, or a bare repository. Whether it is intact does not
+/// matter, and an entry that cannot be looked up counts as present.
+pub(crate) fn nearest_repository(folder: &Path) -> Option<PathBuf> {
+    let present = |path: PathBuf| match std::fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(e) => !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
+    };
+    let is_bare = |dir: &Path| {
+        ["HEAD", "objects", "refs"]
+            .iter()
+            .all(|name| present(dir.join(name)))
+    };
+    let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    folder
+        .ancestors()
+        .find(|dir| present(dir.join(".git")) || is_bare(dir))
+        .map(Path::to_path_buf)
+}
+
+pub(crate) fn is_under(base: &Path, path: &Path) -> bool {
     path.strip_prefix(base)
         .is_ok_and(|rel| !rel.starts_with(".."))
 }
@@ -88,7 +109,7 @@ fn common_git_dir(root: &Path) -> Option<PathBuf> {
     Some(canonical(common))
 }
 
-pub(super) fn same_repository(root: &Path, project_root: Option<&Path>) -> bool {
+pub(crate) fn same_repository(root: &Path, project_root: Option<&Path>) -> bool {
     let Some(project_root) = project_root else {
         return false;
     };

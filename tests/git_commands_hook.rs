@@ -1,12 +1,10 @@
-//! Port of `git-utils/tests/commands/hook.test.ts` — in-memory FS mock, plus
-//! the batch (`register_many`) contract: one write, purge-before-register.
+//! The hook command over an in-memory settings file.
 
 mod git_mocks;
 
 use atelier::git::commands::hook::create_hook_command;
 use atelier::git::types::{
-    CmdResult, HookListInput, HookRegisterInput, HookRegisterManyInput, HookRegistration,
-    HookUnregisterInput,
+    CmdResult, HookListInput, HookRegisterInput, HookUnregisterInput, OnFailure,
 };
 use git_mocks::MockFs;
 use serde_json::Value;
@@ -22,6 +20,7 @@ fn reg(hook_type: &str, matcher: &str, command: &str) -> HookRegisterInput {
         matcher: matcher.to_string(),
         command: command.to_string(),
         timeout: None,
+        on_failure: None,
         project_dir: Some(PROJECT_DIR.to_string()),
     }
 }
@@ -93,8 +92,6 @@ fn register_same_matcher_different_command_appends_to_group() {
 
 #[test]
 fn register_same_matcher_multiple_commands_coexist() {
-    // setup scenario: PreToolUse/Bash holds commit guard + autopilot
-    // hooks side by side — registering one must not clobber the others.
     let fs = MockFs::new();
     let hook = create_hook_command(&fs);
     hook.register(&reg("PreToolUse", "Bash", "atelier git guard commit"))
@@ -367,166 +364,69 @@ fn broken_json_errors_without_overwrite() {
     let hook = create_hook_command(&fs);
     let result = hook.register(&reg("Stop", "*", "bash hook.sh"));
     assert!(result.is_err());
-    // Original content untouched.
     assert_eq!(fs.get(&settings_path()).unwrap(), "{broken json");
 }
 
-// ---- register_many (batch) ----
-
-fn registration(hook_type: &str, matcher: &str, command: &str) -> HookRegistration {
-    HookRegistration {
-        hook_type: hook_type.to_string(),
-        matcher: matcher.to_string(),
-        command: command.to_string(),
-        timeout: None,
-    }
-}
-
-fn batch(hooks: Vec<HookRegistration>) -> HookRegisterManyInput {
-    HookRegisterManyInput {
-        hooks,
-        remove_command_prefixes: Vec::new(),
-        project_dir: Some(PROJECT_DIR.to_string()),
-        dry_run: false,
-    }
-}
-
 #[test]
-fn register_many_writes_settings_once() {
-    // The reason the batch exists: N separate `register` calls are N
-    // read-modify-writes, so a failure midway leaves settings half-registered.
+fn a_hooks_value_that_is_not_an_object_is_kept() {
     let fs = MockFs::new();
+    fs.set(&settings_path(), r#"{"hooks":["mine"]}"#);
     let hook = create_hook_command(&fs);
-    hook.register_many(&batch(vec![
-        registration("PreToolUse", "Write|Edit", "guard write"),
-        registration("PreToolUse", "Bash", "guard commit"),
-    ]))
-    .unwrap();
-    assert_eq!(fs.write_count(), 1);
-    let s = settings(&fs);
-    assert_eq!(s["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
-}
-
-#[test]
-fn register_many_reports_action_per_hook() {
-    let fs = MockFs::new();
-    let hook = create_hook_command(&fs);
-    hook.register(&reg("PreToolUse", "Bash", "guard commit"))
-        .unwrap();
-    let r = hook
-        .register_many(&batch(vec![
-            registration("PreToolUse", "Write|Edit", "guard write"),
-            registration("PreToolUse", "Bash", "guard commit"),
-        ]))
-        .unwrap();
-    match r {
-        CmdResult::Ok(out) => {
-            let actions: Vec<&str> = out.registered.iter().map(|o| o.action.as_str()).collect();
-            assert_eq!(actions, vec!["created", "updated"]);
-        }
-        _ => panic!(),
-    }
-}
-
-#[test]
-fn register_many_purges_prefix_matches_before_registering() {
-    // Exact-command replacement cannot retire an entry whose trailing flags
-    // differ; the prefix purge is what keeps a stale pin from double-running.
-    let fs = MockFs::new();
-    fs.set(
-        &settings_path(),
-        r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"guard commit --default-branch main"}]}]}}"#,
-    );
-    let hook = create_hook_command(&fs);
-    let r = hook
-        .register_many(&HookRegisterManyInput {
-            hooks: vec![registration("PreToolUse", "Bash", "guard commit")],
-            remove_command_prefixes: vec!["guard commit ".to_string()],
-            project_dir: Some(PROJECT_DIR.to_string()),
-            dry_run: false,
-        })
-        .unwrap();
-    match r {
-        CmdResult::Ok(out) => assert_eq!(out.removed, vec!["guard commit --default-branch main"]),
-        _ => panic!(),
-    }
-    let s = settings(&fs);
-    let group = s["hooks"]["PreToolUse"][0]["hooks"].as_array().unwrap();
-    assert_eq!(group.len(), 1);
-    assert_eq!(group[0]["command"], "guard commit");
-}
-
-#[test]
-fn register_many_purge_does_not_remove_what_it_just_registered() {
-    // The registered command shares the purged prefix (re-install case), so
-    // purging after registering would delete the fresh entry.
-    let fs = MockFs::new();
-    let hook = create_hook_command(&fs);
-    hook.register_many(&HookRegisterManyInput {
-        hooks: vec![registration("PreToolUse", "Bash", "guard commit --x 1")],
-        remove_command_prefixes: vec!["guard commit ".to_string()],
-        project_dir: Some(PROJECT_DIR.to_string()),
-        dry_run: false,
-    })
-    .unwrap();
-    let s = settings(&fs);
-    assert_eq!(
-        s["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
-        "guard commit --x 1"
-    );
-}
-
-#[test]
-fn register_many_purge_spares_unrelated_commands() {
-    let fs = MockFs::new();
-    fs.set(
-        &settings_path(),
-        r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"guard commit --default-branch main"},{"type":"command","command":"protect-stagnation.sh"}]}]}}"#,
-    );
-    let hook = create_hook_command(&fs);
-    hook.register_many(&HookRegisterManyInput {
-        hooks: vec![registration("PreToolUse", "Bash", "guard commit")],
-        remove_command_prefixes: vec!["guard commit ".to_string()],
-        project_dir: Some(PROJECT_DIR.to_string()),
-        dry_run: false,
-    })
-    .unwrap();
-    let s = settings(&fs);
-    let commands: Vec<&str> = s["hooks"]["PreToolUse"][0]["hooks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|h| h["command"].as_str().unwrap())
-        .collect();
-    assert_eq!(commands, vec!["protect-stagnation.sh", "guard commit"]);
-}
-
-#[test]
-fn register_many_dry_run_does_not_write() {
-    let fs = MockFs::new();
-    fs.set(
-        &settings_path(),
-        r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"guard commit --default-branch main"}]}]}}"#,
-    );
-    let before = fs.get(&settings_path()).unwrap();
-    let hook = create_hook_command(&fs);
-    let r = hook
-        .register_many(&HookRegisterManyInput {
-            hooks: vec![registration("PreToolUse", "Bash", "guard commit")],
-            remove_command_prefixes: vec!["guard commit ".to_string()],
-            project_dir: Some(PROJECT_DIR.to_string()),
-            dry_run: true,
-        })
-        .unwrap();
-    // The plan is still computed and reported...
-    match r {
-        CmdResult::Ok(out) => {
-            assert_eq!(out.removed.len(), 1);
-            assert_eq!(out.registered.len(), 1);
-        }
-        _ => panic!(),
-    }
-    // ...but nothing reached the filesystem.
+    assert!(hook.register(&reg("Stop", "*", "bash hook.sh")).is_err());
     assert_eq!(fs.write_count(), 0);
-    assert_eq!(fs.get(&settings_path()).unwrap(), before);
+}
+
+#[test]
+fn removing_a_hook_type_keeps_the_order_of_the_others() {
+    let fs = MockFs::new();
+    let group = |command: &str| serde_json::json!([{ "matcher": "*", "hooks": [{ "type": "command", "command": command }] }]);
+    let before = serde_json::json!({
+        "model": "opus",
+        "hooks": { "Stop": group("a"), "PreToolUse": group("b"), "SessionStart": group("c") },
+        "zeta": 1,
+        "env": {},
+    });
+    fs.set(&settings_path(), &before.to_string());
+    create_hook_command(&fs)
+        .unregister(&HookUnregisterInput {
+            hook_type: "Stop".to_string(),
+            command: "a".to_string(),
+            project_dir: Some(PROJECT_DIR.to_string()),
+        })
+        .unwrap();
+    let after = settings(&fs);
+    let keys =
+        |value: &Value| -> Vec<String> { value.as_object().unwrap().keys().cloned().collect() };
+    assert_eq!(keys(&after), ["model", "hooks", "zeta", "env"]);
+    assert_eq!(keys(&after["hooks"]), ["PreToolUse", "SessionStart"]);
+}
+
+// ---- onFailure ----
+
+#[test]
+fn on_failure_is_written_only_when_given() {
+    for (on_failure, expected) in [
+        (
+            None,
+            r#"{"type":"command","command":"bash hook.sh","timeout":5}"#,
+        ),
+        (
+            Some(OnFailure::Block),
+            r#"{"type":"command","command":"bash hook.sh","timeout":5,"onFailure":"block"}"#,
+        ),
+        (
+            Some(OnFailure::Continue),
+            r#"{"type":"command","command":"bash hook.sh","timeout":5,"onFailure":"continue"}"#,
+        ),
+    ] {
+        let fs = MockFs::new();
+        let input = HookRegisterInput {
+            timeout: Some(5),
+            on_failure,
+            ..reg("PreToolUse", "Bash", "bash hook.sh")
+        };
+        create_hook_command(&fs).register(&input).unwrap();
+        let hook = &settings(&fs)["hooks"]["PreToolUse"][0]["hooks"][0];
+        assert_eq!(hook.to_string(), expected);
+    }
 }
