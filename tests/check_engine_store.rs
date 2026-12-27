@@ -194,3 +194,21 @@ fn a_ledger_made_anew_asks_for_a_baseline_again() {
     assert_eq!(anew.created.as_deref(), Some(stored.path()));
     assert!(!anew.value.scopes()[0].has_baseline());
 }
+
+#[test]
+fn items_are_handed_out_only_once_due_is_written() {
+    let stored = Stored::with_items();
+    let theirs = format!("{:#}", stored.json());
+    let outsider = || fs::write(stored.path(), &theirs).unwrap();
+    let due = |ledger: &mut Ledger| Ok(ledger.claim(NOW));
+
+    assert!(is_file_changed(&stored.update(due, outsider)));
+    let handed = stored.update(due, || {}).unwrap().value.items;
+    assert_eq!((handed.len(), handed[0].attempt), (1, 1));
+    assert_eq!(handed[0].key, "p");
+
+    let ack = |ledger: &mut Ledger| Ok(ledger.ack(&["p".to_string()], None, NOW));
+    let respaced = || fs::write(stored.path(), format!("{} ", stored.json())).unwrap();
+    assert!(is_file_changed(&stored.update(ack, respaced)));
+    assert_eq!(stored.update(ack, || {}).unwrap().value, [true]);
+}

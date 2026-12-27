@@ -1,6 +1,6 @@
 mod check_engine_mocks;
 
-use atelier::check::core::engine::{AckResult, Ticket};
+use atelier::check::core::engine::{AckResult, Ledger, Ticket};
 use check_engine_mocks::*;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,10 +8,10 @@ use std::collections::{BTreeMap, BTreeSet};
 #[test]
 fn due_hands_out_ten_at_a_time_oldest_first() {
     let mut items = Map::new();
-    for index in 0..25u64 {
+    for index in 0..40u64 {
         let first = NOW - DAY + index / 2;
         let pending = item(json!({"state": "pending", "first": first}));
-        items.insert(format!("k{:02}", 24 - index), pending);
+        items.insert(format!("k{:02}", 39 - index), pending);
     }
     let mut expected: Vec<_> = items
         .iter()
@@ -21,7 +21,13 @@ fn due_hands_out_ten_at_a_time_oldest_first() {
 
     let mut ledger = with_items(Value::Object(items));
     let mut handed = Vec::new();
-    for (count, in_progress, remaining) in [(10, 0, 15), (10, 10, 5), (5, 20, 0), (0, 25, 0)] {
+    for (count, in_progress, remaining) in [
+        (10, 0, 30),
+        (10, 10, 20),
+        (10, 20, 10),
+        (10, 30, 0),
+        (0, 40, 0),
+    ] {
         let due = ledger.claim(NOW);
         let numbers = (due.items.len(), due.in_progress, due.pending_remaining);
         assert_eq!(numbers, (count, in_progress, remaining));
@@ -91,6 +97,44 @@ fn unknown_fields_survive_due_and_ack() {
     let keys = ["p", "c", "d"].map(String::from);
     ledger.ack(&keys, Some(AckResult::Acted), NOW);
     assert_eq!(planted(&original, &json_of(&ledger)), total);
+}
+
+#[test]
+fn numbers_keep_every_digit_from_the_ledger_to_due_and_ack() {
+    let numbers: Value = serde_json::from_str(&format!("[{NUMBERS}]")).unwrap();
+    let pending = item(json!({"state": "pending", "facts": {"n": numbers},
+                              "untrusted": {"n": numbers}, "x_future": {"n": numbers}}));
+    let mut ledger = with_items(json!({"k": pending}));
+
+    let due = ledger.claim(NOW);
+    assert_eq!(due.items[0].facts["n"].to_string(), format!("[{NUMBERS}]"));
+    assert_eq!(due.items[0].untrusted["n"], numbers);
+    assert_eq!(ledger.ack(&["k".to_string()], None, NOW), [true]);
+
+    let ledger = load(json_of(&ledger), NOW);
+    let written = at(&json_of(&ledger), APP)["items"]["k"].to_string();
+    assert_eq!(written.matches(NUMBERS).count(), 3, "{written}");
+}
+
+#[test]
+fn an_item_in_progress_outlives_another_spelling_of_its_repo() {
+    let respelled = scope("Example-Org/App");
+    let read_as_respelled = |ledger: &mut Ledger, keys: &[&str]| {
+        let ticket = ledger.begin(std::slice::from_ref(&respelled), NOW);
+        let outcomes = BTreeMap::from([(respelled.clone(), complete(keys))]);
+        ledger.commit(&ticket, outcomes, NOW).unwrap()
+    };
+    let mut ledger = with_items(json!({"k": item(json!({"state": "pending"}))}));
+    assert_eq!(ledger.claim(NOW).items.len(), 1);
+
+    assert_eq!(read_as_respelled(&mut ledger, &["k", "new"]).added, 1);
+    let due = ledger.claim(NOW);
+    let handed: Vec<_> = due.items.iter().map(|item| item.key.as_str()).collect();
+    assert_eq!((handed, due.in_progress), (vec!["new"], 1));
+
+    assert_eq!(ledger.ack(&["k".to_string()], None, NOW), [true]);
+    read_as_respelled(&mut ledger, &["k", "new"]);
+    assert!(ledger.claim(NOW).items.is_empty());
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
