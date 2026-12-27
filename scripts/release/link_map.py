@@ -19,7 +19,7 @@ OUTPUT = re.compile(r"^OUTPUT\((.+) elf64-x86-64\)$", re.M)
 ENTRY = re.compile(
     r"^ (?P<section>\S+)\s+0x[0-9a-f]+ +0x(?P<size>[0-9a-f]+) (?P<file>\S.*)$"
     r"|^ \*fill\* +0x[0-9a-f]+ +0x(?P<fill>[0-9a-f]+) *$"
-    r"|^ +0x[0-9a-f]+ +(?P<symbol>\S+)$",
+    r"|^ +0x[0-9a-f]+ +(?P<symbol>\S.*)$",
     re.M,
 )
 

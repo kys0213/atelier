@@ -98,7 +98,7 @@ detect_asset() {
 }
 
 require_commands() {
-  for name in awk curl mktemp tar; do
+  for name in awk curl grep mktemp tar; do
     command -v "$name" >/dev/null || die "\`$name\` 명령이 필요합니다."
   done
   if command -v sha256sum >/dev/null; then
@@ -266,7 +266,7 @@ check_attestation() {
   if ! command -v gh >/dev/null; then
     say "attestation 은 확인하지 않았습니다: \`gh\` 가 없습니다."
   elif ! github_cli attestation verify --help || ! grep -q -e --signer-workflow "$work/gh"; then
-    say "attestation 은 확인하지 않았습니다: 이 \`gh\` 는 필요한 기능을 지원하지 않습니다."
+    say "attestation 은 확인하지 않았습니다: 이 \`gh\` 로는 확인할 수 없습니다. 실행되지 않거나 필요한 기능이 없는 버전일 수 있습니다."
   elif ! github_cli auth status --hostname github.com; then
     say "attestation 은 확인하지 않았습니다: \`gh\` 의 GitHub 로그인을 확인하지 못했습니다."
   elif github_cli attestation verify "$work/$asset" --repo "$REPO" \
