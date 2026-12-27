@@ -300,10 +300,10 @@ class PlanDispatch(ReleaseTest):
         self.fails(f"v1.0.0 already exists at {self.first}", *self.dispatch("1.0.0"))
 
     def test_rejects_a_merge_commit_with_another_version(self):
-        other = self.set_version("0.9.0")
+        other = self.set_version("0.69.0")
         self.set_version("1.0.0")
         self.set_pulls(self.pull(other))
-        self.fails("has 0.9.0, not 1.0.0", *self.dispatch("1.0.0"))
+        self.fails("has 0.69.0, not 1.0.0", *self.dispatch("1.0.0"))
 
     def test_rejects_a_release_pull_request_that_did_not_raise_the_version(self):
         self.write("main.rs", "code")
