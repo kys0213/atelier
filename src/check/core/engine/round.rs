@@ -9,6 +9,7 @@ use crate::shared::text::escape_unprintable;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::io;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -183,7 +184,10 @@ impl Runner<'_> {
                 BaselineRead::AlreadyMarked(scope.memo().cloned())
             } else {
                 self.context(&deadline)
-                    .and_then(|context| self.rule_of(scope).baseline(scope.id().unit(), &context))
+                    .and_then(|context| {
+                        let rule = self.rule_of(scope);
+                        unless_it_panics(|| rule.baseline(scope.id().unit(), &context))
+                    })
                     .map_or_else(BaselineRead::Failed, BaselineRead::Read)
             };
             (scope.id().clone(), read)
@@ -223,7 +227,7 @@ impl Runner<'_> {
             Ok(context) => context,
             Err(failure) => return Outcome::NotTried(failure),
         };
-        match rule.scan(scope.id().unit(), scope.memo(), &context) {
+        match unless_it_panics(|| rule.scan(scope.id().unit(), scope.memo(), &context)) {
             Ok(scan) => Outcome::Complete(scan),
             Err(failure) => Outcome::Failed(failure),
         }
@@ -260,6 +264,13 @@ enum BaselineRead {
     AlreadyMarked(Option<Value>),
     Read(Option<Value>),
     Failed(Failure),
+}
+
+/// A mistake in reading one unit, which text from outside can set off, does not
+/// stop the others.
+fn unless_it_panics<T>(ask: impl FnOnce() -> Result<T, Failure>) -> Result<T, Failure> {
+    let asked = catch_unwind(AssertUnwindSafe(ask));
+    asked.unwrap_or_else(|_| Err(failure("internal_error", Class::Fix)))
 }
 
 fn failure(code: &str, class: Class) -> Failure {

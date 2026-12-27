@@ -494,16 +494,126 @@ fn a_new_ledger_is_announced_even_when_the_round_cannot_end() {
 }
 
 #[test]
-fn a_panicking_rule_ends_in_a_failure_and_writes_no_verdict() {
-    let fx = Fixture::new();
-    fx.finish(&FakeRule::new(&[APP], |_, _| holds(&[])));
-    let done = fx.json()["runs"]["done"].clone();
-    let rule = FakeRule::new(&[APP], |_, _| panic!("a mistake in the rule"));
+fn a_panic_fails_its_unit_and_the_others_are_read() {
+    for (keys, code) in [(&["k"][..], 0), (&[], 5)] {
+        let fx = Fixture::new();
+        let rule = FakeRule::new(&[APP, OTHER], |unit, _| {
+            assert_ne!(unit, APP, "a mistake in the rule");
+            holds(keys)
+        });
+        let preview = fx.runner(&[&rule]).preview().unwrap().report;
+        assert_eq!(Exit::of_round(&preview.verdict).code(), code);
+        assert_eq!(preview.failures[0].code, "internal_error");
 
-    assert_eq!(fx.finish(&rule).0, 5);
-    assert_eq!(fx.json()["runs"]["done"], done);
-    let next = FakeRule::new(&[APP], |_, _| holds(&["k"]));
-    assert_eq!(fx.finish(&next).0, 0);
+        assert_eq!(fx.finish(&rule).0, code);
+        let document = fx.json();
+        let fail = json!({"code": "internal_error", "class": "fix", "since": NOW, "count": 1});
+        assert_eq!(at(&document, APP)["fail"], fail);
+        assert_eq!(at(&document, OTHER)["fail"], Value::Null);
+        let items = at(&document, OTHER)["items"].as_object().unwrap();
+        assert_eq!(items.len(), keys.len());
+    }
+}
+
+#[test]
+fn a_panic_changes_nothing_that_is_known_of_its_unit() {
+    let fx = Fixture::new();
+    let read = |keys: &'static [&str], cursor: &'static str| {
+        move |_: &str, _: &ScanContext| {
+            let memo = Some(json!({"cursor": cursor}));
+            holds(keys).map(|scan| Scan { memo, ..scan })
+        }
+    };
+    fx.finish(&FakeRule::new(&[APP], read(&["done"], "1")));
+    let mut ledger = Ledger::from_document(object(fx.json()), NOW).unwrap();
+    ledger.claim(NOW);
+    ledger.ack(&["done".to_string()], None, NOW);
+    fx.write(&json_of(&ledger).to_string());
+    fx.finish(&FakeRule::new(&[APP], read(&["done", "waits"], "2")));
+    let before = fx.json();
+
+    for count in [1, 2] {
+        fx.clock.advance(MINUTE);
+        fx.run(&FakeRule::new(&[APP], |_, _| panic!("a mistake")));
+        let document = fx.json();
+        for name in ["items", "memo", "baseline"] {
+            assert_eq!(at(&document, APP)[name], at(&before, APP)[name], "{name}");
+        }
+        let fail = json!({"code": "internal_error", "class": "fix",
+                          "since": NOW + MINUTE, "count": count});
+        assert_eq!(at(&document, APP)["fail"], fail);
+    }
+
+    let fixed = FakeRule::new(&[APP], read(&["done", "waits", "new", "newer"], "4"));
+    assert_eq!(fx.run(&fixed).result.unwrap().added, 2);
+    assert_eq!(*fixed.memos.borrow(), [Some(json!({"cursor": "2"}))]);
+    let document = fx.json();
+    let states = ["done", "waits", "new", "newer"].map(|key| {
+        let item = &at(&document, APP)["items"][key];
+        item["state"].as_str().unwrap()
+    });
+    assert_eq!(states, ["done", "pending", "pending", "pending"]);
+    assert_eq!(at(&document, APP)["fail"], Value::Null);
+}
+
+#[test]
+fn a_panic_in_a_baseline_fails_its_unit_and_marks_the_others() {
+    let fx = Fixture::new();
+    let first = Cell::new(true);
+    let rule = marking(&[APP, OTHER], |_| {
+        assert!(!first.replace(false), "a mistake in the rule");
+        Ok(Some(json!({"floor": "7"})))
+    });
+    let marked = fx.runner(&[&rule]).baseline().result.unwrap();
+    let failure = marked[0].result.as_ref().unwrap_err();
+    assert_eq!(failure.code, "internal_error");
+    assert!(marked[1].result.is_ok());
+    let document = fx.json();
+    assert_eq!(at(&document, APP)["baseline"], Value::Null);
+    assert_eq!(at(&document, OTHER)["memo"], json!({"floor": "7"}));
+}
+
+/// Panics outside the reading of a unit.
+struct PanicsBetweenUnits;
+
+impl CheckRule for PanicsBetweenUnits {
+    fn rule(&self) -> Rule {
+        Rule::NewIssue
+    }
+
+    fn units(&self) -> Vec<String> {
+        vec![APP.to_string()]
+    }
+
+    fn needs_baseline(&self) -> bool {
+        panic!("a mistake")
+    }
+
+    fn scan(&self, _: &str, _: Option<&Value>, _: &ScanContext) -> Result<Scan, Failure> {
+        unreachable!()
+    }
+
+    fn baseline(&self, _: &str, _: &ScanContext) -> Result<Option<Value>, Failure> {
+        unreachable!()
+    }
+
+    fn describe_baseline(&self, _: Option<&Value>) -> String {
+        unreachable!()
+    }
+}
+
+#[test]
+fn a_panic_outside_the_reading_of_a_unit_ends_the_round_without_a_verdict() {
+    let fx = Fixture::new();
+    fx.finish(&FakeRule::new(&[APP], |_, _| holds(&["k"])));
+    let before = fx.json();
+    let exit = guarded(&mut Vec::new(), &mut Vec::new(), |output| {
+        conclude(&fx.run_all(&[&PanicsBetweenUnits]), output)
+    });
+    assert_eq!(exit, Exit::FAILED);
+    let after = fx.json();
+    assert_eq!(after["runs"]["done"], before["runs"]["done"]);
+    assert_eq!(after["scopes"], before["scopes"]);
 }
 
 /// Needs a baseline; `mark` answers for every unit.
