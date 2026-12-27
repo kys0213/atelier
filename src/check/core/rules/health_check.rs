@@ -71,7 +71,6 @@ impl CheckRule for HealthCheck {
         Ok(super::Seen {
             memo: None,
             amount: None,
-            obstacle: None,
         })
     }
 

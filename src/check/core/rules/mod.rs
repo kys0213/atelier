@@ -62,8 +62,6 @@ pub struct Seen {
     pub memo: Option<Value>,
     /// How much it is, for the user.
     pub amount: Option<String>,
-    /// Why every later scan is known to fail.
-    pub obstacle: Option<Failure>,
 }
 
 pub struct ScanContext<'a> {

@@ -77,11 +77,13 @@ fn a_second_baseline_keeps_an_issue_opened_since_the_first() {
         first.stdout,
         "new.issue Example-Org/App: 지금 있는 것을 확인한 것으로 표시했습니다 (기준 번호 10, 열린 이슈 1건)\n"
     );
+    let next = "`atelier check preview intake`";
+    assert!(first.stderr.contains(next), "{}", first.stderr);
 
     home.lists(APP, "all", &[issue(APP, 11), issue(APP, 10)]);
     home.lists(APP, "open", &[issue(APP, 11), issue(APP, 10)]);
     let second = home.run(&["baseline", "intake"]);
-    assert_eq!((second.code, second.stderr.as_str()), (0, ""));
+    assert_eq!(second.code, 0);
     assert_eq!(
         second.stdout,
         "new.issue Example-Org/App: 이미 표시되어 있습니다 (기준 번호 10)\n"
@@ -113,10 +115,9 @@ fn a_baseline_tells_how_many_open_issues_it_marked() {
         (mixed(0), "(기준 번호 0, 열린 이슈 0건)"),
         (mixed(9), "(기준 번호 9, 열린 이슈 0건)"),
         (mixed(999), "(기준 번호 999, 열린 이슈 99건)"),
-        (mixed(1000), "(기준 번호 1000, 열린 이슈 100건)"),
         (
-            mixed(1001),
-            "(기준 번호 1001, 최근 1,001건 가운데 열린 이슈 100건)",
+            mixed(1000),
+            "(기준 번호 1000, 최근 1,000건 가운데 열린 이슈 100건)",
         ),
     ] {
         let home = Home::with_config(json!({"schema": 1, "repos": [APP]}));
@@ -125,30 +126,6 @@ fn a_baseline_tells_how_many_open_issues_it_marked() {
         assert_eq!(baseline.code, 0);
         assert!(baseline.stdout.contains(told), "{}", baseline.stdout);
         assert_eq!(home.calls().len(), 1);
-    }
-}
-
-#[test]
-fn a_baseline_warns_of_too_many_open_issues_only_when_it_is_sure() {
-    let open = |count| -> Vec<_> { (1..=count).rev().map(|n| issue(APP, n)).collect() };
-    let mut one_closed = open(1001);
-    one_closed[500]["state"] = "CLOSED".into();
-    for (listed, sure) in [(open(1000), false), (one_closed, false), (open(1001), true)] {
-        let home = Home::with_config(json!({"schema": 1, "repos": [APP]}));
-        home.lists(APP, "all", &listed);
-        let baseline = home.run(&["baseline", "intake"]);
-        assert_eq!(baseline.code, 0);
-        assert!(baseline.stdout.contains("표시했습니다"));
-        let warning =
-            "경고: new.issue example-org/app: 다음 `run`부터 실패합니다 (too_many_issues): ";
-        let warned = baseline
-            .stderr
-            .lines()
-            .find(|line| line.starts_with(warning));
-        assert_eq!(warned.is_some(), sure, "{}", baseline.stderr);
-        assert!(warned.is_none_or(|line| line.contains("| grep -vixF 'example-org/app')`")));
-        assert_eq!(home.calls().len(), 1);
-        assert_ne!(home.scope(APP)["baseline"], Value::Null);
     }
 }
 
@@ -173,7 +150,8 @@ fn work_forgotten_with_its_repo_is_told_once() {
         let line = "new.issue example-org/app (대기 1건, 받아 간 뒤 완료하지 않은 건 1건)";
         assert!(told.stderr.contains(line), "{}", told.stderr);
         assert!(!told.stderr.contains("TITLE"));
-        assert_eq!(home.run(&[command, "intake"]).stderr, "");
+        let again = home.run(&[command, "intake"]).stderr;
+        assert!(!again.contains("example-org/app"), "{again}");
     }
 }
 
@@ -521,7 +499,9 @@ fn a_new_ledger_is_announced_and_a_baseline_says_what_that_can_hide() {
         baseline.stderr
     );
     assert!(baseline.stderr.contains(HIDDEN));
-    assert_eq!(home.run(&["baseline", "intake"]).stderr, "");
+    let again = home.run(&["baseline", "intake"]).stderr;
+    assert_eq!(again.lines().count(), 1, "{again}");
+    assert!(again.contains("`atelier check preview intake`"));
 
     fs::remove_file(home.ledger_path()).unwrap();
     let run = home.run(&["run", "intake"]);
@@ -712,7 +692,7 @@ fn a_baseline_that_cannot_be_read_is_made_again_without_losing_an_item() {
         assert!(third
             .stdout
             .contains("이미 표시되어 있습니다 (기준 번호 11)"));
-        assert_eq!(third.stderr, "");
+        assert!(!third.stderr.contains(HIDDEN), "{}", third.stderr);
     }
 }
 

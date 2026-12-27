@@ -286,9 +286,10 @@ fn baseline(session: &Session, output: &mut Output) -> Exit {
             format!(" ({})", seen.join(", "))
         };
         output.answer(&format!("{}: {done}{seen}\n", unit.label()));
-        if let Some(obstacle) = &marked.obstacle {
-            session.warn_of_failure(&unit, &obstacle.code, output);
-        }
     }
+    output.say(&format!(
+        "다음 `run`의 결과는 `atelier check preview {}`로 미리 볼 수 있습니다",
+        session.checks.job.name()
+    ));
     exit
 }
