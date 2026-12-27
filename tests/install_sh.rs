@@ -6,6 +6,7 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 
 const ORDER: &str =
     "atelier 플러그인을 쓰고 있다면 0.68.1 이상으로 갱신한 뒤 최신 atelier 를 설치하세요.";
+const CANNOT_CHECK: &str = "이 `gh` 로는 확인할 수 없습니다.";
 const NO_GH: &str = "attestation 은 확인하지 않았습니다: `gh` 가 없습니다.";
 
 fn gh(signed_in: bool, verified: bool) -> String {
@@ -420,11 +421,8 @@ fn an_unusable_gh_is_reported_as_not_checked() {
     in_each_shell(|s| {
         for (body, reason) in [
             (gh(false, true), "GitHub 로그인을 확인하지 못했습니다"),
-            ("exit 1".to_string(), "필요한 기능을 지원하지 않습니다"),
-            (
-                "echo 'verify without the flag'".to_string(),
-                "필요한 기능을 지원하지 않습니다",
-            ),
+            ("exit 1".to_string(), CANNOT_CHECK),
+            ("echo 'verify without the flag'".to_string(), CANNOT_CHECK),
         ] {
             s.command("gh", &body);
             s.publish_latest("1.0.0");
@@ -434,6 +432,35 @@ fn an_unusable_gh_is_reported_as_not_checked() {
             out.hides("확인했습니다");
             fs::remove_file(s.dest()).unwrap();
         }
+    });
+}
+
+#[test]
+fn a_gh_that_does_not_run_is_reported_without_naming_a_cause() {
+    in_each_shell(|s| {
+        s.publish_latest("1.0.0");
+
+        s.command("gh", "kill -KILL $$");
+        s.succeeds(&[]).shows(CANNOT_CHECK);
+        fs::remove_file(s.dest()).unwrap();
+
+        s.remove_command("gh");
+        write_executable(&s.root().join("bin/gh"), "#!/no/such/interpreter\n");
+        s.succeeds(&[]).shows(CANNOT_CHECK);
+    });
+}
+
+#[test]
+fn a_missing_grep_is_an_error_before_anything_is_made() {
+    in_each_shell(|s| {
+        s.publish_latest("1.0.0");
+        s.command("gh", &gh(true, true));
+        fs::remove_file(s.root().join("tools/grep")).unwrap();
+
+        s.fails(&[]).reports("`grep` 명령이 필요합니다");
+
+        assert!(names(&s.home_dir()).is_empty());
+        assert!(s.requests().is_empty());
     });
 }
 
