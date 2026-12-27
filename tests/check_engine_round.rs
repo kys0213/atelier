@@ -106,7 +106,11 @@ impl CheckRule for FakeRule<'_> {
     ) -> Result<Seen, Failure> {
         self.asked.borrow_mut().push(unit.to_string());
         let memo = (self.mark)(context)?;
-        Ok(Seen { memo, amount: None })
+        Ok(Seen {
+            memo,
+            amount: None,
+            obstacle: None,
+        })
     }
 
     fn describe_baseline(&self, memo: Option<&Value>) -> Option<String> {

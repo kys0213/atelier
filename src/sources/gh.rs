@@ -14,8 +14,9 @@ use std::time::Duration;
 const CALL_LIMIT: Duration = Duration::from_secs(20);
 /// The most open issues that a repo can have.
 pub const OPEN_LIMIT: usize = 1000;
-/// The most issues that [`Gh::newest_issues`] gives.
-pub const NEWEST: usize = 1000;
+/// The most issues that [`Gh::newest_issues`] gives. If all of them are open,
+/// the repo has more than [`OPEN_LIMIT`].
+pub const NEWEST: usize = OPEN_LIMIT + 1;
 const FIELDS: &str = "number,url,title,author,labels,createdAt,state";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

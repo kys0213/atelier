@@ -255,6 +255,9 @@ fn baseline(session: &Session, output: &mut Output) -> Exit {
             format!(" ({})", seen.join(", "))
         };
         output.answer(&format!("{}: {done}{seen}\n", unit.label()));
+        if let Some(obstacle) = &marked.obstacle {
+            session.warn_of_failure(&unit, &obstacle.code, output);
+        }
     }
     exit
 }
