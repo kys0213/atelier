@@ -356,6 +356,11 @@ fn create(
         linked => return linked.map_err(taken),
     }
     new_file(target).map_err(taken)?;
+    fill(temporary, target)
+}
+
+/// Replaces the empty file this process has just made, or takes it away.
+fn fill(temporary: &Path, target: &Path) -> Result<(), StoreError> {
     let replaced = replace(temporary, target, b"");
     if replaced.is_err() && still_holds(target, b"").unwrap_or(false) {
         let _ = fs::remove_file(target);
@@ -527,6 +532,16 @@ mod tests {
             assert!(matches!(result, Err(StoreError::FileChanged { .. })));
             assert_eq!(fs::read_to_string(&target).unwrap(), theirs);
         }
+    }
+
+    #[test]
+    fn content_written_into_the_taken_place_is_kept() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let [temporary, target] = temporary_in(&folder);
+        fs::write(&target, "theirs").unwrap();
+        let result = fill(&temporary, &target);
+        assert!(matches!(result, Err(StoreError::FileChanged { .. })));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "theirs");
     }
 
     #[test]
