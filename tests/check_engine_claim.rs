@@ -51,6 +51,18 @@ fn an_expired_item_found_again_is_a_second_attempt() {
 }
 
 #[test]
+fn a_lease_is_told_as_ended_when_the_next_read_would_end_it() {
+    for (elapsed, held, ended) in [(HOUR - 1, 1, 0), (HOUR, 0, 1)] {
+        let mut ledger = with_items(json!({"k": item(json!({"state": "pending"}))}));
+        ledger.claim(NOW);
+        let due = ledger.claim(NOW + elapsed);
+        assert_eq!((due.in_progress, due.lease_expired), (held, ended));
+        round(&mut ledger, complete(&["k"]), NOW + elapsed);
+        assert_eq!(ledger.claim(NOW + elapsed).items.len(), ended);
+    }
+}
+
+#[test]
 fn attempts_stop_at_their_limit() {
     let pending = item(json!({"state": "pending", "tries": u32::MAX}));
     let mut ledger = with_items(json!({"k": pending}));
