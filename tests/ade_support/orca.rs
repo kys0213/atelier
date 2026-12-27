@@ -12,7 +12,7 @@ use atelier::sources::orca::{
 };
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
-use std::panic::panic_any;
+use std::panic::{catch_unwind, panic_any, resume_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::time::Instant;
 use tempfile::TempDir;
@@ -29,8 +29,24 @@ pub enum Fault {
     KilledAfter,
 }
 
+pub const FAULTS: [Fault; 5] = [
+    Fault::Refused,
+    Fault::NotDone,
+    Fault::AnswerLost,
+    Fault::KilledBefore,
+    Fault::KilledAfter,
+];
+
 /// The payload of a panic that stands for the end of the process.
-pub struct Killed;
+struct Killed;
+
+pub fn until_killed<T>(command: impl FnOnce() -> T) {
+    if let Err(cause) = catch_unwind(AssertUnwindSafe(command)) {
+        if !cause.is::<Killed>() {
+            resume_unwind(cause);
+        }
+    }
+}
 
 /// Fails one call, counted over all programs.
 #[derive(Default)]

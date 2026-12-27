@@ -2,10 +2,11 @@
 
 mod ade_support;
 
-use ade_support::orca::{bot, exited, Fault, Killed, World};
+use ade_support::dialog::{assert_says, Answers, Said};
+use ade_support::orca::{bot, exited, until_killed, Fault, World, FAULTS};
 use ade_support::{unrelated, AT};
 use atelier::ade::commands::install::{run, Call, Mode, Options};
-use atelier::ade::commands::output::{Ask, Output};
+use atelier::ade::commands::output::Ask;
 use atelier::ade::core::install::Installer;
 use atelier::ade::core::outside::{Action, End};
 use atelier::ade::core::texts::texts;
@@ -13,31 +14,11 @@ use atelier::config::core::key::Job;
 use atelier::sources::gh::GhError;
 use atelier::sources::orca::Automation;
 use serde_json::{json, Value};
-use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
 const REPO: &str = "example-org/app";
 const INTAKE: Job = Job::Intake;
 const HEALTH: Job = Job::Health;
-
-/// Gives the answers in turn, and acts on the world before each.
-struct Answers<'a> {
-    given: Vec<&'a str>,
-    before: &'a dyn Fn(),
-}
-
-impl Ask for Answers<'_> {
-    fn answer(&mut self) -> Option<String> {
-        (self.before)();
-        (!self.given.is_empty()).then(|| self.given.remove(0).to_string())
-    }
-}
-
-struct Said {
-    code: i32,
-    out: String,
-    err: String,
-}
 
 fn act(world: &World, options: Options, answers: &mut dyn Ask) -> Said {
     let (outside, files) = (world.outside(), world.files());
@@ -50,14 +31,7 @@ fn act(world: &World, options: Options, answers: &mut dyn Ask) -> Said {
         gh: Some(PathBuf::from("/opt/tools/gh")),
         orca: Some(PathBuf::from("/opt/tools/orca")),
     };
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = run(&call, answers, &mut Output::new(&mut out, &mut err));
-    let text = |bytes| String::from_utf8(bytes).unwrap();
-    Said {
-        code,
-        out: text(out),
-        err: text(err),
-    }
+    Said::by(|output| run(&call, answers, output))
 }
 
 fn options(mode: Mode, repos: &[&str], bot: Option<&str>) -> Options {
@@ -115,15 +89,6 @@ fn state(world: &World) -> (Value, Value, Vec<Automation>) {
         world.json("install.json"),
         world.automations.borrow().clone(),
     )
-}
-
-#[track_caller]
-fn assert_says(said: &Said, code: i32, parts: &[&str]) {
-    assert_eq!(said.code, code, "{}{}", said.out, said.err);
-    for part in parts {
-        let all = said.out.contains(part) || said.err.contains(part);
-        assert!(all, "no {part:?} in\n{}{}", said.out, said.err);
-    }
 }
 
 #[test]
@@ -756,12 +721,7 @@ fn after_each(prepare: fn() -> World, repos: &[&str], fault: Fault) {
     for call in 1..=calls {
         let world = prepare();
         world.fail(call, fault);
-        let ended = catch_unwind(AssertUnwindSafe(|| apply(&world, repos, None)));
-        if let Err(cause) = ended {
-            if !cause.is::<Killed>() {
-                resume_unwind(cause);
-            }
-        }
+        until_killed(|| apply(&world, repos, None));
         assert_one_each(&world);
         world.recover();
         let said = apply(&world, repos, None);
@@ -777,14 +737,6 @@ fn after_each(prepare: fn() -> World, repos: &[&str], fault: Fault) {
         assert_eq!(world.changes(), [""; 0]);
     }
 }
-
-const FAULTS: [Fault; 5] = [
-    Fault::Refused,
-    Fault::NotDone,
-    Fault::AnswerLost,
-    Fault::KilledBefore,
-    Fault::KilledAfter,
-];
 
 #[test]
 fn a_first_install_goes_on_wherever_it_was_cut() {

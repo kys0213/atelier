@@ -2,6 +2,7 @@
 //! `#![allow(dead_code)]` because each test binary uses only a subset.
 #![allow(dead_code)]
 
+pub mod dialog;
 pub mod orca;
 
 use atelier::ade::core::plan::RecordFile;
