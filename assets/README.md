@@ -68,6 +68,15 @@ atelier git <reviews|guard|hook>          # git-utils 의 기계적 호출 표�
 atelier session <push-check|ensure-env>   # 세션 경계 hook (SessionStart / Stop)
 atelier orchestrator <spawn-check|compact-note>      # function hooks 모듈이 위임하는 결정적 판정 (아래 §Function hooks)
 atelier code-style <install|update|check|restore|uninstall> # 프로젝트 코드 스타일 룰(base·언어·앱 성격) 설치·갱신·점검·제어 (/atelier:code-style)
+atelier status                            # 새 CLI 를 덮어쓸 수 있는 옛 플러그인(0.68.1 미만)이 있는지 확인 (읽기 전용)
+```
+
+`config` 는 이 컴퓨터의 값을 `~/.atelier/config.json` 에 둡니다. 이 파일을 dotfiles 저장소의 링크로 두면 링크는 그대로 두고
+저장소 안의 파일을 고칩니다. 잠금 파일과 임시 파일도 그 옆에 생기므로 저장소의 `.gitignore` 에 두 줄을 더하세요.
+
+```gitignore
+*.atelier.lock
+*.atelier.tmp
 ```
 
 `drift` 는 `/atelier:update`·`/atelier:setup` 명세가 호출하는 결정적 도구입니다.

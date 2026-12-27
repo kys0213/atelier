@@ -1,10 +1,10 @@
 use crate::config::commands::{ConfigError, ConfigService};
 use crate::config::core::key::Key;
 use crate::config::core::settings::{Setting, Settings, SCHEMA};
-use crate::shared::store::AtelierHome;
+use crate::shared::store::{AtelierHome, StoreError};
 use clap::{CommandFactory as _, Parser, Subcommand};
 use std::io::{self, Write as _};
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt as _;
 
 const OK: i32 = 0;
 const NO_VALUE: i32 = 1;
@@ -79,15 +79,32 @@ pub fn run(cli: Cli) -> i32 {
     match service.and_then(|service| execute(&service, cli.command)) {
         Ok(code) => code,
         Err(error) => {
-            say(&format!("오류: {error}"));
+            for line in error_lines(&error) {
+                say(&line);
+            }
             BAD_CONFIG
         }
+    }
+}
+
+/// Scripts look for `lock_busy` to tell that trying again is enough.
+fn error_lines(error: &ConfigError) -> Vec<String> {
+    match error {
+        ConfigError::Store(busy @ StoreError::LockBusy { .. }) => {
+            vec![format!("오류[lock_busy]: {busy}")]
+        }
+        ConfigError::Store(error) => vec![format!("오류: {error}")],
+        ConfigError::Invalid(problems) => problems.iter().map(|p| format!("오류: {p}")).collect(),
     }
 }
 
 fn execute(service: &ConfigService, command: Commands) -> Result<i32, ConfigError> {
     match command {
         Commands::Get { key } => match service.settings()?.get(key) {
+            Some(setting) if matches!(key, Key::Checks(_)) => {
+                let names = setting.values().iter().map(|name| escape_unprintable(name));
+                Ok(print(&lines(&names.collect::<Vec<_>>())))
+            }
             Some(setting) => Ok(print(&lines(setting.values()))),
             None => {
                 let name = key.name();
@@ -98,18 +115,30 @@ fn execute(service: &ConfigService, command: Commands) -> Result<i32, ConfigErro
             }
         },
         Commands::Set { key, values, .. } => {
-            service.set(key, &values)?;
+            let name = key.name();
+            let updated = service.set(key, &values)?;
             for path in values.iter().filter(|_| key.is_path()) {
-                if !Path::new(path).is_file() {
-                    say(&format!("경고: {path}: 파일이 없습니다"));
+                if let Some(reason) = cannot_run(path) {
+                    say(&format!("경고: {path:?}: {reason}"));
                 }
+            }
+            for check in updated.value.forgotten {
+                say(&format!("경고: {name}: 모르는 점검 {check:?}도 지웠습니다"));
+            }
+            for problem in updated.value.remaining {
+                say(&format!("경고: 아직 고쳐야 할 오류가 있습니다: {problem}"));
+            }
+            if let Some(error) = updated.unsynced {
+                say(&format!(
+                    "경고: 저장했지만 디스크까지 내려갔는지 확인하지 못했습니다 ({error})"
+                ));
             }
             let done = if values.is_empty() {
                 "지웠습니다"
             } else {
                 "저장했습니다"
             };
-            say(&format!("{}: {done}", key.name()));
+            say(&format!("{name}: {done}"));
             Ok(OK)
         }
         Commands::List => {
@@ -126,9 +155,35 @@ fn describe(settings: &Settings, key: Key) -> String {
     let name = key.name();
     match settings.get(key) {
         None => format!("{name} = (없음)"),
-        Some(Setting::Stored(values)) => format!("{name} = {}", values.join(" ")),
+        Some(Setting::Stored(values)) => {
+            format!("{name} = {}", escape_unprintable(&values.join(" ")))
+        }
         Some(Setting::Default(values)) => format!("{name} = {} (기본값)", values.join(" ")),
     }
+}
+
+fn cannot_run(path: &str) -> Option<&'static str> {
+    match std::fs::metadata(path) {
+        Ok(file) if !file.is_file() => Some("파일이 아닙니다"),
+        Ok(file) if file.permissions().mode() & 0o111 == 0 => Some("실행 권한이 없습니다"),
+        Ok(_) => None,
+        Err(_) => Some("파일이 없습니다"),
+    }
+}
+
+/// Shows characters that would move the cursor or reorder the text as `\u{…}`.
+fn escape_unprintable(text: &str) -> String {
+    let mut shown = String::new();
+    for c in text.chars() {
+        let hidden = c.is_control()
+            || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        if hidden {
+            shown.extend(c.escape_unicode());
+        } else {
+            shown.push(c);
+        }
+    }
+    shown
 }
 
 fn lines(items: &[String]) -> String {
@@ -148,4 +203,18 @@ fn print(text: &str) -> i32 {
 
 fn say(message: &str) {
     let _ = writeln!(io::stderr(), "{message}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_busy_lock_is_named() {
+        let path = std::path::PathBuf::from("/x");
+        let busy = ConfigError::Store(StoreError::LockBusy { path });
+        assert!(error_lines(&busy)[0].starts_with("오류[lock_busy]: "));
+        let other = ConfigError::Store(StoreError::Home);
+        assert!(error_lines(&other)[0].starts_with("오류: "));
+    }
 }

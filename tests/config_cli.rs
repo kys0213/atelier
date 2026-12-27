@@ -1,6 +1,7 @@
 use assert_cmd::Command;
 use serde_json::{json, Value};
 use std::fs;
+use std::os::unix::fs::{symlink, PermissionsExt as _};
 use std::path::PathBuf;
 use std::process::{Command as Process, Stdio};
 use tempfile::TempDir;
@@ -138,6 +139,7 @@ fn malformed_values_are_rejected_before_writing() {
         ("repos", "github.com/example-org/app"),
         ("repos", "https://github.com/example-org/app"),
         ("repos", "app"),
+        ("repos", "example-org/app.git"),
         ("repos", ""),
         ("account", "-octocat"),
         ("account", "octo\ncat"),
@@ -145,6 +147,7 @@ fn malformed_values_are_rejected_before_writing() {
         ("jobs.intake.bot", &long),
         ("paths.gh", "bin/gh"),
         ("paths.gh", "~/bin/gh"),
+        ("paths.gh", "/bin/g\nh"),
         ("jobs.intake.checks", "pr"),
     ] {
         let outcome = home.run(&["set", key, "--", value]);
@@ -166,12 +169,19 @@ fn an_owner_name_may_contain_an_underscore() {
 }
 
 #[test]
-fn a_missing_executable_is_saved_with_a_warning() {
-    let home = Home::new();
-    let outcome = home.run(&["set", "paths.gh", "/nonexistent/gh"]);
-    assert_eq!(outcome.code, 0);
-    assert!(outcome.stderr.contains("경고"));
-    assert_eq!(home.json()["paths"]["gh"], "/nonexistent/gh");
+fn a_path_that_cannot_be_run_is_saved_with_a_warning() {
+    let home = Home::with_config(json!({"schema": 1}));
+    let plain = home.path().to_str().unwrap().to_string();
+    for (path, warned) in [
+        ("/nonexistent/gh", true),
+        (&plain, true),
+        ("/bin/sh", false),
+    ] {
+        let outcome = home.run(&["set", "paths.gh", path]);
+        assert_eq!(outcome.code, 0);
+        assert_eq!(outcome.stderr.contains("경고"), warned, "{path}");
+        assert_eq!(home.json()["paths"]["gh"], path);
+    }
 }
 
 #[test]
@@ -226,16 +236,8 @@ fn list_shows_every_key_and_marks_defaults() {
 }
 
 #[test]
-fn unusable_settings_exit_three_and_keep_their_bytes() {
-    for content in [
-        "",
-        "{\"schema\": 1,",
-        "{}",
-        "{\"schema\":2, \"repos\":[]}",
-        "{\"schema\":1, \"repos\":\"example-org/app\"}",
-        "{\"schema\":1, \"repos\":[\"../app\"]}",
-        "{\"schema\":1, \"jobs\":[]}",
-    ] {
+fn unusable_files_exit_three_and_keep_their_bytes() {
+    for content in ["", "{\"schema\": 1,", "{}", "{\"schema\":2, \"repos\":[]}"] {
         let home = Home::with_config(content);
         for args in [
             &["get", "account"][..],
@@ -246,6 +248,28 @@ fn unusable_settings_exit_three_and_keep_their_bytes() {
         }
         assert_eq!(home.text(), content);
     }
+}
+
+#[test]
+fn malformed_known_keys_exit_three_when_read() {
+    for content in [
+        "{\"schema\":1, \"repos\":\"example-org/app\"}",
+        "{\"schema\":1, \"repos\":[\"../app\"]}",
+        "{\"schema\":1, \"jobs\":[]}",
+    ] {
+        let home = Home::with_config(content);
+        assert_eq!(home.code(&["get", "account"]), 3, "{content}");
+        assert_eq!(home.code(&["list"]), 3, "{content}");
+    }
+}
+
+#[test]
+fn a_section_that_is_not_an_object_is_not_replaced() {
+    let content = "{\"schema\":1, \"jobs\":[]}";
+    let home = Home::with_config(content);
+    assert_eq!(home.code(&["set", "jobs.intake.bot", "bot-1"]), 3);
+    assert_eq!(home.code(&["set", "--unset", "jobs.intake.bot"]), 3);
+    assert_eq!(home.text(), content);
 }
 
 #[test]
@@ -329,7 +353,7 @@ fn a_write_cut_short_keeps_the_original_and_leaves_no_temporary_file() {
         .map(|entry| entry.unwrap().file_name())
         .collect();
     names.sort();
-    assert_eq!(names, ["config.json", "config.lock"]);
+    assert_eq!(names, ["config.json", "config.json.atelier.lock"]);
 }
 
 #[test]
@@ -346,14 +370,154 @@ fn an_unusable_home_exits_three() {
 
 #[test]
 fn a_value_that_cannot_be_printed_is_not_a_success() {
-    let (reader, writer) = std::io::pipe().unwrap();
-    drop(reader);
-    let status = Process::new(env!("CARGO_BIN_EXE_atelier"))
-        .args(["config", "get", "jobs.intake.checks"])
-        .env("HOME", TempDir::new().unwrap().path())
-        .stdout(writer)
-        .stderr(Stdio::null())
-        .status()
-        .unwrap();
-    assert_eq!(status.code(), Some(5));
+    for args in [&["get", "jobs.intake.checks"][..], &["list"]] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let status = Process::new(env!("CARGO_BIN_EXE_atelier"))
+            .arg("config")
+            .args(args)
+            .env("HOME", TempDir::new().unwrap().path())
+            .stdout(writer)
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(5), "{args:?}");
+    }
+}
+
+#[test]
+fn several_mistakes_can_be_fixed_one_at_a_time() {
+    let both = json!({"checks": ["new", "health"]});
+    let home = Home::with_config(json!({
+        "schema": 1, "repos": ["example-org/app"], "account": 5,
+        "jobs": {"intake": both, "health": both}
+    }));
+    assert_eq!(home.run(&["list"]).stderr.matches("오류: ").count(), 4);
+
+    let first = home.run(&["set", "jobs.intake.checks", "new"]);
+    assert_eq!(first.code, 0);
+    assert!(first.stderr.contains("account") && first.stderr.contains("new.issue"));
+    assert!(!first.stderr.contains("health.check"));
+
+    assert_eq!(home.code(&["set", "--unset", "account"]), 0);
+    let last = home.run(&["set", "--unset", "jobs.health.checks"]);
+    assert_eq!((last.code, last.stderr.contains("경고")), (0, false));
+    assert_eq!(home.code(&["list"]), 0);
+}
+
+#[test]
+fn each_mistake_is_reported_once() {
+    let repeated = Home::with_config(json!({
+        "schema": 1, "repos": ["example-org/app"],
+        "jobs": {"intake": {"checks": ["health", "new", "health.check"]}}
+    }));
+    let malformed = Home::with_config(json!({
+        "schema": 1, "repos": ["example-org/app"],
+        "jobs": {"intake": {"checks": 5}, "health": {"checks": ["health", "new"]}}
+    }));
+    let units_of_health = 2;
+    for (home, count) in [(repeated, units_of_health), (malformed, 1)] {
+        let stderr = home.run(&["list"]).stderr;
+        assert_eq!(stderr.lines().count(), count, "{stderr}");
+    }
+}
+
+#[test]
+fn a_new_mistake_is_refused_even_next_to_an_old_one() {
+    let home = Home::with_config(json!({
+        "schema": 1, "repos": ["example-org/a"],
+        "jobs": {"health": {"checks": ["health", "new"]}}
+    }));
+    let before = home.text();
+    let more = home.run(&["set", "repos", "example-org/a", "example-org/b"]);
+    assert_eq!(more.code, 3);
+    assert!(more.stderr.contains("example-org/b") && !more.stderr.contains("example-org/a"));
+    assert_eq!(
+        home.code(&["set", "jobs.intake.checks", "new", "health"]),
+        3
+    );
+    assert_eq!(home.text(), before);
+}
+
+#[test]
+fn every_job_covers_the_same_health_units() {
+    let home = Home::new();
+    let outcome = home.run(&["set", "jobs.intake.checks", "new", "health.check"]);
+    assert_eq!(outcome.code, 3);
+    assert!(outcome.stderr.contains("health.check"));
+}
+
+#[test]
+fn two_jobs_with_one_rule_conflict_only_once_there_is_a_unit() {
+    let home = Home::new();
+    assert_eq!(
+        home.code(&["set", "jobs.health.checks", "health", "new"]),
+        0
+    );
+    assert_eq!(home.code(&["set", "repos", "example-org/app"]), 3);
+}
+
+#[test]
+fn unknown_checks_that_a_write_removes_are_named() {
+    for args in [
+        &["set", "jobs.intake.checks", "new"][..],
+        &["set", "--unset", "jobs.intake.checks"],
+    ] {
+        let home =
+            Home::with_config(json!({"schema": 1, "jobs": {"intake": {"checks": ["new", "pr"]}}}));
+        let outcome = home.run(args);
+        assert_eq!(outcome.code, 0);
+        assert!(outcome.stderr.contains("\"pr\""), "{}", outcome.stderr);
+    }
+}
+
+#[test]
+fn unknown_check_names_cannot_rearrange_the_terminal() {
+    let home = Home::with_config(
+        json!({"schema": 1, "jobs": {"intake": {"checks": ["a\u{202e}b\n\u{1b}[2J"]}}}),
+    );
+    for args in [
+        &["list"][..],
+        &["get", "jobs.intake.checks"],
+        &["set", "jobs.intake.checks", "new"],
+    ] {
+        let outcome = home.run(args);
+        assert_eq!(outcome.code, 0);
+        let shown = outcome.stdout + &outcome.stderr;
+        assert!(shown.contains("a\\u{202e}b"), "{shown}");
+        assert!(!shown.contains(['\u{202e}', '\u{1b}']), "{shown}");
+    }
+}
+
+#[test]
+fn unset_keeps_the_order_and_the_numbers_of_the_rest() {
+    let home = Home::with_config(
+        r#"{"zeta":123456789012345678901234567890,"schema":1,"account":"octocat","beta":1.50,"alpha":3}"#,
+    );
+    assert_eq!(home.code(&["set", "--unset", "account"]), 0);
+    let written: String = home.text().split_whitespace().collect();
+    assert_eq!(
+        written,
+        r#"{"zeta":123456789012345678901234567890,"schema":1,"beta":1.50,"alpha":3}"#
+    );
+}
+
+#[test]
+fn a_linked_config_is_written_through_even_when_the_disk_is_in_doubt() {
+    let home = Home::new();
+    let dotfiles = TempDir::new().unwrap();
+    let target = dotfiles.path().join("atelier.json");
+    fs::write(&target, r#"{"schema":1}"#).unwrap();
+    fs::create_dir(home.folder()).unwrap();
+    symlink(&target, home.path()).unwrap();
+    assert_eq!(home.code(&["set", "account", "hubot"]), 0);
+
+    fs::set_permissions(dotfiles.path(), fs::Permissions::from_mode(0o300)).unwrap();
+    let outcome = home.run(&["set", "account", "octocat"]);
+    fs::set_permissions(dotfiles.path(), fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert_eq!(outcome.code, 0);
+    assert!(outcome.stderr.contains("경고"), "{}", outcome.stderr);
+    assert!(home.path().is_symlink());
+    assert_eq!(home.json()["account"], "octocat");
 }

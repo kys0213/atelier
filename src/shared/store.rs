@@ -102,6 +102,14 @@ impl AtelierHome {
     }
 }
 
+/// `unsynced` tells why the new content, already in place, may not outlast a
+/// power failure.
+#[derive(Debug)]
+pub struct Updated<T> {
+    pub value: T,
+    pub unsynced: Option<io::Error>,
+}
+
 pub struct Document {
     folder: PathBuf,
     path: PathBuf,
@@ -111,11 +119,13 @@ pub struct Document {
 impl Document {
     /// `None` when the file does not exist.
     pub fn read(&self) -> Result<Option<Map<String, Value>>, StoreError> {
-        let content = match fs::read(&self.path) {
+        self.read_file(&self.path)
+    }
+
+    fn read_file(&self, path: &Path) -> Result<Option<Map<String, Value>>, StoreError> {
+        let content = match fs::read(path) {
             Ok(content) => content,
-            Err(e) if e.kind() == ErrorKind::NotFound && !self.path.is_symlink() => {
-                return Ok(None)
-            }
+            Err(e) if e.kind() == ErrorKind::NotFound && !path.is_symlink() => return Ok(None),
             Err(e) => return Err(self.unusable(Unusable::Unreadable(e))),
         };
         self.parse(&content)
@@ -129,18 +139,29 @@ impl Document {
         &self,
         wait: Duration,
         change: impl FnOnce(&mut Map<String, Value>) -> Result<T, E>,
-    ) -> Result<T, E> {
+    ) -> Result<Updated<T>, E> {
         self.prepare_folder().map_err(io_error(&self.folder))?;
-        let _lock = self.lock(wait)?;
+        let (target, _lock) = lock_target(|| self.target(), wait)?;
+        self.update_target(&target, change)
+    }
+
+    fn update_target<T, E: From<StoreError>>(
+        &self,
+        target: &Target,
+        change: impl FnOnce(&mut Map<String, Value>) -> Result<T, E>,
+    ) -> Result<Updated<T>, E> {
         let before = self
-            .read()?
+            .read_target(target)?
             .unwrap_or_else(|| Map::from_iter([("schema".to_string(), self.schema.into())]));
         let mut document = before.clone();
-        let outcome = change(&mut document)?;
-        if document != before {
-            self.replace(document).map_err(io_error(&self.path))?;
-        }
-        Ok(outcome)
+        let value = change(&mut document)?;
+        let unsynced = if document == before {
+            None
+        } else {
+            replace(&target.path, document).map_err(io_error(&target.path))?;
+            sync_folder(&target.path).err()
+        };
+        Ok(Updated { value, unsynced })
     }
 
     fn unusable(&self, reason: Unusable) -> StoreError {
@@ -168,65 +189,113 @@ impl Document {
             Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
             _ => {}
         }
-        if fs::metadata(&self.folder)?.permissions().mode() & 0o777 != 0o700 {
+        let metadata = fs::metadata(&self.folder)?;
+        if !metadata.is_dir() {
+            return Err(ErrorKind::NotADirectory.into());
+        }
+        if metadata.permissions().mode() & 0o777 != 0o700 {
             fs::set_permissions(&self.folder, Permissions::from_mode(0o700))?;
         }
         Ok(())
     }
 
-    /// The lock lasts as long as the returned file is open. The lock file stays
-    /// behind: deleting it would let two processes lock different inodes.
-    fn lock(&self, wait: Duration) -> Result<File, StoreError> {
-        let path = self.path.with_extension("lock");
-        let file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(&path)
-            .map_err(io_error(&path))?;
-        let deadline = Instant::now() + wait;
-        loop {
-            match file.try_lock() {
-                Ok(()) => return Ok(file),
-                Err(TryLockError::Error(source)) => {
-                    return Err(StoreError::LockFailed { path, source })
-                }
-                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
-                    std::thread::sleep(LOCK_POLL)
-                }
-                Err(TryLockError::WouldBlock) => return Err(StoreError::LockBusy { path }),
-            }
-        }
-    }
-
-    fn replace(&self, document: Map<String, Value>) -> io::Result<()> {
-        let target = if self.path.is_symlink() {
-            fs::canonicalize(&self.path)?
+    fn target(&self) -> Result<Target, StoreError> {
+        let linked = self.path.is_symlink();
+        let path = if linked {
+            fs::canonicalize(&self.path).map_err(|e| self.unusable(Unusable::Unreadable(e)))?
         } else {
             self.path.clone()
         };
-        let temporary = temporary_path(&target);
-        remove_if_present(&temporary)?;
-        let content = format!("{:#}\n", Value::Object(document));
-        let replaced = write_synced(&temporary, content.as_bytes())
-            .and_then(|()| fs::rename(&temporary, &target));
-        if replaced.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        replaced?;
-        match target.parent() {
-            Some(folder) => File::open(folder)?.sync_all(),
-            None => Ok(()),
+        Ok(Target { path, linked })
+    }
+
+    fn read_target(&self, target: &Target) -> Result<Option<Map<String, Value>>, StoreError> {
+        match self.read_file(&target.path)? {
+            None if target.linked => {
+                Err(self.unusable(Unusable::Unreadable(ErrorKind::NotFound.into())))
+            }
+            content => Ok(content),
         }
     }
 }
 
-/// One fixed name is enough because only the lock holder writes, and it lets
-/// the next write clear what a killed process left.
-fn temporary_path(target: &Path) -> PathBuf {
+/// The real file behind a document. `linked` is decided together with `path`,
+/// so that a link whose file disappears later is still known to be a link.
+#[derive(Debug, PartialEq, Eq)]
+struct Target {
+    path: PathBuf,
+    linked: bool,
+}
+
+/// Locks next to the file a link leads to, because links in different places
+/// can lead to the same file. `resolve` is asked again once the lock is held.
+fn lock_target(
+    mut resolve: impl FnMut() -> Result<Target, StoreError>,
+    wait: Duration,
+) -> Result<(Target, File), StoreError> {
+    let deadline = Instant::now() + wait;
+    loop {
+        let target = resolve()?;
+        let lock = lock(&target.path, deadline)?;
+        if resolve()? == target {
+            return Ok((target, lock));
+        }
+        if Instant::now() >= deadline {
+            return Err(StoreError::LockBusy { path: target.path });
+        }
+    }
+}
+
+/// The lock lasts as long as the returned file is open. The lock file stays
+/// behind: deleting it would let two processes lock different inodes.
+fn lock(target: &Path, deadline: Instant) -> Result<File, StoreError> {
+    let path = own_file(target, "lock");
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&path)
+        .map_err(io_error(&path))?;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::Error(source)) => {
+                return Err(StoreError::LockFailed { path, source })
+            }
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(LOCK_POLL)
+            }
+            Err(TryLockError::WouldBlock) => return Err(StoreError::LockBusy { path }),
+        }
+    }
+}
+
+/// One fixed temporary name is enough because only the lock holder writes, and
+/// it lets the next write clear what a killed process left.
+fn replace(target: &Path, document: Map<String, Value>) -> io::Result<()> {
+    let temporary = own_file(target, "tmp");
+    remove_if_present(&temporary)?;
+    let content = format!("{:#}\n", Value::Object(document));
+    let replaced =
+        write_synced(&temporary, content.as_bytes()).and_then(|()| fs::rename(&temporary, target));
+    if replaced.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    replaced
+}
+
+fn sync_folder(target: &Path) -> io::Result<()> {
+    match target.parent() {
+        Some(folder) => File::open(folder)?.sync_all(),
+        None => Ok(()),
+    }
+}
+
+/// A name next to `target` that no one but atelier uses.
+fn own_file(target: &Path, kind: &str) -> PathBuf {
     let mut name = target.as_os_str().to_os_string();
-    name.push(".tmp");
+    name.push(format!(".atelier.{kind}"));
     name.into()
 }
 
@@ -251,23 +320,82 @@ fn write_synced(path: &Path, content: &[u8]) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    struct Fixture {
+        _home: tempfile::TempDir,
+        document: Document,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let home = tempfile::TempDir::new().unwrap();
+            let document = AtelierHome::new(Some(home.path().into()))
+                .unwrap()
+                .document("config.json", 1);
+            document.prepare_folder().unwrap();
+            Fixture {
+                _home: home,
+                document,
+            }
+        }
+    }
+
+    fn set_account(content: &mut Map<String, Value>) -> Result<(), StoreError> {
+        content.insert("account".into(), "octocat".into());
+        Ok(())
+    }
+
+    #[test]
+    fn a_link_target_that_disappears_after_locking_is_not_a_first_run() {
+        let fx = Fixture::new();
+        let real = fx.document.folder.join("dotfiles.json");
+        fs::write(&real, r#"{"schema":1,"repos":["example-org/app"]}"#).unwrap();
+        std::os::unix::fs::symlink(&real, &fx.document.path).unwrap();
+
+        let (target, _lock) = lock_target(|| fx.document.target(), Duration::ZERO).unwrap();
+        fs::remove_file(&real).unwrap();
+        let result = fx.document.update_target(&target, set_account);
+
+        assert!(matches!(
+            result,
+            Err(StoreError::Unusable {
+                reason: Unusable::Unreadable(_),
+                ..
+            })
+        ));
+        assert!(!real.exists());
+    }
+
+    #[test]
+    fn a_link_that_never_settles_ends_in_time() {
+        let fx = Fixture::new();
+        let folder = &fx.document.folder;
+        let started = Instant::now();
+        let mut asked = 0;
+        let never_settles = || {
+            asked += 1;
+            if started.elapsed() > Duration::from_secs(2) {
+                return Err(StoreError::Home);
+            }
+            Ok(Target {
+                path: folder.join(["a.json", "b.json"][asked % 2]),
+                linked: true,
+            })
+        };
+
+        let result = lock_target(never_settles, Duration::from_millis(50));
+
+        assert!(matches!(result, Err(StoreError::LockBusy { .. })));
+        assert!(asked > 2);
+    }
+
     #[test]
     fn files_left_by_a_killed_process_do_not_block_the_next_write() {
-        let home = tempfile::TempDir::new().unwrap();
-        let document = AtelierHome::new(Some(home.path().into()))
-            .unwrap()
-            .document("config.json", 1);
-        document.prepare_folder().unwrap();
-        fs::write(document.path.with_extension("lock"), "").unwrap();
-        let temporary = temporary_path(&document.path);
+        let Fixture { _home, document } = Fixture::new();
+        fs::write(own_file(&document.path, "lock"), "").unwrap();
+        let temporary = own_file(&document.path, "tmp");
         fs::write(&temporary, "{\"sch").unwrap();
 
-        document
-            .update(Duration::ZERO, |content| {
-                content.insert("account".into(), "octocat".into());
-                Ok::<_, StoreError>(())
-            })
-            .unwrap();
+        document.update(Duration::ZERO, set_account).unwrap();
 
         assert_eq!(document.read().unwrap().unwrap()["account"], "octocat");
         assert!(!temporary.exists());

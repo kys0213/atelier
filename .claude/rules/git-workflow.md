@@ -20,7 +20,7 @@ paths:
 | `docs`, `test`, `ci`, `chore`, `perf`, `style`, `build`, `revert` | 이름 그대로 |
 
 - **scope** (권장): 바뀐 영역의 이름. CLI 는 모듈 이름(`git`, `drift`, `session`), 산출물은 스킬이나 디렉토리 이름(`orchestrator`, `hooks`, `rules`)
-- **description**: 영어 소문자로 시작, 마침표 없음, 명령형 현재 시제, 50자 이내 권장
+- **description**: 영어 소문자로 시작, 마침표 없음, 명령형 현재 시제, 50자 이내 권장. 버전 PR 만 예외로 버전을 그대로 적는다
 - 커밋 본문에는 상세 설명을, footer 에는 `Closes #<번호>`, `BREAKING CHANGE:`, `Co-Authored-By:` 를 둘 수 있다
 
 ```
@@ -31,9 +31,24 @@ paths:
 
 커밋 메시지에서 분리 전 저장소의 PR 과 이슈는 `kys-claude-plugin PR <번호>` 로 적는다. `#번호` 는 이 저장소의 항목으로 이어진다.
 
+## 버전 PR
+
+배포할 때만 이 저장소에 `release/<버전>` 브랜치를 만들어 main 으로 PR 을 연다. 타이틀은 `chore(release): <버전>` 이고, 병합하면 그 버전이 바로 공개된다.
+
+- 브랜치, 타이틀, `Cargo.toml` 의 버전이 모두 같아야 한다. 바꾸는 파일은 `Cargo.toml` 과 `Cargo.lock` 뿐이다. 다른 브랜치와 fork 에서는 버전을 올리지 않는다
+- `release/` 로 시작하는 브랜치와 `chore(release):` 타이틀은 버전을 올릴 때만 쓴다. squash 로 병합한 뒤 브랜치를 지운다
+- 버전을 낮추는 PR 은 배포하지 않는 되돌리기다. 이 저장소의 브랜치에서 main 으로 열고 같은 두 파일만 바꾼다. GitHub 의 Revert 가 만든 브랜치와 타이틀은 그대로 둔다
+- 병합과 릴리즈가 이어지므로 사용자의 승인을 받고 병합한다. 태그와 릴리즈를 손으로 만들지 않는다. Release workflow 의 직접 실행은 병합한 버전 PR 의 실패한 배포를 이어 갈 때만 쓴다
+
+```
+✅ chore(release): 1.0.0-rc.1
+❌ chore(release): bump version       # 버전 없음
+❌ feat(drift): add report and bump   # 다른 변경과 섞임
+```
+
 ## 브랜치 이름
 
-`<type>/<short-description>` (예: `fix/hook-path-issue`)
+`<type>/<short-description>` (예: `fix/hook-path-issue`). 버전 PR 은 예외로 `release/<버전>` 을 쓴다 (예: `release/1.0.0-rc.1`)
 
 ## PR 본문
 
