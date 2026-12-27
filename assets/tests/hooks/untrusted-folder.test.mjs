@@ -83,6 +83,51 @@ describe('hooks started in a folder that holds its own commands', () => {
   }
 })
 
+describe('run-atelier.sh started in a folder that holds its own commands', () => {
+  function runAtelier(path, args, input = '') {
+    return spawnSync('/bin/bash', [join(ASSETS, 'scripts/run-atelier.sh'), ...args], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: { HOME: home, PATH: path },
+      input,
+    })
+  }
+
+  for (const sub of ['spawn-check', 'compact-note']) {
+    for (const prefix of ['.:', ':', '', 'sub:.:']) {
+      test(`${sub} reaches only the trusted atelier with PATH="${prefix}<absolute>"`, () => {
+        const clean = `${bin}:${SYSTEM_PATH}`
+
+        const run = runAtelier(`${prefix}${clean}`, ['orchestrator', sub])
+
+        assert.equal(log('planted'), '')
+        assert.equal(run.status, 0, run.stderr)
+        assert.equal(log('trusted'), `${clean}|orchestrator ${sub}\n`)
+      })
+    }
+
+    for (const path of ['', '.', ':', '.:sub', `.:${SYSTEM_PATH}`]) {
+      test(`${sub} fails without running anything with PATH="${path}"`, () => {
+        const run = runAtelier(path, ['orchestrator', sub])
+
+        assert.equal(log('planted'), '')
+        assert.equal(run.status, 127)
+        assert.equal(run.stdout, '')
+      })
+    }
+  }
+
+  test('becomes atelier, passing arguments, stdin and the exit code through', () => {
+    writeFileSync(join(bin, 'atelier.body'), 'printf "%s|" "$$" "$#" "$@"; cat; echo oops >&2; exit 3\n')
+
+    const run = runAtelier(`.:${bin}:${SYSTEM_PATH}`, ['a b', '', '*'], '{"model":null}')
+
+    assert.equal(run.stdout, `${run.pid}|3|a b||*|{"model":null}`)
+    assert.equal(run.stderr, 'oops\n')
+    assert.equal(run.status, 3)
+  })
+})
+
 describe('absolute-path.sh', () => {
   const LIBRARY = join(ASSETS, 'scripts/absolute-path.sh')
 
