@@ -108,6 +108,7 @@ Linked into the binary, but not listed in `COPYRIGHT-library.html`.
 | compiler-rt | 21.1.8 | Apache-2.0 WITH LLVM-exception AND (NCSA OR MIT) | https://github.com/rust-lang/llvm-project/tree/85a90d119deb25b518867cd37d62c7b93b575a6f/compiler-rt | macOS, Linux |
 | compiler_builtins | 0.1.160 | MIT AND Apache-2.0 WITH LLVM-exception AND (MIT OR Apache-2.0) | https://github.com/rust-lang/rust/tree/1.93.1/library/compiler-builtins | macOS, Linux |
 | core-slice-memchr | 1.93.1 | (Unlicense OR MIT) AND (Apache-2.0 OR MIT) | https://github.com/rust-lang/rust/blob/1.93.1/library/core/src/slice/memchr.rs | macOS, Linux |
+| core-str-pattern | 1.93.1 | (Unlicense OR MIT) AND (Apache-2.0 OR MIT) | https://github.com/rust-lang/rust/blob/1.93.1/library/core/src/str/pattern.rs | Linux |
 | libunwind | 21.1.8 | Apache-2.0 WITH LLVM-exception AND (NCSA OR MIT) | https://github.com/rust-lang/llvm-project/tree/85a90d119deb25b518867cd37d62c7b93b575a6f/libunwind | Linux |
 | memchr | 2.7.6 | Unlicense OR MIT | https://crates.io/crates/memchr/2.7.6 | macOS, Linux |
 | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 | https://crates.io/crates/miniz_oxide/0.8.9 | macOS, Linux |
@@ -577,7 +578,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ````
 
-## aho-corasick 1.1.4 (`COPYING`), jiff 0.2.28 (`COPYING`), memchr 2.8.1 (`COPYING`), core-slice-memchr 1.93.1 (`COPYING`), memchr 2.7.6 (`COPYING`)
+## aho-corasick 1.1.4 (`COPYING`), jiff 0.2.28 (`COPYING`), memchr 2.8.1 (`COPYING`), core-slice-memchr 1.93.1 (`COPYING`), core-str-pattern 1.93.1 (`COPYING`), memchr 2.7.6 (`COPYING`)
 
 ````text
 This project is dual-licensed under the Unlicense and MIT licenses.
@@ -585,7 +586,7 @@ This project is dual-licensed under the Unlicense and MIT licenses.
 You may use this code under the terms of either license.
 ````
 
-## aho-corasick 1.1.4 (`LICENSE-MIT`), jiff 0.2.28 (`LICENSE-MIT`), memchr 2.8.1 (`LICENSE-MIT`), core-slice-memchr 1.93.1 (`LICENSE-MIT`), memchr 2.7.6 (`LICENSE-MIT`)
+## aho-corasick 1.1.4 (`LICENSE-MIT`), jiff 0.2.28 (`LICENSE-MIT`), memchr 2.8.1 (`LICENSE-MIT`), core-slice-memchr 1.93.1 (`LICENSE-MIT`), core-str-pattern 1.93.1 (`LICENSE-MIT`), memchr 2.7.6 (`LICENSE-MIT`)
 
 ````text
 The MIT License (MIT)
@@ -611,7 +612,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ````
 
-## aho-corasick 1.1.4 (`UNLICENSE`), jiff 0.2.28 (`UNLICENSE`), memchr 2.8.1 (`UNLICENSE`), core-slice-memchr 1.93.1 (`UNLICENSE`), memchr 2.7.6 (`UNLICENSE`)
+## aho-corasick 1.1.4 (`UNLICENSE`), jiff 0.2.28 (`UNLICENSE`), memchr 2.8.1 (`UNLICENSE`), core-slice-memchr 1.93.1 (`UNLICENSE`), core-str-pattern 1.93.1 (`UNLICENSE`), memchr 2.7.6 (`UNLICENSE`)
 
 ````text
 This is free and unencumbered software released into the public domain.
