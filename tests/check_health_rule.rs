@@ -170,9 +170,9 @@ fn open(rounds: &[(u64, u64)]) -> Value {
     json!({"schema": 1, "gen": 9, "runs": {"open": open}})
 }
 
-fn unit_failure(code: &str, since: u64, count: u64) -> Value {
+fn unit_failure(code: &str, class: &str, since: u64, count: u64) -> Value {
     json!({"schema": 1, "scopes": {"new.issue": {APP:
-        {"fail": {"code": code, "since": since, "count": count}}}}})
+        {"fail": {"code": code, "class": class, "since": since, "count": count}}}}})
 }
 
 fn unclaimed(rounds: u64, waiting_since: &[u64]) -> Value {
@@ -236,6 +236,23 @@ fn a_dead_round_is_over_once_a_later_one_ended() {
 }
 
 #[test]
+fn a_baseline_does_not_end_the_failure_of_a_dead_round() {
+    let fx = Fixture::new();
+    fx.begin();
+    fx.wait(HOUR);
+    let ticket = fx.begin();
+    fx.change(|ledger, now| {
+        ledger
+            .mark_baseline(&ticket, &scope(APP), None, now)
+            .unwrap();
+        ledger.finish_baseline(&ticket).unwrap();
+    });
+    assert_eq!(fx.codes(), ["round_unfinished"]);
+    fx.round(&[]);
+    assert!(fx.check().is_empty());
+}
+
+#[test]
 fn rounds_that_die_after_a_long_pause_are_the_same_failure() {
     let fx = Fixture::new();
     fx.begin();
@@ -266,18 +283,26 @@ fn rounds_that_die_after_a_recovery_are_a_new_failure() {
 fn a_failed_unit_is_told_when_waiting_does_not_help() {
     let half_hour = 30 * MINUTE;
     let cases = [
-        ("timeout", 1, DAY, false),
-        ("timeout", 2, half_hour - 1, false),
-        ("timeout", 2, half_hour, true),
-        ("network", 9, half_hour, true),
-        ("budget_exhausted", 1, half_hour, false),
-        ("auth", 1, 0, true),
-        ("a_code_of_a_later_version", 1, 0, true),
+        ("timeout", "transient", 1, DAY, None),
+        ("timeout", "transient", 2, half_hour - 1, None),
+        ("timeout", "transient", 2, half_hour, Some("transient")),
+        ("network", "transient", 9, half_hour, Some("transient")),
+        ("budget_exhausted", "transient", 1, half_hour, None),
+        ("auth", "fix", 1, 0, Some("fix")),
+        ("a_later_code", "transient", 1, DAY, None),
+        ("a_later_code", "transient", 2, half_hour, Some("transient")),
+        ("a_later_code", "fix", 1, 0, Some("fix")),
+        ("a_later_code", "a_later_class", 1, 0, Some("fix")),
     ];
-    for (code, count, age, told) in cases {
-        let fx = Fixture::watching(unit_failure(code, NOW - age, count));
-        let codes: &[&str] = if told { &[code] } else { &[] };
-        assert_eq!(fx.codes(), codes, "{code} {count} {age}");
+    for (code, recorded, count, age, told) in cases {
+        let fx = Fixture::watching(unit_failure(code, recorded, NOW - age, count));
+        let found = fx.check();
+        let found = found
+            .values()
+            .map(|facts| (&facts["code"], &facts["class"]));
+        let expected = told.map(|class| (json!(code), json!(class)));
+        let expected = expected.iter().map(|(code, class)| (code, class));
+        assert!(found.eq(expected), "{code} {recorded} {count} {age}");
     }
 }
 
@@ -318,7 +343,7 @@ fn a_unit_that_fails_again_after_a_recovery_is_a_new_failure() {
 fn nothing_is_remembered_of_a_failure_that_is_over() {
     let ended = json!({"gen": 9, "at": NOW, "end": NOW, "exit": 1});
     let recoveries: [fn(&Fixture, Value); 2] = [
-        |fx, ended| fx.write(json!({"schema": 1, "runs": {"done": ended}})),
+        |fx, ended| fx.write(json!({"schema": 1, "gen": 9, "runs": {"done": ended}})),
         |fx, _| fs::remove_file(fx.document(Job::Intake).path()).unwrap(),
     ];
     for recover in recoveries {
@@ -418,7 +443,7 @@ fn work_taken_between_two_checks_starts_a_new_failure() {
 
 #[test]
 fn a_failure_that_goes_on_is_told_again_the_next_day() {
-    let fx = Fixture::watching(unit_failure("auth", NOW, 1));
+    let fx = Fixture::watching(unit_failure("auth", "fix", NOW, 1));
     let (key, _) = fx.only();
     fx.due();
     assert_eq!(fx.ack(&key), [Acked::Done(None)]);
@@ -432,7 +457,7 @@ fn a_failure_that_goes_on_is_told_again_the_next_day() {
 
 #[test]
 fn a_failure_handed_out_and_left_alone_is_handed_out_again() {
-    let fx = Fixture::watching(unit_failure("auth", NOW, 1));
+    let fx = Fixture::watching(unit_failure("auth", "fix", NOW, 1));
     fx.check();
     assert_eq!(fx.due().items[0].attempt, 1);
     fx.wait(HOUR - 1);
@@ -444,7 +469,7 @@ fn a_failure_handed_out_and_left_alone_is_handed_out_again() {
 
 #[test]
 fn a_failure_that_ends_while_someone_looks_at_it_can_be_closed() {
-    let fx = Fixture::watching(unit_failure("auth", NOW, 1));
+    let fx = Fixture::watching(unit_failure("auth", "fix", NOW, 1));
     let (key, _) = fx.only();
     fx.due();
     fx.write(json!({"schema": 1}));
@@ -463,7 +488,7 @@ fn a_failure_is_described_with_verified_facts_only() {
     );
     assert_eq!(digest, "6f4e1df55a91e7187c9ce270");
 
-    let fx = Fixture::watching(unit_failure("auth", NOW - 2 * DAY - HOUR, 1));
+    let fx = Fixture::watching(unit_failure("auth", "fix", NOW - 2 * DAY - HOUR, 1));
     let (digest, facts) = fx.only();
     assert_eq!(
         facts,
@@ -477,7 +502,7 @@ fn a_failure_is_described_with_verified_facts_only() {
 
 #[test]
 fn only_units_in_the_settings_are_told() {
-    let fail = json!({"fail": {"code": "auth", "since": NOW, "count": 1}});
+    let fail = json!({"fail": {"code": "auth", "class": "fix", "since": NOW, "count": 1}});
     let fx = Fixture::watching(json!({"schema": 1, "scopes": {
         "new.issue": {"example-org/removed": fail}, "pr.ready": {APP: fail}}}));
     assert!(fx.check().is_empty());
@@ -486,7 +511,7 @@ fn only_units_in_the_settings_are_told() {
 #[test]
 fn times_ahead_of_the_clock_are_zero_days_old() {
     let ahead = NOW + 3 * DAY;
-    let fx = Fixture::watching(unit_failure("auth", ahead, 1));
+    let fx = Fixture::watching(unit_failure("auth", "fix", ahead, 1));
     assert_eq!(fx.only().1["days"], 0);
 
     let fx = Fixture::watching(open(&[(1, NOW - HOUR)]));
