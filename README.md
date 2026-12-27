@@ -54,7 +54,7 @@ macOS arm64 와 Linux x86_64 에서 `~/.local/bin/atelier` 에 설치해요.
   ```
 
 - **proxy**: `install.sh` 는 `~/.curlrc` 를 읽지 않아요. proxy 는 `HTTPS_PROXY` 환경 변수로 지정하세요.
-- **옛 플러그인 확인**: `atelier status` 가 갱신할 플러그인과 명령을 보여 줘요.
+- **상태 확인**: `atelier status` 가 Orca 자동화의 상태와 할 일, 갱신할 옛 플러그인과 명령을 보여 줘요. 아무것도 바꾸지 않아요.
 
 ### 제거와 0.68.1 로 돌아가기
 
