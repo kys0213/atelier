@@ -1,8 +1,7 @@
 //! The edge to the `claude` executable.
 
-use std::ffi::OsString;
+use crate::shared::executable::ResolvedCommand;
 use std::io::{ErrorKind, Read};
-use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
@@ -13,6 +12,7 @@ const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ListError {
+    NoAbsolutePathEntry,
     ClaudeNotFound,
     /// `None` when a signal ended the process.
     Failed(Option<i32>),
@@ -26,19 +26,13 @@ pub trait PluginList {
 }
 
 pub struct ClaudeCli {
-    program: PathBuf,
-    path: OsString,
+    command: ResolvedCommand,
     timeout: Duration,
 }
 
 impl ClaudeCli {
-    /// `path` is the PATH that `program` runs with.
-    pub fn new(program: PathBuf, path: OsString, timeout: Duration) -> Self {
-        Self {
-            program,
-            path,
-            timeout,
-        }
+    pub fn new(command: ResolvedCommand, timeout: Duration) -> Self {
+        Self { command, timeout }
     }
 
     fn collect(&self, child: &mut Child, deadline: Instant) -> Result<Vec<u8>, ListError> {
@@ -80,9 +74,9 @@ impl ClaudeCli {
 impl PluginList for ClaudeCli {
     fn read(&self) -> Result<Vec<u8>, ListError> {
         let deadline = Instant::now() + self.timeout;
-        let mut child = Command::new(&self.program)
+        let mut child = Command::new(&self.command.program)
             .args(["plugin", "list", "--json"])
-            .env("PATH", &self.path)
+            .env("PATH", &self.command.path)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

@@ -228,6 +228,7 @@ fn help_lists_the_command() {
         .stdout(contains("  status "));
 }
 
+const NO_ABSOLUTE_ENTRY: &str = "PATH 에 절대 경로 항목이 없어";
 const RELATIVE_PATHS: [&str; 5] = ["", ".", ":/nonexistent", "/nonexistent:", "bin"];
 
 fn plant_in_the_current_folder(fake: &FakeClaude, name: &str) {
@@ -248,12 +249,16 @@ fn a_claude_reached_through_a_relative_path_entry_is_not_run() {
     let fake = FakeClaude::absent();
     plant_in_the_current_folder(&fake, "claude");
     for path in RELATIVE_PATHS {
+        let reason = match path.contains("/nonexistent") {
+            true => "PATH 에서 `claude` 를 찾지 못했습니다",
+            false => NO_ABSOLUTE_ENTRY,
+        };
         fake.atelier()
             .env("PATH", path)
             .arg("status")
             .assert()
             .success()
-            .stdout(contains("PATH 에서 `claude` 를 찾지 못했습니다"));
+            .stdout(contains(reason));
         assert!(!planted_program_ran(&fake), "PATH={path:?}");
     }
 }
@@ -282,7 +287,7 @@ fn an_unset_path_finds_no_claude() {
         .arg("status")
         .assert()
         .success()
-        .stdout(contains("PATH 에서 `claude` 를 찾지 못했습니다"));
+        .stdout(contains(NO_ABSOLUTE_ENTRY));
 }
 
 #[test]

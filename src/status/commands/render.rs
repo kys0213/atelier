@@ -99,6 +99,9 @@ fn escape_unprintable(text: &str) -> String {
 
 fn describe(reason: &UnverifiedReason) -> String {
     match reason {
+        UnverifiedReason::List(ListError::NoAbsolutePathEntry) => {
+            "PATH 에 절대 경로 항목이 없어 `claude` 를 찾을 수 없습니다".to_string()
+        }
         UnverifiedReason::List(ListError::ClaudeNotFound) => {
             "PATH 에서 `claude` 를 찾지 못했습니다".to_string()
         }
