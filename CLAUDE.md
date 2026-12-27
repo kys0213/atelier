@@ -50,11 +50,11 @@ musl 과 표준 라이브러리의 소스 파일 안에만 있는 고지는 이 
    grep -oE 'libc\.a\([^)]*\)' "$W/link.map" | sed -E 's/.*\((.*)\.l?o\)/\1/' | sort -u | while read -r name; do find "$W/$MUSL/src" -name "$name.[csS]" -exec grep -liE 'copyright|licen[sc]e' {} +; done
    ```
 
-3. 표준 라이브러리 소스 가운데 고지가 든 파일을 찾습니다. 파일의 코드가 링크됐는지는 모듈 경로로 봅니다. 아래는 `core/src/slice/memchr.rs` 의 예입니다. 인라인된 함수는 link map 에 나오지 않으므로 0 이 나와도 빠졌다는 근거는 아닙니다.
+3. 표준 라이브러리 소스 가운데 고지가 든 파일을 찾습니다. `libm` 의 고지는 모아 둔 `libm/LICENSE.txt` 에 있어 뺍니다. 파일의 코드가 링크됐는지는 모듈 경로로 봅니다. 아래는 `core/src/slice/memchr.rs` 의 예입니다. 인라인된 함수는 link map 에 나오지 않으므로 0 이 나와도 빠졌다는 근거는 아닙니다.
 
    ```bash
    LIB="$(rustc --print sysroot)/lib/rustlib/src/rust/library"
-   grep -rlI 'Copyright' "$LIB/core/src" "$LIB/alloc/src" "$LIB/std/src"
+   grep -rlIiE 'copyright|licen[sc]e' --include='*.rs' "$LIB" | grep -v '/compiler-builtins/libm/'
    grep -c '4core5slice6memchr' "$W/link.map"
    ```
 
