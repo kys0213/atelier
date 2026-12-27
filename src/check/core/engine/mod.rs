@@ -5,5 +5,6 @@ mod transitions;
 
 pub use ledger::{Ledger, ScopeId};
 pub use transitions::{
-    BaselineMark, Class, CommitReport, Failure, Found, Outcome, Scan, Ticket, TicketScope, Verdict,
+    BaselineMark, Class, CommitReport, Failure, Found, Outcome, Scan, Ticket, TicketScope,
+    UnknownRound, Verdict,
 };

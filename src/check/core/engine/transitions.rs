@@ -108,6 +108,11 @@ impl Verdict {
     }
 }
 
+/// The ledger has no record of the round: its file was removed or replaced
+/// after the round started. Nothing the round read may be written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnknownRound;
+
 #[derive(Debug)]
 pub struct CommitReport {
     pub verdict: Verdict,
@@ -154,7 +159,8 @@ impl Ledger {
         ticket: &Ticket,
         mut outcomes: BTreeMap<ScopeId, Outcome>,
         now: u64,
-    ) -> CommitReport {
+    ) -> Result<CommitReport, UnknownRound> {
+        self.expect_open(ticket)?;
         let (mut added, mut failed) = (0, 0);
         for before in &ticket.scopes {
             let outcome = outcomes.remove(&before.id);
@@ -190,12 +196,12 @@ impl Ledger {
         done.at = ticket.at;
         done.end = now;
         done.exit = verdict.recorded_exit();
-        CommitReport {
+        Ok(CommitReport {
             verdict,
             added,
             pending,
             failed,
-        }
+        })
     }
 
     /// Marks what is there now as seen.
@@ -205,12 +211,13 @@ impl Ledger {
         id: &ScopeId,
         memo: Option<Value>,
         now: u64,
-    ) -> BaselineMark {
+    ) -> Result<BaselineMark, UnknownRound> {
+        self.expect_open(ticket)?;
         let Some(scope) = self.scopes.known.get_mut(id) else {
-            return BaselineMark::Removed;
+            return Ok(BaselineMark::Removed);
         };
         if scope.baseline.is_some() {
-            return BaselineMark::AlreadyMarked;
+            return Ok(BaselineMark::AlreadyMarked);
         }
         scope.baseline = Some(Baseline {
             at: now,
@@ -219,12 +226,17 @@ impl Ledger {
         scope.memo = memo;
         scope.fail = None;
         scope.gen = scope.gen.max(ticket.gen);
-        BaselineMark::Marked
+        Ok(BaselineMark::Marked)
     }
 
     /// Ends a round that only marked baselines.
     pub fn finish_baseline(&mut self, ticket: &Ticket) {
         self.runs.open.remove(&ticket.gen);
+    }
+
+    fn expect_open(&self, ticket: &Ticket) -> Result<(), UnknownRound> {
+        let open = self.runs.open.contains_key(&ticket.gen);
+        open.then_some(()).ok_or(UnknownRound)
     }
 
     pub(super) fn count(&self, matching: impl Fn(&State) -> bool) -> usize {

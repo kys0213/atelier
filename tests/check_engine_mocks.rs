@@ -66,6 +66,7 @@ pub fn not_tried() -> Outcome {
 pub fn commit(ledger: &mut Ledger, ticket: &Ticket, outcome: Outcome, now: u64) -> Verdict {
     ledger
         .commit(ticket, BTreeMap::from([(scope(APP), outcome)]), now)
+        .unwrap()
         .verdict
 }
 
