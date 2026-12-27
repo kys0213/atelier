@@ -1,7 +1,7 @@
 use crate::config::commands::{ConfigError, ConfigService};
 use crate::config::core::key::Key;
 use crate::config::core::settings::{Problem, Setting, Settings, SCHEMA};
-use crate::shared::store::{AtelierHome, StoreError};
+use crate::shared::store::AtelierHome;
 use clap::{CommandFactory as _, Parser, Subcommand};
 use std::io::{self, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
