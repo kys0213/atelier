@@ -12,7 +12,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
-from common import Version, assets  # noqa: E402
+from common import MAX_NOTES, Version, assets  # noqa: E402
 
 REPO = "someone/atelier"
 ZERO = "0" * 40
@@ -76,6 +76,20 @@ class ReleaseTest(unittest.TestCase):
             (self.repo / name).unlink()
         else:
             self.write(name, text)
+
+    def each_notes_that_are_not_a_file(self):
+        notes = self.repo / "release-notes/1.0.0.md"
+        notes.unlink()
+        notes.symlink_to("1.0.1.md")
+        yield "symlink"
+        notes.unlink()
+        notes.mkdir()
+        (notes / "part.md").write_text("notes")
+        yield "folder"
+        self.git("init", "-q", cwd=notes)
+        self.git("commit", "-q", "--allow-empty", "-m", "nested", cwd=notes)
+        self.git("rm", "-rq", "--cached", notes)
+        yield "submodule"
 
     def commit(self):
         self.git("add", "-A")
@@ -314,6 +328,19 @@ class PlanPush(ReleaseTest):
                 self.commit()
                 self.fails("release-notes/1.0.0.md is missing or empty", *self.push(self.first, merged))
         self.assertEqual(self.writes(), [])
+
+    def test_stops_before_the_tag_when_the_notes_are_not_a_file(self):
+        for kind in self.each_notes_that_are_not_a_file():
+            with self.subTest(kind):
+                merged = self.set_version("1.0.0")
+                self.fails("release-notes/1.0.0.md is not a regular file", *self.push(self.first, merged))
+
+    def test_stops_before_the_tag_when_the_notes_are_too_long(self):
+        self.write_notes("가" * MAX_NOTES)
+        self.passes(*self.push(self.first, self.set_version("1.0.0")))
+        self.write_notes("a" * (MAX_NOTES + 1))
+        merged = self.set_version("1.0.0")
+        self.fails(f"release-notes/1.0.0.md has {MAX_NOTES + 1} characters", *self.push(self.first, merged))
 
     def test_does_nothing_for_a_published_version(self):
         merged = self.set_version("1.0.0")
@@ -613,6 +640,20 @@ class PullRequest(ReleaseTest):
                 self.rejects("release-notes/1.0.0.md is missing or empty")
                 self.write_notes("notes")
                 self.set_version("0.68.1")
+
+    def test_rejects_a_version_whose_notes_are_not_a_file(self):
+        for kind in self.each_notes_that_are_not_a_file():
+            with self.subTest(kind):
+                self.first = self.commit()
+                self.set_version("1.0.0")
+                self.rejects("release-notes/1.0.0.md is not a regular file")
+                self.set_version("0.68.1")
+
+    def test_rejects_a_version_whose_notes_are_too_long(self):
+        self.write_notes("a" * (MAX_NOTES + 1))
+        self.first = self.commit()
+        self.set_version("1.0.0")
+        self.rejects(f"release-notes/1.0.0.md has {MAX_NOTES + 1} characters")
 
     def test_accepts_release_notes_that_main_got_after_the_branch(self):
         self.write_notes(None)

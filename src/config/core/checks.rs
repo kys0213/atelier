@@ -1,10 +1,16 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Rule {
     NewIssue,
     HealthCheck,
 }
 
 impl Rule {
+    const ALL: [Rule; 2] = [Rule::NewIssue, Rule::HealthCheck];
+
+    pub fn parse(name: &str) -> Option<Rule> {
+        Rule::ALL.into_iter().find(|rule| rule.name() == name)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Rule::NewIssue => "new.issue",
