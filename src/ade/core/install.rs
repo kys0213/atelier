@@ -3,7 +3,9 @@
 use super::bots::Bots;
 use super::facts::{Facts, Files};
 use super::outside::{Action, End, Outside};
-use super::plan::{created, install, Continue, Created, Hold, Install, Next, RecordFile, TextStep};
+use super::plan::{
+    copies, created, install, Continue, Created, Hold, Install, Next, RecordFile, TextStep,
+};
 use super::record::{Field, InstallRecord, Registration};
 use super::report::{Blocked, Event, JobReport};
 use super::texts::{is_marked, texts, Difference};
@@ -49,6 +51,7 @@ pub struct JobPlan<'a> {
     /// Marks the issues of repos without a baseline for an automation that is
     /// not turned on here, which would mark them too.
     baseline: bool,
+    copies: Vec<&'a Automation>,
 }
 
 /// Why no plan could be made from the choices.
@@ -248,6 +251,7 @@ impl<'a> JobPlan<'a> {
                 && !matches!(install, Install::Gone(_))
                 && facts.lacks_baseline(job, settings),
             install,
+            copies: copies(job, &facts.record, &facts.automations),
         }
     }
 
@@ -310,6 +314,11 @@ impl<'a> JobPlan<'a> {
             }
         }
         events.extend(self.blocked.map(Event::Blocked));
+        events.extend(self.copies.iter().map(|copy| Event::Copy {
+            id: copy.id.clone(),
+            name: copy.name.clone(),
+            enabled: copy.enabled,
+        }));
         JobReport {
             job: self.job,
             enabled,
@@ -398,11 +407,12 @@ impl Installer<'_> {
             let mut events = report.events.iter();
             events.any(Event::leaves_to_user)
         });
+        let at = self.outside.clock.now();
         for report in left {
             InstallRecord::update(&self.files.record, LOCK_WAIT, |record| {
                 let entry = record.entry_mut(report.job);
                 if let Some(registration) = entry.and_then(|entry| entry.registration_mut()) {
-                    registration.leave_to_user();
+                    registration.leave_to_user(at);
                 }
             })?;
         }

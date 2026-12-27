@@ -73,7 +73,19 @@ fn work_that_has_begun_is_saved_until_its_end_is_known() {
     assert_eq!(read, record);
 
     let entry = record.entry_mut(Job::Intake).unwrap();
+    entry.registration_mut().unwrap().leave_to_user(AT + 1);
+    let during = saved(record.clone());
+    let entry = &during["jobs"]["intake"];
+    assert_eq!(
+        (&entry["arming_at"], &entry["told_at"]),
+        (&AT.into(), &(AT + 1).into())
+    );
+    let read = InstallRecord::from_document(document(during)).unwrap();
+    assert_eq!(read, record);
+
+    let entry = record.entry_mut(Job::Intake).unwrap();
     let registration = entry.registration_mut().unwrap();
+    assert!(registration.is_left_to_user() && !registration.is_armed());
     registration.end_replacing(Field::Prompt);
     registration.disarm();
     assert_eq!(registration.changed(&sent), [Field::Prompt]);
@@ -235,6 +247,7 @@ fn a_record_in_another_form_is_not_read() {
         json!({"intake": {"claimed_at": 1, "armed_at": 2}}),
         json!({"intake": {"claimed_at": 1, "written": {}}}),
         json!({"intake": {"claimed_at": 1, "arming_at": 2}}),
+        json!({"intake": {"claimed_at": 1, "told_at": 2}}),
         json!({"intake": {"claimed_at": 1, "replacing": {"prompt": "x"}}}),
         json!({"intake": {"claimed_at": 1, "id": "auto-1", "replacing": 3}}),
         json!({"intake": {"claimed_at": 1, "id": "auto-1", "written": 3}}),

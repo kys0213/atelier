@@ -171,6 +171,21 @@ pub fn install<'a>(
     }
 }
 
+/// The other automations that carry the mark of a job whose own one is known.
+/// The user made them.
+pub fn copies<'a>(job: Job, record: &RecordFile, listed: &'a [Automation]) -> Vec<&'a Automation> {
+    let RecordFile::Read(record) = record else {
+        return Vec::new();
+    };
+    let Some(own) = record.entry(job).and_then(|entry| entry.registration()) else {
+        return Vec::new();
+    };
+    let others = listed.iter().filter(|found| found.id != own.id());
+    others
+        .filter(|found| is_marked(&found.prompt, job))
+        .collect()
+}
+
 fn go_on<'a>(
     job: Job,
     automation: &'a Automation,
@@ -200,6 +215,7 @@ fn go_on<'a>(
         _ if unknown => Next::Hold(Hold::TextUnknown),
         (true, true) => Next::LeaveOn,
         (true, false) => Next::LeaveOff,
+        (false, false) if registration.is_left_to_user() => Next::LeaveOff,
         (false, false) if registration.is_arming() => Next::LeaveCut,
         (false, false) if edited => Next::Hold(Hold::TextEdited),
         (false, _) => first_arming(automation, chosen),
