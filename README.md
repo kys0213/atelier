@@ -41,6 +41,13 @@ macOS arm64 와 Linux x86_64 에서 `~/.local/bin/atelier` 에 설치해요.
   curl -fsSL https://github.com/kys0213/atelier/releases/latest/download/install.sh | sh -s -- 1.0.0
   ```
 
+- **CI 처럼 종료 코드에 기대는 곳**: 위 명령은 내려받기에 실패해도 0 으로 끝나요. 아래 명령은 내려받기나 설치가 실패하면 0 이 아닌 값으로 끝나고, 임시 파일을 만들지 않아요. 버전은 끝의 `sh` 를 `sh -s -- 1.0.0` 으로 바꿔 지정해요.
+
+  ```bash
+  (script=$(curl -fsSL https://github.com/kys0213/atelier/releases/latest/download/install.sh) && printf '%s\n' "$script" | sh)
+  ```
+
+- **GitHub Actions 의 container job**: root 로 돌지만 `HOME` 이 root 의 폴더가 아니라서 설치를 거부해요. 명령의 `sh` 를 `HOME=/root sh` 로 바꾸면 `/root/.local/bin/atelier` 에 설치해요.
 - **proxy**: `install.sh` 는 `~/.curlrc` 를 읽지 않아요. proxy 는 `HTTPS_PROXY` 환경 변수로 지정하세요.
 - **옛 플러그인 확인**: `atelier status` 가 갱신할 플러그인과 명령을 보여 줘요.
 - **제거**: `rm ~/.local/bin/atelier`
@@ -97,6 +104,7 @@ python3 scripts/release/test_release.py
 3. 이 두 파일만 바꾼 PR 을 `chore(release): <버전>` 타이틀로 main 에 열어요. 브랜치, 타이틀, `Cargo.toml` 의 버전이 모두 같아야 해요.
 4. `version` 검사와 두 대상의 빌드가 통과했는지 보고 squash 로 병합한 뒤 브랜치를 지워요. 여러 커밋을 rebase 로 병합하면 실패한 배포를 직접 실행으로 이어 가지 못할 수 있어요.
 5. Release workflow 가 태그를 만들고, 빌드하고, 자산을 모두 검증한 뒤 공개해요. rc 는 prerelease 로 공개해요.
+6. 첫 정식 버전인 1.0.0 을 공개한 뒤에는 이 README 에서 "아직 공개 전이에요" 안내와 릴리즈가 없다는 말(영어 소개와 "지금 상태")을 지우는 문서 PR 을 따로 열어요. 버전 PR 은 `Cargo.toml` 과 `Cargo.lock` 만 바꿀 수 있어요. 이 PR 이 병합되면 이 단계도 지워요.
 
 ### 실패한 배포 이어 가기
 
