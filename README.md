@@ -41,13 +41,18 @@ macOS arm64 와 Linux x86_64 에서 `~/.local/bin/atelier` 에 설치해요. 브
   curl -fsSL https://github.com/kys0213/atelier/releases/latest/download/install.sh | sh -s -- 1.0.0
   ```
 
-- **CI 처럼 종료 코드에 기대는 곳**: 위 명령은 내려받기에 실패해도 0 으로 끝나요. 아래 명령은 내려받기나 설치가 실패하면 0 이 아닌 값으로 끝나고, 임시 파일을 만들지 않아요. 버전은 끝의 `sh` 를 `sh -s -- 1.0.0` 으로 바꿔 지정해요.
+- **CI 처럼 종료 코드에 기대는 곳**: 위 명령은 내려받기에 실패해도 0 으로 끝나요. 아래 명령은 내려받기나 설치가 실패하면 0 이 아닌 값으로 끝나고, 임시 파일을 만들지 않아요. 버전은 끝의 `sh` 를 `sh -s -- 1.0.0` 으로 바꿔 지정해요. 본문이 빈 200 응답을 받으면 설치하지 않고도 0 으로 끝나니, 다음 단계에서 `atelier --version` 을 불러 확인하세요.
 
   ```bash
   (script=$(curl -fsSL https://github.com/kys0213/atelier/releases/latest/download/install.sh) && printf '%s\n' "$script" | sh)
   ```
 
-- **GitHub Actions 의 container job**: root 로 돌지만 `HOME` 이 root 의 폴더가 아니라서 설치를 거부해요. 명령의 `sh` 를 `HOME=/root sh` 로 바꾸면 `/root/.local/bin/atelier` 에 설치해요.
+- **GitHub Actions 의 container job**: root 로 돌지만 `HOME` 이 root 의 폴더가 아니라서 설치를 거부해요. 명령의 `sh` 를 `HOME=/root sh` 로 바꾸면 `/root/.local/bin/atelier` 에 설치해요. 설치 뒤에 나오는 PATH 안내는 이 job 에 맞지 않으니, 대신 설치한 단계에서 아래 명령을 실행하세요. 다음 단계부터 `atelier` 를 찾아요.
+
+  ```bash
+  echo /root/.local/bin >> "$GITHUB_PATH"
+  ```
+
 - **proxy**: `install.sh` 는 `~/.curlrc` 를 읽지 않아요. proxy 는 `HTTPS_PROXY` 환경 변수로 지정하세요.
 - **옛 플러그인 확인**: `atelier status` 가 갱신할 플러그인과 명령을 보여 줘요.
 
@@ -123,19 +128,29 @@ python3 scripts/release/test_release.py
 PR 화면에 Update branch 버튼이 없을 수 있어요. `release/<버전>` 브랜치에서 실행해요. rebase 와 강제 push 는 필요 없어요.
 
 ```bash
-git fetch origin
-git merge origin/main && git push origin HEAD
+git fetch origin && git merge origin/main && git push origin HEAD
 ```
 
-`git merge` 가 `Cargo.lock` 의 충돌로 멈추면 main 의 것을 받고 다시 맞춘 뒤 push 해요.
+`git merge` 가 충돌로 멈추면 main 의 것을 받고 다시 맞춘 뒤 push 해요.
 
-```bash
-git checkout --theirs Cargo.lock
-cargo update --workspace
-git add Cargo.lock
-git commit --no-edit
-git push origin HEAD
-```
+1. `Cargo.toml` 이 충돌했으면 main 의 것을 받아요. `Cargo.lock` 만 충돌했으면 4번부터 해요.
+
+   ```bash
+   git checkout --theirs Cargo.toml
+   ```
+
+2. `Cargo.toml` 의 `version` 을 릴리즈 버전으로 고쳐요.
+3. 고친 파일을 더해요.
+
+   ```bash
+   git add Cargo.toml
+   ```
+
+4. `Cargo.lock` 을 맞추고 push 해요. 중간에 실패하면 push 하지 않고 멈춰요. 원인을 고친 뒤 이 명령을 다시 실행해요. push 만 실패했으면 `git push origin HEAD` 만 다시 실행해요.
+
+   ```bash
+   git checkout --theirs Cargo.lock && cargo update --workspace && git add Cargo.lock && git commit --no-edit && git push origin HEAD
+   ```
 
 ### 실패한 배포 이어 가기
 
