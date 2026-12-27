@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 const REPO: &str = "example-org/app";
+const LIMITS: [usize; 3] = [1, 100, 1000];
 
 /// Answers with `<state>-<limit>.json` beside the command, and keeps what it
 /// was given.
@@ -43,12 +44,29 @@ impl Fixture {
         Fixture { home }
     }
 
-    fn answering(pages: &[(&str, String)]) -> Self {
+    /// `issues` are in the order that `gh` lists them in, and are cut at the
+    /// limit that it is asked for.
+    fn listing(state: &str, issues: &[Value]) -> Self {
         let fx = Self::new(ANSWER);
-        for (page, content) in pages {
-            std::fs::write(fx.at(&format!("bin/{page}.json")), content).unwrap();
+        for limit in LIMITS {
+            let page = json!(issues[..issues.len().min(limit)]);
+            fx.write_page(state, limit, &page.to_string());
         }
         fx
+    }
+
+    /// Open issues in a form that may be wrong.
+    fn saying(answer: &str) -> Self {
+        let fx = Self::new(ANSWER);
+        for limit in LIMITS {
+            fx.write_page("open", limit, answer);
+        }
+        fx
+    }
+
+    fn write_page(&self, state: &str, limit: usize, content: &str) {
+        let page = self.at(&format!("bin/{state}-{limit}.json"));
+        std::fs::write(page, content).unwrap();
     }
 
     fn at(&self, name: &str) -> PathBuf {
@@ -72,13 +90,6 @@ impl Fixture {
     fn issues(&self, floor: u64) -> Result<Vec<Issue>, GhError> {
         self.gh().open_issues(REPO, floor, &ample())
     }
-
-    /// The limits that `gh` was asked for.
-    fn limits(&self) -> Vec<String> {
-        let args = self.read("bin/gh.args");
-        let limits = args.lines().filter_map(|arg| arg.strip_prefix("--limit="));
-        limits.map(str::to_string).collect()
-    }
 }
 
 fn ample() -> Deadline<'static> {
@@ -97,9 +108,8 @@ fn issue(number: u64) -> Value {
 }
 
 /// Issues numbered from `newest` down.
-fn issues(newest: u64, count: u64) -> String {
-    let numbers = (0..count).map(|index| issue(newest - index));
-    Value::Array(numbers.collect()).to_string()
+fn issues(newest: u64, count: u64) -> Vec<Value> {
+    (0..count).map(|index| issue(newest - index)).collect()
 }
 
 fn numbers(issues: Vec<Issue>) -> Vec<u64> {
@@ -108,7 +118,7 @@ fn numbers(issues: Vec<Issue>) -> Vec<u64> {
 
 #[test]
 fn open_issues_above_the_floor_come_newest_first() {
-    let fx = Fixture::answering(&[("open-100", issues(12, 5))]);
+    let fx = Fixture::listing("open", &issues(12, 5));
     let found = fx.issues(10).unwrap();
     let first = Issue {
         number: 12,
@@ -122,35 +132,53 @@ fn open_issues_above_the_floor_come_newest_first() {
     assert_eq!(numbers(found), [12, 11]);
     assert_eq!(
         fx.read("bin/gh.args"),
-        "issue\nlist\n--repo=github.com/example-org/app\n--state=open\n--limit=100\n\
+        "issue\nlist\n--repo=github.com/example-org/app\n--state=open\n--limit=1000\n\
          --json=number,url,title,author,labels,createdAt\n"
     );
 }
 
+/// An issue that moved here from another repo has a new number and its old
+/// time, and `gh` lists by time.
+fn with_moved(newest: u64, count: u64, moved: u64, place: usize) -> Vec<Value> {
+    let mut listed = issues(newest, count);
+    listed.insert(place, issue(moved));
+    listed
+}
+
 #[test]
-fn the_large_page_is_read_only_when_the_small_one_misses_the_floor() {
-    let cases = [
-        (99, 0, 0, Ok(99), &["100"][..]),
-        (100, 901, 0, Ok(99), &["100"]),
-        (100, 900, 999, Ok(100), &["100", "1000"]),
-        (100, 1, 1000, Ok(999), &["100", "1000"]),
-        (100, 0, 1000, Err(GhError::Truncated), &["100", "1000"]),
-    ];
-    for (small, floor, large, expected, limits) in cases {
-        let fx = Fixture::answering(&[
-            ("open-100", issues(1000, small)),
-            ("open-1000", issues(1000, large)),
-        ]);
-        let found = fx.issues(floor).map(|issues| issues.len());
-        assert_eq!(found, expected, "{small} {floor} {large}");
-        assert_eq!(fx.limits(), limits, "{small} {floor} {large}");
+fn an_issue_that_moved_here_is_found_in_any_place() {
+    for (count, place) in [(3, 1), (3, 3), (150, 100), (150, 150), (998, 998)] {
+        let fx = Fixture::listing("open", &with_moved(2000, count, 2001, place));
+        let found = fx.issues(1999).map(numbers);
+        assert_eq!(found, Ok(vec![2001, 2000]), "{count} {place}");
     }
 }
 
 #[test]
+fn a_list_that_is_cut_before_the_floor_is_a_failure() {
+    for (count, floor, expected) in [
+        (999, 0, Ok(999)),
+        (1000, 0, Err(GhError::Truncated)),
+        (1000, 1000, Err(GhError::Truncated)),
+        (1000, 1001, Ok(999)),
+    ] {
+        let fx = Fixture::listing("open", &issues(2000, count));
+        let found = fx.issues(floor).map(|issues| issues.len());
+        assert_eq!(found, expected, "{count} {floor}");
+    }
+    let moved_last = Fixture::listing("open", &with_moved(2000, 999, 2001, 999));
+    assert_eq!(moved_last.issues(1500).map(|issues| issues.len()), Ok(501));
+}
+
+#[test]
 fn the_latest_issue_counts_closed_ones_and_is_0_without_issues() {
-    for (count, latest) in [(1, 42), (0, 0)] {
-        let fx = Fixture::answering(&[("all-1", issues(42, count))]);
+    for (listed, latest) in [
+        (issues(42, 1), 42),
+        (vec![], 0),
+        (with_moved(42, 3, 43, 3), 43),
+        (with_moved(500, 300, 501, 300), 501),
+    ] {
+        let fx = Fixture::listing("all", &listed);
         assert_eq!(fx.gh().latest_issue(REPO, &ample()), Ok(latest));
     }
 }
@@ -174,7 +202,7 @@ fn only_urls_of_issues_in_the_repo_are_accepted() {
     ] {
         let mut found = issue(42);
         found["url"] = url.into();
-        let fx = Fixture::answering(&[("open-100", json!([found]).to_string())]);
+        let fx = Fixture::listing("open", &[found]);
         let expected = if accepted {
             Ok(url.to_string())
         } else {
@@ -197,9 +225,9 @@ fn an_answer_in_another_form_is_a_failure() {
         "{}".to_string(),
         "null".to_string(),
         "[".to_string(),
-        json!([issue(1), issue(2)]).to_string(),
         json!([issue(2), issue(2)]).to_string(),
-        issues(1000, 101),
+        json!([issue(2), issue(1), issue(2)]).to_string(),
+        json!(issues(2000, 1001)).to_string(),
         with("number", json!("42")),
         with("author", Value::Null),
         with("labels", json!([{}])),
@@ -221,7 +249,7 @@ fn an_answer_in_another_form_is_a_failure() {
         answers.push(json!([missing]).to_string());
     }
     for answer in answers {
-        let fx = Fixture::answering(&[("open-100", answer.clone())]);
+        let fx = Fixture::saying(&answer);
         let start: String = answer.chars().take(200).collect();
         assert_eq!(fx.issues(0), Err(GhError::UnexpectedFormat), "{start}");
     }
@@ -236,7 +264,7 @@ fn times_are_read_as_seconds_since_the_epoch() {
     ] {
         let mut found = issue(42);
         found["createdAt"] = text.into();
-        let fx = Fixture::answering(&[("open-100", json!([found]).to_string())]);
+        let fx = Fixture::listing("open", &[found]);
         assert_eq!(fx.issues(0).unwrap()[0].created_at, seconds, "{text}");
     }
 }
@@ -269,6 +297,12 @@ fn failures_are_told_apart_by_the_first_signal_that_fits() {
             "HTTP 429: You have exceeded a secondary rate limit",
             GhError::RateLimited,
         ),
+        (
+            1,
+            "GraphQL: API rate limit exceeded for user ID 1.",
+            GhError::RateLimited,
+        ),
+        (1, "GraphQL: some other rate limit", GhError::Unknown),
         (1, "HTTP 502: Bad Gateway", GhError::ServerError),
         (1, "HTTP 403: Resource not accessible", GhError::Forbidden),
         (
@@ -304,7 +338,7 @@ fn failures_are_told_apart_by_the_first_signal_that_fits() {
 
 #[test]
 fn a_configured_path_is_the_only_one_used() {
-    let fx = Fixture::answering(&[("open-100", issues(1, 1))]);
+    let fx = Fixture::listing("open", &issues(1, 1));
     std::fs::write(fx.at("plain"), "").unwrap();
     let ask = |configured: &str, path: Option<OsString>| {
         let configured = (!configured.is_empty()).then(|| fx.at(configured));
@@ -355,7 +389,7 @@ fn a_call_ends_with_the_time_that_is_left() {
     assert_eq!(found, Err(GhError::TimedOut));
 
     clock.elapsed.set(budget);
-    let fx = Fixture::answering(&[("open-100", issues(1, 1))]);
+    let fx = Fixture::listing("open", &issues(1, 1));
     let found = fx.gh().open_issues(REPO, 0, &deadline);
     assert_eq!(found, Err(GhError::BudgetExhausted));
     assert!(!fx.at("bin/gh.args").exists());
@@ -376,7 +410,7 @@ fn ask_gh_in_the_given_home() {
 
 #[test]
 fn gh_does_not_see_variables_that_change_its_answer() {
-    let fx = Fixture::answering(&[("open-100", issues(1, 1))]);
+    let fx = Fixture::listing("open", &issues(1, 1));
     let mut path = OsString::from("relative:");
     path.push(fx.path());
     let removed = [

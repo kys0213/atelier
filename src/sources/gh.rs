@@ -4,6 +4,7 @@ use crate::shared::clock::Deadline;
 use crate::shared::exec::{self, Finished, Stopped};
 use crate::shared::executable::{resolve_command, LookupError};
 use serde::Deserialize;
+use std::cmp::Reverse;
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::PathBuf;
@@ -11,7 +12,7 @@ use std::process::Command;
 use std::time::Duration;
 
 const CALL_LIMIT: Duration = Duration::from_secs(20);
-const PAGES: [usize; 2] = [100, 1000];
+const LIST_LIMIT: usize = 1000;
 const FIELDS: &str = "number,url,title,author,labels,createdAt";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,7 +30,7 @@ pub enum GhError {
     Forbidden,
     IssuesDisabled,
     UnexpectedFormat,
-    /// More open issues above the floor than the largest page holds.
+    /// The list was cut before it reached the floor.
     Truncated,
     /// The time ended before the call.
     BudgetExhausted,
@@ -65,42 +66,40 @@ impl Gh {
         }
     }
 
-    /// The open issues numbered above `floor`, newest first.
+    /// The open issues numbered above `floor`, largest number first.
+    ///
+    /// `gh` lists by creation time, and an issue that was transferred from
+    /// another repo has its old time and a new number. A list that was cut
+    /// after it reached the floor has every other issue above the floor, but
+    /// can miss a transferred one.
     pub fn open_issues(
         &self,
         repo: &str,
         floor: u64,
         deadline: &Deadline,
     ) -> Result<Vec<Issue>, GhError> {
-        for page in PAGES {
-            let mut issues = self.list(repo, "open", page, deadline)?;
-            let read_to_floor = issues.last().is_some_and(|issue| issue.number <= floor);
-            if issues.len() < page || read_to_floor {
-                issues.retain(|issue| issue.number > floor);
-                return Ok(issues);
-            }
+        let mut issues = self.list(repo, "open", deadline)?;
+        let listed = issues.len();
+        issues.retain(|issue| issue.number > floor);
+        if listed == LIST_LIMIT && issues.len() == listed {
+            return Err(GhError::Truncated);
         }
-        Err(GhError::Truncated)
+        Ok(issues)
     }
 
-    /// The largest issue number, closed issues included; 0 without issues.
+    /// The largest number among the newest issues, closed ones included; 0
+    /// without issues.
     pub fn latest_issue(&self, repo: &str, deadline: &Deadline) -> Result<u64, GhError> {
-        let issues = self.list(repo, "all", 1, deadline)?;
+        let issues = self.list(repo, "all", deadline)?;
         Ok(issues.first().map_or(0, |issue| issue.number))
     }
 
-    fn list(
-        &self,
-        repo: &str,
-        state: &str,
-        limit: usize,
-        deadline: &Deadline,
-    ) -> Result<Vec<Issue>, GhError> {
+    fn list(&self, repo: &str, state: &str, deadline: &Deadline) -> Result<Vec<Issue>, GhError> {
         let mut command = self.command()?;
         command.args(["issue", "list"]).args([
             format!("--repo=github.com/{repo}"),
             format!("--state={state}"),
-            format!("--limit={limit}"),
+            format!("--limit={LIST_LIMIT}"),
             format!("--json={FIELDS}"),
         ]);
         let remaining = deadline.remaining().ok_or(GhError::BudgetExhausted)?;
@@ -121,7 +120,7 @@ impl Gh {
                 code: Some(0),
                 stdout,
                 ..
-            } => parse(&stdout, repo, limit).ok_or(GhError::UnexpectedFormat),
+            } => parse(&stdout, repo).ok_or(GhError::UnexpectedFormat),
             Finished { code, stderr, .. } => Err(classify(code, &String::from_utf8_lossy(&stderr))),
         }
     }
@@ -172,7 +171,7 @@ fn classify(code: Option<i32>, stderr: &str) -> GhError {
         .any(line_starts)
     {
         GhError::Network
-    } else if (has("HTTP 403") || has("HTTP 429")) && rate_limit {
+    } else if (has("HTTP 403") || has("HTTP 429")) && rate_limit || has("API rate limit exceeded") {
         GhError::RateLimited
     } else if has("HTTP 5") {
         GhError::ServerError
@@ -206,11 +205,13 @@ struct RawLabel {
     name: String,
 }
 
-/// `None` for anything but at most `limit` issues of `repo`, newest first.
-fn parse(stdout: &[u8], repo: &str, limit: usize) -> Option<Vec<Issue>> {
-    let raw: Vec<RawIssue> = serde_json::from_slice(stdout).ok()?;
-    let newest_first = raw.windows(2).all(|pair| pair[0].number > pair[1].number);
-    if raw.len() > limit || !newest_first {
+/// Largest number first. `None` for anything but different issues of `repo`, at
+/// most [`LIST_LIMIT`].
+fn parse(stdout: &[u8], repo: &str) -> Option<Vec<Issue>> {
+    let mut raw: Vec<RawIssue> = serde_json::from_slice(stdout).ok()?;
+    raw.sort_by_key(|issue| Reverse(issue.number));
+    let repeated = raw.windows(2).any(|pair| pair[0].number == pair[1].number);
+    if raw.len() > LIST_LIMIT || repeated {
         return None;
     }
     let issues = raw.into_iter().map(|issue| {
