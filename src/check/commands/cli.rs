@@ -1,6 +1,7 @@
+use super::guide::guide;
 use super::handout::{ack, due};
 use super::hints::hint;
-use super::job::JobChecks;
+use super::job::{parse_job, JobChecks};
 use super::output::{guarded, Output};
 use super::round::{conclude, tell_ledger_error, tell_saved};
 use super::session::{code_of, Session};
@@ -63,6 +64,11 @@ enum Commands {
         /// What was done about them
         #[arg(long, value_enum)]
         result: Option<GivenResult>,
+    },
+    /// Print the steps for the agent that handles the work
+    Guide {
+        /// intake or health
+        job: String,
     },
 }
 
@@ -148,6 +154,15 @@ fn execute(command: Commands, output: &mut Output) -> Exit {
                 ack(session, &keys, result.map(AckResult::from), output)
             }),
         ),
+        Commands::Guide { job } => {
+            return match parse_job(&job) {
+                Ok(job) => guide(job, output),
+                Err(line) => {
+                    output.say(&line);
+                    Exit::BAD_CONFIG
+                }
+            }
+        }
     };
     let loaded = JobChecks::load(&job, std::env::var_os("HOME"), std::env::var_os("PATH"));
     let checks = match loaded {

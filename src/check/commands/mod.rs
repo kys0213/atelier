@@ -1,4 +1,5 @@
 pub mod cli;
+mod guide;
 mod handout;
 mod hints;
 mod job;
