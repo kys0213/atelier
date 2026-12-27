@@ -1,4 +1,4 @@
-use crate::shared::text::{escape_unprintable, is_unprintable};
+use crate::shared::text::{escape_unprintable, is_unprintable, shell_quote};
 use crate::status::core::claude_cli::ListError;
 use crate::status::core::old_plugin::{
     InstalledPlugin, OldPluginStatus, UnverifiedReason, MINIMUM_VERSION, PLUGIN_ID,
@@ -73,10 +73,6 @@ fn push_unique(commands: &mut Vec<String>, command: String) {
     if !commands.contains(&command) {
         commands.push(command);
     }
-}
-
-fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 fn describe(reason: &UnverifiedReason) -> String {
