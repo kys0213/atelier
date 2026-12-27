@@ -110,6 +110,16 @@ require_commands() {
   fi
 }
 
+# `sudo` 는 HOME 을 그대로 두기도 해서, 사용자의 폴더에 root 소유의 파일이 생길 수 있다.
+refuse_root_in_another_home() {
+  [ "$(id -u)" = 0 ] || return 0
+  # shellcheck disable=SC2012 # 소유자를 읽는 stat 의 옵션은 macOS 와 Linux 가 다르다.
+  owner=$(ls -ldn "$HOME/" | awk 'NR == 1 { print $3 }')
+  [ "$owner" = 0 ] ||
+    die "root 로 실행했지만 HOME 이 root 의 폴더가 아닙니다: $HOME
+sudo 없이 다시 실행하세요. root 용으로 설치하려면 HOME 을 root 의 폴더로 지정하세요."
+}
+
 refuse_directory() {
   if [ -d "$dest" ]; then
     die "$dest 이(가) 폴더이거나 폴더를 가리키는 링크라서 설치할 수 없습니다. 옮기거나 지운 뒤 다시 실행하세요."
@@ -348,6 +358,7 @@ main() {
     *) die "HOME 이 절대 경로가 아닙니다. HOME 을 설정한 뒤 다시 실행하세요." ;;
   esac
   [ -d "$HOME" ] || die "HOME 이 가리키는 폴더가 없습니다: $HOME"
+  refuse_root_in_another_home
   home=${HOME%/}
   dir=$home/.local/bin
   dest=$dir/atelier

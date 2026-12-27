@@ -575,6 +575,31 @@ fn refuses_a_home_that_is_not_an_absolute_folder() {
 }
 
 #[test]
+fn root_installs_only_into_a_home_that_root_owns() {
+    in_each_shell(|s| {
+        s.publish_latest("1.0.0");
+        let owned_by = |owner: u32| {
+            s.command(
+                "ls",
+                &format!("echo \"drwxr-xr-x 2 {owner} 20 64 Jan 1 00:00 $HOME/\""),
+            )
+        };
+        s.command("id", "[ \"$*\" = -u ] && echo 0");
+
+        owned_by(1000);
+        let error = s.fails(&[]);
+        error.reports("sudo 없이 다시 실행하세요");
+        assert!(names(&s.home_dir()).is_empty());
+        assert!(s.requests().is_empty());
+
+        owned_by(0);
+        s.succeeds(&[]);
+        assert_eq!(s.installed(), "atelier 1.0.0\n");
+    });
+}
+
+
+#[test]
 fn uses_shasum_without_sha256sum_and_fails_without_both() {
     in_each_shell(|s| {
         s.publish_latest("1.0.0");

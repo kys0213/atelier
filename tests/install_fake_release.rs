@@ -14,8 +14,8 @@ pub const ORDER: &str = "0.68.1 이상";
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const TOOLS: &[&str] = &[
-    "awk", "cat", "chmod", "cp", "env", "grep", "gzip", "mkdir", "mktemp", "mv", "rm", "rmdir",
-    "sleep", "sysctl", "tar", "uname",
+    "awk", "cat", "chmod", "cp", "env", "grep", "gzip", "id", "ls", "mkdir", "mktemp", "mv", "rm",
+    "rmdir", "sleep", "sysctl", "tar", "uname",
 ];
 
 const FAKE_CURL: &str = r#"
