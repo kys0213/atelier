@@ -1,11 +1,8 @@
-//! Subprocess execution utility — port of `git-utils/src/core/shell.ts`.
-//! Shared: the git services and the session repository reader both shell out
-//! through it, and neither subsystem should have to depend on the other for it.
-//! `exec` never throws and returns trimEnd'd stdout/stderr plus the exit code;
-//! `exec_or_throw` returns the trimmed stdout or an error string on non-zero
-//! exit, embedding the same message format as the TS `execOrThrow`.
+//! Runs other programs and collects their output.
 
+use crate::shared::executable::{resolve_command, LookupError};
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::process::Command;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,25 +19,31 @@ pub struct ExecOptions {
     pub env: Option<HashMap<String, String>>,
 }
 
-/// Trims trailing whitespace the same way JS `String.prototype.trimEnd` does.
 fn trim_end(s: &str) -> String {
     s.trim_end().to_string()
 }
 
-/// Runs `command` and returns its result without ever propagating an error.
-/// A spawn failure is surfaced as exit code `-1` with the OS error on stderr,
-/// matching the "never throw" contract of the TS `exec`.
+/// A command that could not be started has exit code `-1` and the reason on
+/// stderr.
 pub fn exec(command: &[&str], options: Option<&ExecOptions>) -> ExecResult {
-    if command.is_empty() {
-        return ExecResult {
-            stdout: String::new(),
-            stderr: "empty command".to_string(),
-            exit_code: -1,
-        };
-    }
+    let Some((name, args)) = command.split_first() else {
+        return not_started("empty command".to_string());
+    };
+    let path = options
+        .and_then(|opts| opts.env.as_ref()?.get("PATH").map(OsString::from))
+        .or_else(|| std::env::var_os("PATH"));
+    let resolved = match resolve_command(name, path.as_deref()) {
+        Ok(resolved) => resolved,
+        Err(LookupError::NoAbsoluteEntry) => {
+            return not_started("PATH has no absolute entry".to_string())
+        }
+        Err(LookupError::NotFound) => {
+            return not_started(format!("`{name}` not found in the absolute PATH entries"))
+        }
+    };
 
-    let mut cmd = Command::new(command[0]);
-    cmd.args(&command[1..]);
+    let mut cmd = Command::new(resolved.program);
+    cmd.args(args);
 
     if let Some(opts) = options {
         if let Some(cwd) = &opts.cwd {
@@ -53,22 +56,27 @@ pub fn exec(command: &[&str], options: Option<&ExecOptions>) -> ExecResult {
         }
     }
 
+    cmd.env("PATH", resolved.path);
+
     match cmd.output() {
         Ok(out) => ExecResult {
             stdout: trim_end(&String::from_utf8_lossy(&out.stdout)),
             stderr: trim_end(&String::from_utf8_lossy(&out.stderr)),
             exit_code: out.status.code().unwrap_or(-1),
         },
-        Err(e) => ExecResult {
-            stdout: String::new(),
-            stderr: e.to_string(),
-            exit_code: -1,
-        },
+        Err(e) => not_started(e.to_string()),
     }
 }
 
-/// Runs `command` and returns trimmed stdout, or an error string on non-zero
-/// exit. The error message mirrors the TS format exactly.
+fn not_started(reason: String) -> ExecResult {
+    ExecResult {
+        stdout: String::new(),
+        stderr: reason,
+        exit_code: -1,
+    }
+}
+
+/// The trimmed stdout, or an error message for any exit code but 0.
 pub fn exec_or_throw(command: &[&str], options: Option<&ExecOptions>) -> Result<String, String> {
     let result = exec(command, options);
     if result.exit_code != 0 {

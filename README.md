@@ -17,6 +17,58 @@ atelier는 코딩 에이전트가 설계 합의부터 구현, 리뷰, PR 병합�
 
 - `assets/` 를 플러그인으로 바로 설치하지 마세요. CLI 를 설치하는 스크립트(`assets/scripts/ensure-binary.sh`)가 옛 배치를 전제로 해서 여기서는 동작하지 않아요.
 
+## 설치
+
+> 아직 공개 전이에요. 아래 명령은 첫 정식 버전인 1.0.0 을 공개한 뒤부터 동작해요. 그전에는 소스에서 빌드하세요.
+
+macOS arm64 와 Linux x86_64 에서 `~/.local/bin/atelier` 에 설치해요.
+
+1. atelier 플러그인을 쓰고 있으면 먼저 0.68.1 이상으로 갱신해요. 더 낮은 플러그인은 새 CLI 를 옛 버전으로 덮어쓸 수 있어요.
+
+   ```bash
+   claude plugin update atelier@kys-claude-plugin
+   ```
+
+2. CLI 를 설치해요. 업데이트도 같은 명령이에요. 설치된 것이 같거나 높으면 바꾸지 않아요.
+
+   ```bash
+   curl -fsSL https://github.com/kys0213/atelier/releases/latest/download/install.sh | sh
+   ```
+
+- **버전 지정과 되돌리기**: 버전을 붙이면 지금보다 낮아도 그 버전으로 바꿔요.
+
+  ```bash
+  curl -fsSL https://github.com/kys0213/atelier/releases/latest/download/install.sh | sh -s -- 1.0.0
+  ```
+
+- **CI 처럼 종료 코드에 기대는 곳**: 위 명령은 내려받기에 실패해도 0 으로 끝나요. 아래 명령은 내려받기나 설치가 실패하면 0 이 아닌 값으로 끝나고, 임시 파일을 만들지 않아요. 버전은 끝의 `sh` 를 `sh -s -- 1.0.0` 으로 바꿔 지정해요. 본문이 빈 200 응답을 받으면 설치하지 않고도 0 으로 끝나니, 다음 단계에서 `atelier --version` 을 불러 확인하세요.
+
+  ```bash
+  (script=$(curl -fsSL https://github.com/kys0213/atelier/releases/latest/download/install.sh) && printf '%s\n' "$script" | sh)
+  ```
+
+- **GitHub Actions 의 container job**: root 로 돌지만 `HOME` 이 root 의 폴더가 아니라서 설치를 거부해요. 명령의 `sh` 를 `HOME=/root sh` 로 바꾸면 `/root/.local/bin/atelier` 에 설치해요. 설치 뒤에 나오는 PATH 안내는 이 job 에 맞지 않으니, 대신 설치한 단계에서 아래 명령을 실행하세요. 다음 단계부터 `atelier` 를 찾아요.
+
+  ```bash
+  echo /root/.local/bin >> "$GITHUB_PATH"
+  ```
+
+- **proxy**: `install.sh` 는 `~/.curlrc` 를 읽지 않아요. proxy 는 `HTTPS_PROXY` 환경 변수로 지정하세요.
+- **옛 플러그인 확인**: `atelier status` 가 갱신할 플러그인과 명령을 보여 줘요.
+
+### 제거와 0.68.1 로 돌아가기
+
+> **guard 를 등록했으면 CLI 보다 등록을 먼저 지워요.** CLI 를 먼저 지우면 개인 설정에 등록한 guard 가 모든 편집과 Bash 를 막아요.
+
+1. 편집기로 `~/.claude/settings.json` 을 열어 `hooks.PreToolUse` 에서 `atelier git guard` 가 든 항목을 지워요. 프로젝트에 등록했으면 그 저장소의 `.claude/settings.json` 과 `.claude/settings.local.json` 에서도 지워요.
+2. CLI 를 지워요.
+
+   ```bash
+   rm ~/.local/bin/atelier
+   ```
+
+3. 0.68.1 로 돌아가려면 옛 플러그인에서 `/atelier:setup` 을 실행해요. CLI 를 다시 빌드하고, guard 를 고르면 옛 방식으로 등록해요.
+
 ## 빌드
 
 macOS arm64 와 Linux x86_64 를 지원해요. [rustup](https://rustup.rs/) 이 있으면 `rust-toolchain.toml` 의 버전을 자동으로 써요.
@@ -31,6 +83,7 @@ cargo build --release --locked
 | 경로 | 내용 |
 |---|---|
 | `src/`, `tests/` | CLI 와 그 테스트 |
+| `install.sh` | CLI 를 설치, 업데이트, 되돌리는 스크립트 |
 | `assets/` | 코딩 에이전트가 읽는 산출물: 스킬, 커맨드, hook, 규칙, 템플릿, output style 과 그 테스트. 설명은 [`assets/README.md`](assets/README.md) |
 | `spec/` | 제품의 정책 |
 | `plans/` | 작성 시점의 설계 기록 |
@@ -40,10 +93,13 @@ cargo build --release --locked
 
 PR 을 올리기 전에 실행해요. CI 도 같은 검사를 하고, 이력의 비밀 값도 검사해요.
 
+`install.sh` 를 BusyBox 로도 시험하려면 Linux 에서 `INSTALL_TEST_BUSYBOX=$(command -v busybox) cargo test --locked --test install_sh` 를 실행해요.
+
 ```bash
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+shellcheck -s sh install.sh
 node --test 'assets/tests/**/*.test.mjs'
 claude plugin validate assets
 claude plugin test assets
@@ -63,8 +119,38 @@ python3 scripts/release/test_release.py
 1. 이 저장소의 최신 main 에서 `release/<버전>` 브랜치를 만들어요. fork 의 브랜치는 버전을 바꿀 수 없어요.
 2. `Cargo.toml` 의 `version` 을 올리고 `cargo update --workspace` 로 `Cargo.lock` 을 맞춰요. 버전은 `X.Y.Z` 나 `X.Y.Z-rc.N` 이고, 이미 있는 모든 `v*` 태그보다 높아야 해요.
 3. 이 두 파일만 바꾼 PR 을 `chore(release): <버전>` 타이틀로 main 에 열어요. 브랜치, 타이틀, `Cargo.toml` 의 버전이 모두 같아야 해요.
-4. `version` 검사와 두 대상의 빌드가 통과했는지 보고 squash 로 병합한 뒤 브랜치를 지워요. 여러 커밋을 rebase 로 병합하면 실패한 배포를 직접 실행으로 이어 가지 못할 수 있어요.
+4. `version` 검사와 두 대상의 빌드가 통과했는지 보고 squash 로 병합한 뒤 브랜치를 지워요. 그 사이 main 이 바뀌었으면 아래 "최신 main 으로 맞추기"대로 맞추고 `Build` 를 다시 확인한 뒤 병합해요. 라이선스를 확인하지 못한 128비트 나눗셈 코드의 검사는 태그를 만든 뒤의 빌드에서도 돌아요. 거기서 처음 실패하면 태그만 남고 그 버전은 다시 쓸 수 없어요. 여러 커밋을 rebase 로 병합하면 실패한 배포를 직접 실행으로 이어 가지 못할 수 있어요.
 5. Release workflow 가 태그를 만들고, 빌드하고, 자산을 모두 검증한 뒤 공개해요. rc 는 prerelease 로 공개해요.
+6. 첫 정식 버전인 1.0.0 을 공개한 뒤에는 이 README 에서 "아직 공개 전이에요" 안내와 릴리즈가 없다는 말(영어 소개와 "지금 상태")을 지우는 문서 PR 을 따로 열어요. 버전 PR 은 `Cargo.toml` 과 `Cargo.lock` 만 바꿀 수 있어요. 이 PR 이 병합되면 이 단계도 지워요.
+
+### 최신 main 으로 맞추기
+
+PR 화면에 Update branch 버튼이 없을 수 있어요. `release/<버전>` 브랜치에서 실행해요. rebase 와 강제 push 는 필요 없어요.
+
+```bash
+git fetch origin && git merge origin/main && git push origin HEAD
+```
+
+`git merge` 가 충돌로 멈추면 main 의 것을 받고 다시 맞춘 뒤 push 해요.
+
+1. `Cargo.toml` 이 충돌했으면 main 의 것을 받아요. `Cargo.lock` 만 충돌했으면 4번부터 해요.
+
+   ```bash
+   git checkout --theirs Cargo.toml
+   ```
+
+2. `Cargo.toml` 의 `version` 을 릴리즈 버전으로 고쳐요.
+3. 고친 파일을 더해요.
+
+   ```bash
+   git add Cargo.toml
+   ```
+
+4. `Cargo.lock` 을 맞추고 push 해요. 중간에 실패하면 push 하지 않고 멈춰요. 원인을 고친 뒤 이 명령을 다시 실행해요. push 만 실패했으면 `git push origin HEAD` 만 다시 실행해요.
+
+   ```bash
+   git checkout --theirs Cargo.lock && cargo update --workspace && git add Cargo.lock && git commit --no-edit && git push origin HEAD
+   ```
 
 ### 실패한 배포 이어 가기
 
@@ -72,6 +158,7 @@ python3 scripts/release/test_release.py
 
 - 이 저장소의 `release/<버전>` 브랜치에서 main 으로 연 PR 이 병합됐어요. 마지막으로 병합된 PR 의 커밋을 배포하고, 그 뒤에 병합된 변경은 넣지 않아요.
 - 그 커밋이 바로 앞의 main 보다 버전을 올렸어요.
+- 그 커밋 뒤에 main 의 버전이 낮아진 적이 없어요.
 - `v<버전>` 태그가 있으면 그 커밋에 있어요. 없으면 main 의 버전이 아직 그 버전이에요.
 
 ### 되돌리기
@@ -79,6 +166,11 @@ python3 scripts/release/test_release.py
 버전 PR 을 되돌리는 PR 은 병합해도 배포하지 않고, 이미 공개한 릴리즈도 지우지 않아요. GitHub 의 Revert 버튼이 만든 PR 을 그대로 써도 돼요. 이 저장소의 브랜치에서 main 으로 열고, `Cargo.toml` 과 `Cargo.lock` 만 바꾸고, `release/` 브랜치와 `chore(release):` 타이틀은 쓰지 않아요.
 
 되돌린 버전을 다시 배포하려면 `release/<버전>` 브랜치로 PR 을 새로 열어요. `v<버전>` 태그가 이미 있으면 그 버전은 다시 쓸 수 없으니 더 높은 버전을 써요.
+
+되돌리기 전에 그 버전의 대기 중이거나 도는 Release 실행을 취소하고, 되돌린 뒤에는 그 실행을 다시 돌리지 않아요.
+
+- **코드가 막는 것**: 시작할 때, 태그를 만들기 전, 공개하기 직전에 원격 main 을 다시 읽어요. 배포할 커밋 뒤에 버전이 낮아진 커밋이 있으면 실패해요. 그 뒤 더 높은 버전이 병합됐어도 같아요.
+- **막지 못하는 것**: 공개 직전의 확인이 끝난 뒤에 병합된 되돌리기예요. 이미 만든 태그와 draft 도 지우지 않아요.
 
 ## 라이선스
 

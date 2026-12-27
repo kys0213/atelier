@@ -1,28 +1,27 @@
-//! Black-box tests for `setup guard` — the command that replaced the markdown
-//! bash an LLM used to re-execute on every setup. What is pinned here is the
-//! part that was fragile by hand: a detection failure must *omit* the flag
-//! rather than emit a bare one, the project-dir placeholder must survive
-//! verbatim, and a re-run must not leave a second guard behind.
+//! `setup guard` over in-memory settings files.
 
 mod git_mocks;
 
 use atelier::git::commands::guard_setup::{run, GuardSetupDeps, GuardSetupInput};
 use atelier::git::commands::hook::create_hook_command;
 use atelier::git::types::{CmdResult, GuardSetupOutput, HookScope};
-use git_mocks::{MockFs, MockGit, MockGitHub, MockWarmer, Recorder};
-use serde_json::Value;
+use git_mocks::{MockFs, MockGit, MockGitHub, MockInstalledCli, MockWarmer, Recorder};
+use serde_json::{json, Value};
 use std::rc::Rc;
 
 const PROJECT_DIR: &str = "/tmp/guard-setup-project";
+const PROJECT_SETTINGS: &str = "/tmp/guard-setup-project/.claude/settings.json";
+const LOCAL_SETTINGS: &str = "/tmp/guard-setup-project/.claude/settings.local.json";
+const ARGS: &str = r#"--project-dir "${CLAUDE_PROJECT_DIR:-.}""#;
 
-/// One setup run's world. Defaults describe the ordinary case — a successful
-/// warm-up, a repository that detects `main`, no `gh`, project scope, a real
-/// write — so each test names only what it varies with `..Default::default()`.
+/// By default: `origin/HEAD` warms up, git detects `main`, `gh` has no answer.
 struct Scenario {
     warmer: MockWarmer,
     git: MockGit,
     gh: MockGitHub,
+    installed: MockInstalledCli,
     scope: HookScope,
+    existing_only: bool,
     dry_run: bool,
 }
 
@@ -32,40 +31,62 @@ impl Default for Scenario {
             warmer: MockWarmer::default(),
             git: MockGit::default(),
             gh: MockGitHub::default(),
+            installed: MockInstalledCli(Ok(())),
             scope: HookScope::Project,
+            existing_only: false,
             dry_run: false,
         }
     }
 }
 
-/// Assembles the deps and runs, so each test states only what it varies.
-fn setup(fs: &MockFs, s: Scenario) -> CmdResult<GuardSetupOutput> {
+fn try_setup(fs: &MockFs, s: Scenario) -> CmdResult<GuardSetupOutput> {
     let hook = create_hook_command(fs);
     let deps = GuardSetupDeps {
         warmer: &s.warmer,
         git: &s.git,
         gh: &s.gh,
+        installed: &s.installed,
         hook: &hook,
     };
     let input = GuardSetupInput {
         project_dir: PROJECT_DIR.to_string(),
         scope: s.scope,
+        existing_only: s.existing_only,
         dry_run: s.dry_run,
     };
     run(&deps, &input)
 }
 
-fn ok(result: CmdResult<GuardSetupOutput>) -> GuardSetupOutput {
-    match result {
+fn setup(fs: &MockFs, s: Scenario) -> GuardSetupOutput {
+    match try_setup(fs, s) {
         CmdResult::Ok(out) => out,
         CmdResult::Err(e) => panic!("expected success, got error: {e}"),
     }
 }
 
-/// A `GitService` whose default-branch detection fails — the "no remote" case.
-fn git_without_detection() -> MockGit {
-    MockGit {
-        detect_default_branch: Box::new(|| Err("no remote".to_string())),
+fn update(fs: &MockFs) -> GuardSetupOutput {
+    setup(
+        fs,
+        Scenario {
+            existing_only: true,
+            ..Default::default()
+        },
+    )
+}
+
+fn user_scope() -> Scenario {
+    Scenario {
+        scope: HookScope::User,
+        ..Default::default()
+    }
+}
+
+fn without_detection() -> Scenario {
+    Scenario {
+        git: MockGit {
+            detect_default_branch: Box::new(|| Err("no remote".to_string())),
+            ..Default::default()
+        },
         ..Default::default()
     }
 }
@@ -77,401 +98,589 @@ fn gh_returning(raw: &'static str) -> MockGitHub {
     }
 }
 
-/// Settings JSON as written, read back through the path the command reports.
-fn written(fs: &MockFs, out: &GuardSetupOutput) -> Value {
-    serde_json::from_str(
-        &fs.get(&out.settings_path)
-            .expect("settings.json should have been written"),
-    )
-    .unwrap()
+fn user_settings() -> String {
+    format!("{}/.claude/settings.json", std::env::var("HOME").unwrap())
 }
 
-/// Every registered command string, flattened across matcher groups.
-fn registered_commands(settings: &Value) -> Vec<String> {
-    settings["hooks"]["PreToolUse"]
-        .as_array()
-        .expect("PreToolUse array")
-        .iter()
-        .flat_map(|entry| entry["hooks"].as_array().unwrap().iter())
-        .map(|hook| hook["command"].as_str().unwrap().to_string())
-        .collect()
+fn hook(command: &str) -> Value {
+    json!({ "type": "command", "command": command })
 }
 
-// ---- default-branch pin ----
+fn group(matcher: &str, hooks: &[Value]) -> Value {
+    json!({ "matcher": matcher, "hooks": hooks })
+}
+
+fn with_groups(path: &str, groups: &[Value]) -> MockFs {
+    let fs = MockFs::new();
+    fs.set(
+        path,
+        &json!({ "hooks": { "PreToolUse": groups } }).to_string(),
+    );
+    fs
+}
+
+fn groups(fs: &MockFs, path: &str) -> Vec<Value> {
+    let settings: Value = serde_json::from_str(&fs.get(path).expect("a settings file")).unwrap();
+    settings["hooks"]["PreToolUse"].as_array().unwrap().clone()
+}
+
+/// The part of a registered command between the program and the failure handling.
+fn call(command: &str) -> &str {
+    let from = command.find("atelier git guard").expect(command);
+    command[from..].split(" || ").next().unwrap()
+}
+
+fn calls(commands: &[String]) -> Vec<&str> {
+    commands.iter().map(|command| call(command)).collect()
+}
+
+// ---- what a setup registers ----
 
 #[test]
-fn omits_default_branch_flag_when_detection_fails() {
-    // The high-risk failure: a bare `--default-branch` makes the hook exit 2 on
-    // clap's usage error, which Claude Code reads as "block every edit".
-    let fs = MockFs::new();
-    let out = ok(setup(
-        &fs,
-        Scenario {
-            git: git_without_detection(),
-            ..Default::default()
-        },
-    ));
-    assert_eq!(out.default_branch, None);
-    for command in &out.commands {
-        assert!(
-            !command.contains("--default-branch"),
-            "flag must be omitted entirely, got: {command}"
+fn registers_both_guards_in_a_single_write() {
+    for scope in [HookScope::User, HookScope::Project] {
+        let fs = MockFs::new();
+        let out = setup(
+            &fs,
+            Scenario {
+                scope,
+                ..without_detection()
+            },
         );
+        assert_eq!(fs.write_count(), 1);
+        let groups = groups(&fs, &out.settings_path);
+        for (group, (matcher, target)) in groups
+            .iter()
+            .zip([("Write|Edit", "write"), ("Bash", "commit")])
+        {
+            assert_eq!(group["matcher"], matcher);
+            let hook = &group["hooks"][0];
+            assert_eq!(hook["onFailure"], "block");
+            assert_eq!(hook.get("timeout"), None);
+            let command = hook["command"].as_str().unwrap();
+            assert_eq!(call(command), format!("atelier git guard {target} {ARGS}"));
+        }
+        assert_eq!(groups.len(), 2);
+        assert_eq!(out.commands.len(), 2);
+        assert!(out.changes.iter().all(|change| change.before.is_none()));
+        assert!(out.removed.is_empty());
     }
 }
 
 #[test]
-fn omits_flag_when_gh_returns_blank_or_whitespace() {
-    // `gh` can exit 0 with an empty/whitespace body; that is absence, not a
-    // branch named "".
-    for blank in ["", "   ", "\n"] {
-        let fs = MockFs::new();
-        let gh = MockGitHub {
-            default_branch: Box::new(move || Some(blank.to_string())),
+fn an_atelier_that_does_not_run_registers_nothing() {
+    for existing_only in [false, true] {
+        for dry_run in [false, true] {
+            let fs = with_groups(
+                PROJECT_SETTINGS,
+                &[group("Bash", &[hook("atelier git guard pr")])],
+            );
+            let result = try_setup(
+                &fs,
+                Scenario {
+                    installed: MockInstalledCli(Err("파일이 없습니다".to_string())),
+                    existing_only,
+                    dry_run,
+                    ..Default::default()
+                },
+            );
+            let CmdResult::Err(message) = result else {
+                panic!("expected an error");
+            };
+            for part in ["파일이 없습니다", "~/.local/bin/atelier", "설치", "ln -s"] {
+                assert!(message.contains(part), "{message}");
+            }
+            assert_eq!(fs.write_count(), 0);
+        }
+    }
+}
+
+#[test]
+fn a_dry_run_reports_the_same_plan_and_writes_nothing() {
+    let old = [group(
+        "Bash",
+        &[hook("atelier git guard commit --opaque-exec ask")],
+    )];
+    let fs = with_groups(PROJECT_SETTINGS, &old);
+    let planned = setup(
+        &fs,
+        Scenario {
+            dry_run: true,
             ..Default::default()
+        },
+    );
+    assert_eq!(fs.write_count(), 0);
+    let mut done = setup(&fs, Scenario::default());
+    assert_eq!(fs.write_count(), 1);
+    assert!(planned.dry_run && !done.dry_run);
+    done.dry_run = true;
+    assert_eq!(planned, done);
+}
+
+#[test]
+fn a_rerun_changes_and_writes_nothing() {
+    for scope in [HookScope::User, HookScope::Project] {
+        let fs = MockFs::new();
+        let run = || {
+            setup(
+                &fs,
+                Scenario {
+                    scope,
+                    ..Default::default()
+                },
+            )
         };
-        let out = ok(setup(
-            &fs,
+        let first = run();
+        let second = run();
+        assert_eq!(fs.write_count(), 1);
+        assert_eq!(second.commands, first.commands);
+        assert_eq!((second.changes.len(), second.removed.len()), (0, 0));
+    }
+}
+
+// ---- the default-branch pin ----
+
+#[test]
+fn project_scope_pins_the_detected_branch() {
+    for (scenario, branch) in [
+        (Scenario::default(), "main"),
+        (
             Scenario {
-                git: git_without_detection(),
-                gh,
+                gh: gh_returning("trunk"),
                 ..Default::default()
             },
-        ));
-        assert_eq!(out.default_branch, None, "blank input {blank:?}");
+            "trunk",
+        ),
+    ] {
+        let out = setup(&MockFs::new(), scenario);
+        assert_eq!(out.settings_path, PROJECT_SETTINGS);
+        assert_eq!(out.default_branch.as_deref(), Some(branch));
+        for command in calls(&out.commands) {
+            assert!(command.ends_with(&format!(" {ARGS} --default-branch {branch}")));
+        }
+    }
+}
+
+#[test]
+fn user_scope_never_pins() {
+    let out = setup(
+        &MockFs::new(),
+        Scenario {
+            gh: gh_returning("trunk"),
+            ..user_scope()
+        },
+    );
+    assert_eq!(out.default_branch, None);
+    assert!(out.commands.iter().all(|c| !c.contains("--default-branch")));
+}
+
+#[test]
+fn a_name_that_is_blank_or_needs_quoting_is_not_pinned() {
+    for raw in ["", "  ", "\n", "$(id)", "a;b", "a|b", "a'b", "a`b`"] {
+        let out = setup(
+            &MockFs::new(),
+            Scenario {
+                gh: gh_returning(raw),
+                ..without_detection()
+            },
+        );
+        assert_eq!(out.default_branch, None, "{raw:?}");
         assert!(out.commands.iter().all(|c| !c.contains("--default-branch")));
     }
 }
 
 #[test]
-fn emits_default_branch_flag_when_detected() {
-    let fs = MockFs::new();
-    let out = ok(setup(
-        &fs,
-        Scenario {
-            git: git_without_detection(),
-            gh: gh_returning("trunk"),
-            ..Default::default()
-        },
-    ));
-    assert_eq!(out.default_branch, Some("trunk".to_string()));
-    assert!(out
-        .commands
-        .iter()
-        .all(|c| c.ends_with("--default-branch trunk")));
-}
-
-#[test]
-fn falls_back_to_git_detection_when_gh_is_unavailable() {
-    let fs = MockFs::new();
-    let git = MockGit {
-        detect_default_branch: Box::new(|| Ok("develop".to_string())),
-        ..Default::default()
-    };
-    let out = ok(setup(
-        &fs,
-        Scenario {
-            git,
-            ..Default::default()
-        },
-    ));
-    assert_eq!(out.default_branch, Some("develop".to_string()));
-}
-
-// ---- scope ----
-
-#[test]
-fn user_scope_never_pins_default_branch() {
-    // A single global pin would force one repository's default branch onto
-    // every project; the origin/HEAD warm-up covers it at runtime.
-    let fs = MockFs::new();
-    let out = ok(setup(
-        &fs,
-        Scenario {
-            gh: gh_returning("trunk"),
-            scope: HookScope::User,
-            ..Default::default()
-        },
-    ));
-    assert_eq!(out.default_branch, None);
-    assert!(
-        out.commands.iter().all(|c| !c.contains("--default-branch")),
-        "user scope must not pin: {:?}",
-        out.commands
-    );
-}
-
-#[test]
-fn project_scope_pins_detected_default_branch() {
-    let fs = MockFs::new();
-    let out = ok(setup(
-        &fs,
-        Scenario {
-            gh: gh_returning("trunk"),
-            ..Default::default()
-        },
-    ));
-    assert_eq!(out.default_branch, Some("trunk".to_string()));
-    assert_eq!(
-        out.settings_path,
-        format!("{PROJECT_DIR}/.claude/settings.json")
-    );
-    let commands = registered_commands(&written(&fs, &out));
-    assert!(commands
-        .iter()
-        .all(|c| c.contains("--default-branch trunk")));
-}
-
-// ---- what lands in settings.json ----
-
-#[test]
-fn preserves_literal_claude_project_dir_placeholder() {
-    // The shell expands this when the hook fires. If setup expanded it, one
-    // session's path would be frozen into every future invocation.
-    let fs = MockFs::new();
-    let out = ok(setup(
-        &fs,
-        Scenario {
-            gh: gh_returning("main"),
-            ..Default::default()
-        },
-    ));
-    let raw = fs.get(&out.settings_path).unwrap();
-    assert!(
-        raw.contains(r#"--project-dir \"${CLAUDE_PROJECT_DIR:-.}\""#),
-        "placeholder must survive verbatim in settings.json, got:\n{raw}"
-    );
-    for command in registered_commands(&written(&fs, &out)) {
-        assert!(command.contains(r#"--project-dir "${CLAUDE_PROJECT_DIR:-.}""#));
+fn a_pin_follows_detection_and_survives_its_failure() {
+    for (scenario, expected) in [
+        (
+            Scenario::default(),
+            " --default-branch main --opaque-exec ask",
+        ),
+        (
+            without_detection(),
+            " --default-branch old --opaque-exec ask",
+        ),
+    ] {
+        let command =
+            format!("atelier git guard write {ARGS} --default-branch old --opaque-exec ask");
+        let fs = with_groups(PROJECT_SETTINGS, &[group("Write|Edit", &[hook(&command)])]);
+        let out = setup(&fs, scenario);
+        assert!(
+            call(&out.commands[0]).ends_with(expected),
+            "{:?}",
+            out.commands
+        );
+        assert_eq!(out.removed, [command]);
     }
 }
 
 #[test]
-fn registers_both_write_and_commit_guards_in_single_write() {
-    let fs = MockFs::new();
-    let out = ok(setup(
-        &fs,
-        Scenario {
-            git: git_without_detection(),
-            ..Default::default()
-        },
-    ));
-    // One write: two `register` calls would leave a half-registered file if the
-    // second failed.
-    assert_eq!(fs.write_count(), 1);
-
-    let settings = written(&fs, &out);
-    let groups = settings["hooks"]["PreToolUse"].as_array().unwrap();
-    let matchers: Vec<&str> = groups
-        .iter()
-        .map(|g| g["matcher"].as_str().unwrap())
-        .collect();
-    assert_eq!(matchers, vec!["Write|Edit", "Bash"]);
-
-    let commands = registered_commands(&settings);
-    assert!(commands[0].starts_with("atelier git guard write "));
-    assert!(commands[1].starts_with("atelier git guard commit "));
-}
-
-// ---- warm-up ----
-
-#[test]
-fn warm_up_runs_before_detection_against_project_dir() {
-    // Order matters: warming origin/HEAD after detection would not help the
-    // detection that already ran.
-    let calls = Rc::new(Recorder::default());
-    let warm_calls = Rc::clone(&calls);
-    let gh_calls = Rc::clone(&calls);
-    let git_calls = Rc::clone(&calls);
-
-    let warmer = MockWarmer {
-        warm_origin_head: Box::new(move || {
-            warm_calls.push("warm_origin_head");
-            true
-        }),
-    };
-    let gh = MockGitHub {
-        default_branch: Box::new(move || {
-            gh_calls.push("gh.default_branch");
-            None
-        }),
-        ..Default::default()
-    };
-    let git = MockGit {
-        detect_default_branch: Box::new(move || {
-            git_calls.push("git.detect_default_branch");
-            Err("no remote".to_string())
-        }),
-        ..Default::default()
-    };
-
-    let fs = MockFs::new();
-    let out = ok(setup(
-        &fs,
-        Scenario {
-            warmer,
-            git,
-            gh,
-            ..Default::default()
-        },
-    ));
-    assert_eq!(
-        calls.snapshot(),
-        vec![
-            "warm_origin_head",
-            "gh.default_branch",
-            "git.detect_default_branch"
-        ]
-    );
-    // Both services are constructed against the project dir by the CLI edge;
-    // what the command layer guarantees is that the settings target is derived
-    // from that same project dir under project scope.
-    assert_eq!(
-        out.settings_path,
-        format!("{PROJECT_DIR}/.claude/settings.json")
-    );
-    assert!(out.origin_head_warmed);
-}
-
-#[test]
-fn warm_up_failure_does_not_abort_setup() {
-    // Offline / no remote: the warm-up is best effort, registration still runs.
-    let fs = MockFs::new();
-    let warmer = MockWarmer {
-        warm_origin_head: Box::new(|| false),
-    };
-    let out = ok(setup(
-        &fs,
-        Scenario {
-            warmer,
-            gh: gh_returning("main"),
-            ..Default::default()
-        },
-    ));
-    assert!(!out.origin_head_warmed);
-    assert_eq!(out.commands.len(), 2);
-    assert_eq!(registered_commands(&written(&fs, &out)).len(), 2);
-}
-
-// ---- idempotency and migration ----
-
-#[test]
-fn rerun_is_idempotent_no_duplicate_hooks() {
-    let fs = MockFs::new();
-    for _ in 0..3 {
-        ok(setup(
+fn user_scope_drops_a_pin_and_an_update_keeps_it() {
+    let command = format!("atelier git guard write {ARGS} --default-branch main");
+    for (existing_only, pinned) in [(false, false), (true, true)] {
+        let fs = with_groups(&user_settings(), &[group("Write|Edit", &[hook(&command)])]);
+        let out = setup(
             &fs,
             Scenario {
-                gh: gh_returning("main"),
+                existing_only,
+                ..user_scope()
+            },
+        );
+        assert_eq!(out.commands[0].contains("--default-branch main"), pinned);
+    }
+}
+
+#[test]
+fn warms_up_before_detecting_and_only_when_it_detects() {
+    let calls = Rc::new(Recorder::default());
+    let recording = |existing_only| {
+        let record = |name: &'static str| {
+            let calls = Rc::clone(&calls);
+            move || calls.push(name)
+        };
+        let (warm, gh, git) = (record("warm"), record("gh"), record("git"));
+        Scenario {
+            warmer: MockWarmer {
+                warm_origin_head: Box::new(move || {
+                    warm();
+                    false
+                }),
+            },
+            gh: MockGitHub {
+                default_branch: Box::new(move || {
+                    gh();
+                    None
+                }),
                 ..Default::default()
             },
-        ));
+            git: MockGit {
+                detect_default_branch: Box::new(move || {
+                    git();
+                    Err("no remote".to_string())
+                }),
+                ..Default::default()
+            },
+            existing_only,
+            ..Default::default()
+        }
+    };
+    let updated = setup(&MockFs::new(), recording(true));
+    assert_eq!(updated.origin_head_warmed, None);
+    assert!(calls.snapshot().is_empty());
+    let installed = setup(&MockFs::new(), recording(false));
+    assert_eq!(installed.origin_head_warmed, Some(false));
+    assert_eq!(calls.snapshot(), ["warm", "gh", "git"]);
+    assert_eq!(installed.commands.len(), 2);
+}
+
+// ---- rewriting what is there ----
+
+#[test]
+fn arguments_the_user_added_survive() {
+    let args = format!("{ARGS} --opaque-exec ask --protected-branches release,stage");
+    for existing_only in [false, true] {
+        let fs = with_groups(
+            PROJECT_SETTINGS,
+            &[
+                group(
+                    "Write|Edit",
+                    &[hook(&format!("atelier git guard write {args}"))],
+                ),
+                group("Bash", &[hook(&format!("atelier git guard commit {args}"))]),
+            ],
+        );
+        let out = setup(
+            &fs,
+            Scenario {
+                existing_only,
+                ..without_detection()
+            },
+        );
+        assert_eq!(
+            calls(&out.commands),
+            [
+                format!("atelier git guard write {args}"),
+                format!("atelier git guard commit {args}"),
+            ]
+        );
     }
-    let out = ok(setup(
-        &fs,
-        Scenario {
-            gh: gh_returning("main"),
-            ..Default::default()
+}
+
+#[test]
+fn matcher_timeout_unknown_fields_and_neighbours_stay_in_place() {
+    let fs = MockFs::new();
+    let other = json!({ "type": "command", "command": "mine.sh", "timeout": 1 });
+    let guard = json!({
+        "statusMessage": "checking",
+        "type": "command",
+        "timeout": 42,
+        "command": "atelier git pr-guard",
+        "future": { "b": 1, "a": 2 },
+    });
+    let before = json!({
+        "zeta": 1.50,
+        "hooks": {
+            "Stop": [],
+            "PreToolUse": [
+                { "note": "keep", "matcher": "Bash|Shell", "hooks": [other, guard, other] },
+                { "matcher": "Read", "hooks": [other] },
+            ],
+            "SessionStart": [],
         },
-    ));
-    let commands = registered_commands(&written(&fs, &out));
+        "alpha": null,
+    });
+    fs.set(PROJECT_SETTINGS, &before.to_string());
+
+    let out = update(&fs);
+
+    let mut expected = before.clone();
+    let entry = &mut expected["hooks"]["PreToolUse"][0]["hooks"][1];
+    entry["command"] = json!(out.commands[0]);
+    entry["onFailure"] = json!("block");
+    let written = fs.get(PROJECT_SETTINGS).unwrap();
+    assert_eq!(written, format!("{expected:#}\n"));
+    assert_eq!(calls(&out.commands), ["atelier git guard pr"]);
+    assert_eq!(out.removed, ["atelier git pr-guard"]);
+    assert_eq!(out.changes.len(), 1);
+    assert_eq!(out.changes[0].matcher.as_deref(), Some("Bash|Shell"));
+    assert_eq!(out.changes[0].before.as_ref(), Some(&guard));
     assert_eq!(
-        commands.len(),
-        2,
-        "expected exactly two guards: {commands:?}"
+        out.changes[0].after,
+        Some(expected["hooks"]["PreToolUse"][0]["hooks"][1].clone())
     );
 }
 
 #[test]
-fn removes_stale_guard_entry_with_previous_pin() {
-    // Regression fix for the migration hole: `register` replaces by *exact*
-    // command, so an entry carrying an old `--default-branch main` is not
-    // command-equal to an unpinned re-registration and both would survive —
-    // running the guard twice per tool call.
-    let fs = MockFs::new();
-    let stale_write = r#"atelier git guard write --project-dir \"${CLAUDE_PROJECT_DIR:-.}\" --default-branch main"#;
-    let stale_commit = r#"atelier git guard commit --project-dir \"${CLAUDE_PROJECT_DIR:-.}\" --default-branch main"#;
-    fs.set(
-        &format!("{PROJECT_DIR}/.claude/settings.json"),
-        &format!(
-            r#"{{"hooks":{{"PreToolUse":[
-                {{"matcher":"Write|Edit","hooks":[{{"type":"command","command":"{stale_write}"}}]}},
-                {{"matcher":"Bash","hooks":[
-                    {{"type":"command","command":"{stale_commit}"}},
-                    {{"type":"command","command":"protect-stagnation.sh"}}
-                ]}}
-            ]}}}}"#
-        ),
+fn an_update_adds_nothing() {
+    for content in [
+        None,
+        Some("{}"),
+        Some(r#"{"model":"opus"}"#),
+        Some(r#"{"hooks":{}}"#),
+    ] {
+        let fs = MockFs::new();
+        if let Some(content) = content {
+            fs.set(PROJECT_SETTINGS, content);
+        }
+        let out = update(&fs);
+        assert_eq!(
+            (fs.write_count(), out.commands.len(), out.changes.len()),
+            (0, 0, 0)
+        );
+    }
+    let fs = with_groups(
+        PROJECT_SETTINGS,
+        &[group("Bash", &[hook("atelier git guard commit")])],
     );
-
-    let out = ok(setup(
-        &fs,
-        Scenario {
-            git: git_without_detection(),
-            scope: HookScope::User,
-            ..Default::default()
-        },
-    ));
-    // Reported so setup can show the user what was retired.
-    assert_eq!(out.removed.len(), 0, "user scope writes elsewhere");
-
-    // Same scenario under project scope, where the stale file actually lives.
-    let out = ok(setup(
-        &fs,
-        Scenario {
-            git: git_without_detection(),
-            ..Default::default()
-        },
-    ));
-    assert_eq!(
-        out.removed.len(),
-        2,
-        "both stale pins retired: {:?}",
-        out.removed
-    );
-
-    let commands = registered_commands(&written(&fs, &out));
-    assert_eq!(
-        commands
-            .iter()
-            .filter(|c| c.contains("guard write"))
-            .count(),
-        1
-    );
-    assert_eq!(
-        commands
-            .iter()
-            .filter(|c| c.contains("guard commit"))
-            .count(),
-        1
-    );
-    assert!(
-        commands.iter().all(|c| !c.contains("--default-branch")),
-        "the stale pin must not survive: {commands:?}"
-    );
-    // Unrelated siblings in the same matcher group are untouched.
-    assert!(commands.iter().any(|c| c == "protect-stagnation.sh"));
+    assert_eq!(calls(&update(&fs).commands), ["atelier git guard commit"]);
 }
 
-// ---- dry run ----
-
 #[test]
-fn dry_run_does_not_write_settings() {
-    // Without this the LLM would write $HOME's settings.json with no chance to
-    // review the result first.
-    let fs = MockFs::new();
-    let out = ok(setup(
-        &fs,
-        Scenario {
-            gh: gh_returning("main"),
-            dry_run: true,
-            ..Default::default()
-        },
-    ));
-    assert!(out.dry_run);
-    assert_eq!(fs.write_count(), 0);
-    assert!(fs.get(&out.settings_path).is_none());
-    // The plan is still fully reported.
+fn a_guard_wrapped_in_another_command_is_reported_and_kept() {
+    let wrapped = [
+        "atelier git guard write || true",
+        "timeout 5 atelier git guard commit",
+        "cd /x && atelier git pr-guard",
+    ];
+    let hooks = wrapped.map(hook);
+    let fs = with_groups(PROJECT_SETTINGS, &[group("Write|Edit", &hooks)]);
+    let out = update(&fs);
+    assert_eq!(out.left_as_is, wrapped);
+    assert_eq!((fs.write_count(), out.changes.len()), (0, 0));
+
+    let out = setup(&fs, Scenario::default());
+    assert_eq!(out.left_as_is, wrapped);
+    let kept = &groups(&fs, PROJECT_SETTINGS)[0]["hooks"];
+    assert_eq!(kept.as_array().unwrap()[..3], hooks);
     assert_eq!(out.commands.len(), 2);
-    assert_eq!(out.default_branch, Some("main".to_string()));
+}
+
+#[test]
+fn a_command_of_one_scope_found_in_the_other_is_rewritten() {
+    let user = setup(&MockFs::new(), user_scope());
+    let fs = with_groups(
+        PROJECT_SETTINGS,
+        &[group("Write|Edit", &[hook(&user.commands[0])])],
+    );
+    let out = update(&fs);
+    assert!(
+        out.commands[0].starts_with("if [ -e "),
+        "{:?}",
+        out.commands
+    );
+    assert_eq!(out.removed, user.commands[..1]);
+}
+
+// ---- more than one registration of a guard ----
+
+/// What setup of 0.68.1 appends when it does not recognise the current form.
+fn appended_by_0_68_1() -> [Value; 2] {
+    ["write", "commit"].map(|target| {
+        hook(&format!(
+            "atelier git guard {target} {ARGS} --default-branch main"
+        ))
+    })
+}
+
+#[test]
+fn what_an_older_setup_appended_is_dropped() {
+    for (existing_only, wide) in [
+        (false, "Write|Edit"),
+        (true, "Write|Edit"),
+        (true, "Edit|NotebookEdit|Write"),
+    ] {
+        let fs = with_groups(
+            PROJECT_SETTINGS,
+            &[
+                group(
+                    wide,
+                    &[json!({
+                        "type": "command",
+                        "timeout": 9,
+                        "command": format!("atelier git guard write {ARGS} --default-branch main --opaque-exec ask"),
+                    })],
+                ),
+                group(
+                    "Bash",
+                    &[hook(&format!(
+                        "atelier git guard commit {ARGS} --default-branch main"
+                    ))],
+                ),
+            ],
+        );
+        let current = update(&fs);
+        let mut now = groups(&fs, PROJECT_SETTINGS);
+        let [write, commit] = appended_by_0_68_1();
+        now[1]["hooks"].as_array_mut().unwrap().push(commit.clone());
+        now.push(group("Write|Edit", std::slice::from_ref(&write)));
+        let fs = with_groups(PROJECT_SETTINGS, &now);
+
+        let out = setup(
+            &fs,
+            Scenario {
+                existing_only,
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(out.commands, current.commands);
+        let dropped: Vec<_> = out.changes.iter().filter(|c| c.after.is_none()).collect();
+        assert_eq!(dropped.len(), 2);
+        assert_eq!(dropped[0].before.as_ref(), Some(&commit));
+        assert_eq!(dropped[1].before.as_ref(), Some(&write));
+        assert_eq!(out.removed.len(), 2);
+        let left = groups(&fs, PROJECT_SETTINGS);
+        assert_eq!(left.len(), 2);
+        assert_eq!(left[0]["matcher"], wide);
+        assert_eq!(left[0]["hooks"][0]["timeout"], 9);
+    }
+}
+
+#[test]
+fn a_registration_that_covers_more_or_was_changed_is_not_dropped() {
+    let own = format!("atelier git guard write {ARGS}");
+    let write = |matcher: &str, hook: Value| group(matcher, &[hook]);
+    for (case, groups) in [
+        (
+            "another tool",
+            [write("Write", hook(&own)), write("Edit", hook(&own))],
+        ),
+        (
+            "a pattern",
+            [
+                write("Write.*", hook(&own)),
+                write("Write|Edit", hook(&own)),
+            ],
+        ),
+        (
+            "another pin",
+            [
+                write("Write|Edit", hook(&format!("{own} --opaque-exec ask"))),
+                write("Write|Edit", hook(&format!("{own} --default-branch trunk"))),
+            ],
+        ),
+        (
+            "both changed",
+            [
+                write("Write|Edit", hook(&format!("{own} --opaque-exec ask"))),
+                write("Write|Edit", hook(&format!("{own} --opaque-exec allow"))),
+            ],
+        ),
+        (
+            "the other runs only sometimes",
+            [
+                write(
+                    "Write|Edit",
+                    json!({ "type": "command", "command": own, "if": "Edit(src/**)" }),
+                ),
+                write("Write|Edit", hook(&own)),
+            ],
+        ),
+    ] {
+        let out = update(&with_groups(PROJECT_SETTINGS, &groups));
+        assert_eq!(out.commands.len(), 2, "{case}");
+        assert!(out.changes.iter().all(|c| c.after.is_some()), "{case}");
+    }
+}
+
+#[test]
+fn identical_registrations_leave_one() {
+    let own = hook(&format!("atelier git guard write {ARGS}"));
+    let fs = with_groups(
+        PROJECT_SETTINGS,
+        &[
+            group("Write|Edit", &[own.clone(), own.clone()]),
+            group("Write|Edit", &[own]),
+        ],
+    );
+    let out = update(&fs);
+    assert_eq!(out.commands.len(), 1);
+    assert_eq!(groups(&fs, PROJECT_SETTINGS).len(), 1);
+}
+
+// ---- other settings files ----
+
+#[test]
+fn old_registrations_in_other_files_are_listed_and_kept() {
+    let old = "atelier git guard write --opaque-exec ask";
+    let wrapped = "nice atelier git guard commit";
+    let groups = [group("Bash", &[hook(old), hook(wrapped), hook("mine.sh")])];
+    let fs = with_groups(LOCAL_SETTINGS, &groups);
+    let user = json!({ "hooks": { "PreToolUse": groups } }).to_string();
+    fs.set(&user_settings(), &user);
+
+    let out = setup(&fs, Scenario::default());
+
+    let listed: Vec<_> = out
+        .elsewhere
+        .iter()
+        .map(|file| (file.settings_path.clone(), file.commands.clone()))
+        .collect();
+    let commands = vec![old.to_string(), wrapped.to_string()];
+    assert_eq!(
+        listed,
+        [
+            (user_settings(), commands.clone()),
+            (LOCAL_SETTINGS.to_string(), commands),
+        ]
+    );
+    assert_eq!(fs.get(&user_settings()), Some(user));
+    assert_eq!(fs.write_count(), 1);
+}
+
+#[test]
+fn a_current_registration_in_the_other_scope_is_not_listed() {
+    let fs = MockFs::new();
+    setup(&fs, user_scope());
+    assert!(setup(&fs, Scenario::default()).elsewhere.is_empty());
+}
+
+#[test]
+fn another_file_that_cannot_be_read_is_reported() {
+    let fs = MockFs::new();
+    fs.set(LOCAL_SETTINGS, "{ broken");
+    let out = setup(&fs, Scenario::default());
+    assert_eq!(out.elsewhere[0].settings_path, LOCAL_SETTINGS);
+    assert!(out.elsewhere[0].error.is_some());
+    assert_eq!(out.commands.len(), 2);
 }

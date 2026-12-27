@@ -6,8 +6,8 @@ import tempfile
 from pathlib import Path
 
 from common import (
-    SUMS, Version, assets, gh, git, is_version_tag, list_releases, published, releases_of, run_script, say,
-    version_of_tag,
+    SUMS, Version, assets, check_not_reverted, gh, git, is_version_tag, list_releases, published, releases_of,
+    remote_main, run_script, say, version_of_tag,
 )
 from package import checksums
 
@@ -30,6 +30,7 @@ def check_tag(version, sha):
 
 def make_tag(version, sha, repo):
     if tagged_commit(version) is None:
+        check_not_reverted(version, sha, remote_main())
         gh("api", "--method", "POST", f"repos/{repo}/git/refs", "-f", f"ref=refs/tags/{version.tag}", "-f", f"sha={sha}")
     check_tag(version, sha)
 
@@ -88,6 +89,7 @@ def publish(version, sha, repo, run_sha):
         gh("release", "download", version.tag, "--repo", repo, "--dir", folder)
         check_files(folder)
         check_attestations(folder, repo, run_sha)
+    check_not_reverted(version, sha, remote_main())
     gh("release", "edit", version.tag, "--repo", repo, "--draft=false",
        f"--prerelease={str(version.prerelease).lower()}", f"--latest={str(is_latest(version, releases)).lower()}")
     say(f"published {version.tag}")

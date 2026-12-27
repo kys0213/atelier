@@ -50,12 +50,13 @@ musl 과 표준 라이브러리의 소스 파일 안에만 있는 고지는 이 
    grep -oE 'libc\.a\([^)]*\)' "$W/link.map" | sed -E 's/.*\((.*)\.l?o\)/\1/' | sort -u | while read -r name; do find "$W/$MUSL/src" -name "$name.[csS]" -exec grep -liE 'copyright|licen[sc]e' {} +; done
    ```
 
-3. 표준 라이브러리 소스 가운데 고지나 다른 저작물에서 가져왔다는 표시가 든 파일을 찾습니다. `libm` 의 고지는 모아 둔 `libm/LICENSE.txt` 에 있어 뺍니다. 파일의 코드가 링크됐는지는 모듈 경로로 봅니다. 아래는 `core/src/slice/memchr.rs` 의 예입니다. 인라인된 함수는 link map 에 나오지 않으므로 0 이 나와도 빠졌다는 근거는 아닙니다.
+3. 표준 라이브러리 소스 가운데 고지나 다른 저작물에서 가져왔다는 표시가 든 파일을 찾습니다. `libm` 의 고지는 모아 둔 `libm/LICENSE.txt` 에 있어 뺍니다. 파일의 코드가 링크됐는지는 모듈 경로로 봅니다. 아래는 `core/src/slice/memchr.rs` 의 예입니다. 인라인된 함수는 link map 에 나오지 않으므로 0 이 나와도 빠졌다는 근거는 아닙니다. macro 에서 온 코드는 파일 이름이나 모듈 경로가 아니라 macro 가 펼쳐진 심볼로 찾습니다. `compiler-builtins` 의 `asymmetric.rs` 는 `u128_div_rem` 으로 펼쳐져 `__udivti3`, `__umodti3`, `__divti3`, `__modti3` 에 들어갑니다. 원본의 라이선스를 확인하지 못해서, 이름에 아래 마지막 명령의 패턴이 든 코드나 `compiler_builtins` 의 코드가 링크되면 Linux 릴리즈 빌드도 실패합니다. 이 패턴은 `scripts/release/link_map.py` 의 `DIVISION` 과 같게 둡니다.
 
    ```bash
    LIB="$(rustc --print sysroot)/lib/rustlib/src/rust/library"
    grep -rlIiE 'copyright|licen[sc]e|(adapted|taken|ported) from' --include='*.rs' "$LIB" | grep -v '/compiler-builtins/libm/'
    grep -c '4core5slice6memchr' "$W/link.map"
+   grep -nE '__(u?div|u?mod|u?divmod)ti[34]|u128_div_rem' "$W/link.map"
    ```
 
 4. 찾은 파일의 저작권 줄과 조건이 `THIRD-PARTY-LICENSES.md` 에 있는지 봅니다. 가져왔다는 표시만 있으면 원본의 라이선스를 공식 출처에서 확인합니다. 없으면 파일과 원문을 사용자에게 알리고 넣을지 정합니다.

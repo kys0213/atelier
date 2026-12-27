@@ -1,7 +1,4 @@
-//! Port of `git-utils/tests/core/git.test.ts`, trimmed to the reads the branch
-//! guard consumes after the git CLI was narrowed (guard/hook/reviews):
-//! readonly default-branch detection, work-tree check, and special-state.
-//! Integration tests run against real temporary git repositories.
+//! `RealGitService` against real temporary repositories.
 
 use atelier::git::core::git::{create_git_service, GitService};
 use atelier::git::types::Divergence;
@@ -74,14 +71,18 @@ fn svc(dir: &Path) -> impl GitService {
 #[test]
 fn detect_default_branch_uses_cached_head() {
     let (_r, local) = setup();
-    assert_eq!(svc(local.path()).detect_default_branch().unwrap(), "main");
+    assert_eq!(
+        svc(local.path())
+            .detect_default_branch()
+            .unwrap()
+            .as_deref(),
+        Some("main")
+    );
 }
 
 #[test]
 fn detect_default_branch_does_not_write_origin_head() {
     let (_r, local) = setup();
-    // Remove the cached symbolic ref so Method 1 misses; readonly must fall
-    // back to Method 3 (probe common names) WITHOUT running `set-head`.
     sh(
         &[
             "git",
@@ -92,9 +93,14 @@ fn detect_default_branch_does_not_write_origin_head() {
         local.path(),
     );
 
-    assert_eq!(svc(local.path()).detect_default_branch().unwrap(), "main");
+    assert_eq!(
+        svc(local.path())
+            .detect_default_branch()
+            .unwrap()
+            .as_deref(),
+        Some("main")
+    );
 
-    // The ref must still be absent — readonly detection has no side effects.
     let head_present = Command::new("git")
         .args(["symbolic-ref", "refs/remotes/origin/HEAD"])
         .current_dir(local.path())
@@ -109,33 +115,32 @@ fn detect_default_branch_does_not_write_origin_head() {
 }
 
 #[test]
-fn detect_default_branch_no_remote_errors() {
+fn detect_default_branch_finds_none_without_a_remote() {
     let local = TempDir::new().unwrap();
     sh(&["git", "init"], local.path());
     config_identity(local.path());
     std::fs::write(local.path().join("README.md"), "init").unwrap();
     sh(&["git", "add", "."], local.path());
     sh(&["git", "commit", "-m", "init"], local.path());
-    let err = svc(local.path()).detect_default_branch().unwrap_err();
-    assert!(err.contains("Could not detect default branch"));
+    assert_eq!(svc(local.path()).detect_default_branch(), Ok(None));
 }
 
 #[test]
 fn inside_work_tree_true() {
     let (_r, local) = setup();
-    assert!(svc(local.path()).is_inside_work_tree());
+    assert!(svc(local.path()).is_inside_work_tree().unwrap());
 }
 
 #[test]
 fn inside_work_tree_false() {
     let non_git = TempDir::new().unwrap();
-    assert!(!svc(non_git.path()).is_inside_work_tree());
+    assert!(!svc(non_git.path()).is_inside_work_tree().unwrap());
 }
 
 #[test]
 fn special_state_normal() {
     let (_r, local) = setup();
-    let state = svc(local.path()).get_special_state();
+    let state = svc(local.path()).get_special_state().unwrap();
     assert!(!state.rebase && !state.merge && !state.detached());
     assert_eq!(state.current_branch, "main");
 }
@@ -145,7 +150,7 @@ fn special_state_detached() {
     let (_r, local) = setup();
     let hash = sh(&["git", "rev-parse", "HEAD"], local.path());
     sh(&["git", "checkout", &hash], local.path());
-    assert!(svc(local.path()).get_special_state().detached());
+    assert!(svc(local.path()).get_special_state().unwrap().detached());
 }
 
 #[test]

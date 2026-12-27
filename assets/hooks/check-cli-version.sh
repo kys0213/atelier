@@ -1,18 +1,31 @@
-#!/usr/bin/env bash
+#!/bin/sh
+# shellcheck shell=bash
 # check-cli-version.sh — SessionStart hook
 # 세션 시작 시 설치된 atelier CLI 버전이 활성 플러그인 버전과 일치하는지 확인합니다.
 #
 # 트리거: SessionStart (글로벌 등록 — atelier 설치 여부로 스스로 판단)
 # 동작:
-#   - atelier CLI 미설치 → exit 0 (무음 — atelier 미사용 환경 배려)
+#   - PATH 에 절대 경로 항목 없음, atelier CLI 나 bash 미설치 → exit 0 (무음 — atelier 미사용 환경 배려)
 #   - 설치 버전 < 플러그인 버전 → 업데이트 안내 한 줄 출력 후 exit 0
 #   - 최신/상위 버전 → exit 0 (무음)
 
-set -euo pipefail
+if [ "${1-}" != in-bash ]; then
+  # `.` 으로 읽지 못하면 sh 는 0 이 아닌 코드로 바로 끝난다. subshell 에서 먼저 읽어 원인만 stderr 에 남긴다.
+  ABSOLUTE_PATH="${0%/*}/../scripts/absolute-path.sh"
+  # shellcheck source=SCRIPTDIR/../scripts/absolute-path.sh
+  (. "$ABSOLUTE_PATH") || exit 0
+  # shellcheck source=SCRIPTDIR/../scripts/absolute-path.sh
+  . "$ABSOLUTE_PATH"
+  keep_absolute_path_entries || exit 0
 
-# atelier 미설치 환경은 가장 싼 builtin 검사로 먼저 가른다 — 이 hook 은 모든 세션에서
-# 실행되므로(미설치가 다수), plugin.json 파싱·stdin 처리 전에 즉시 종료한다.
-command -v atelier &> /dev/null || exit 0
+  # atelier 미설치 환경은 가장 싼 builtin 검사로 먼저 가른다 — 이 hook 은 모든 세션에서
+  # 실행되므로(미설치가 다수), plugin.json 파싱·stdin 처리 전에 즉시 종료한다.
+  command -v atelier > /dev/null 2>&1 || exit 0
+  command -v bash > /dev/null 2>&1 || exit 0
+  exec bash "$0" in-bash
+fi
+
+set -euo pipefail
 
 # stdin 소비 (SessionStart hook은 session info를 stdin으로 받음)
 cat > /dev/null

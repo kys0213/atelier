@@ -3,6 +3,7 @@ mod status_fake_claude;
 use predicates::prelude::*;
 use predicates::str::contains;
 use serde_json::{json, Value};
+use status_fake_claude::fake_command::{add_command, add_node_script, write_executable};
 use status_fake_claude::FakeClaude;
 use std::time::{Duration, Instant};
 
@@ -181,6 +182,26 @@ fn a_failing_claude_is_unverified() {
 }
 
 #[test]
+fn a_claude_whose_interpreter_is_missing_is_not_called_missing() {
+    let fake = FakeClaude::absent();
+    write_executable(&fake.program(), "#!/nonexistent/node\n");
+    assert_unverified(&fake, "`claude` 를 찾았지만 실행하지 못했습니다");
+    report(&fake)
+        .stdout(contains("해석기"))
+        .stdout(contains("찾지 못했습니다").not());
+}
+
+#[test]
+fn a_claude_that_lacks_a_command_points_at_path_not_at_claude() {
+    let fake = FakeClaude::absent();
+    let elsewhere = fake.create_dir("elsewhere");
+    add_command(&elsewhere.join("node"), "");
+    add_node_script(&fake.program(), &elsewhere);
+    assert_unverified(&fake, "종료 코드 127");
+    report(&fake).stdout(contains("`claude` 에 필요한 명령(예: `node`)"));
+}
+
+#[test]
 fn unknown_output_is_unverified() {
     assert_unverified(
         &FakeClaude::printing("No plugins installed."),
@@ -227,13 +248,15 @@ fn help_lists_the_command() {
         .stdout(contains("  status "));
 }
 
+const NOT_FOUND: &str = "PATH 에서 `claude` 를 찾지 못했습니다";
+const NO_ABSOLUTE_ENTRY: &str = "PATH 에 절대 경로 항목이 없어";
 const RELATIVE_PATHS: [&str; 5] = ["", ".", ":/nonexistent", "/nonexistent:", "bin"];
 
 fn plant_in_the_current_folder(fake: &FakeClaude, name: &str) {
     let work = fake.dir("work");
     std::fs::create_dir(work.join("bin")).unwrap();
     for program in [work.join(name), work.join("bin").join(name)] {
-        fake.add_script(&program, &format!(": > \"${{0%{name}}}ran\"\nprintf '[]'"));
+        add_command(&program, &format!(": > \"${{0%{name}}}ran\"\nprintf '[]'"));
     }
 }
 
@@ -247,12 +270,16 @@ fn a_claude_reached_through_a_relative_path_entry_is_not_run() {
     let fake = FakeClaude::absent();
     plant_in_the_current_folder(&fake, "claude");
     for path in RELATIVE_PATHS {
+        let reason = match path.contains("/nonexistent") {
+            true => NOT_FOUND,
+            false => NO_ABSOLUTE_ENTRY,
+        };
         fake.atelier()
             .env("PATH", path)
             .arg("status")
             .assert()
             .success()
-            .stdout(contains("PATH 에서 `claude` 를 찾지 못했습니다"));
+            .stdout(contains(reason));
         assert!(!planted_program_ran(&fake), "PATH={path:?}");
     }
 }
@@ -281,15 +308,15 @@ fn an_unset_path_finds_no_claude() {
         .arg("status")
         .assert()
         .success()
-        .stdout(contains("PATH 에서 `claude` 를 찾지 못했습니다"));
+        .stdout(contains(NOT_FOUND));
 }
 
 #[test]
 fn a_claude_script_does_not_get_its_interpreter_from_the_current_folder() {
     let fake = FakeClaude::absent();
     fake.set_output(&json!([plugin("0.68.0", "user")]).to_string());
-    fake.add_script(&fake.dir("bin/node"), "exec /bin/cat \"${0%/*}/../output\"");
-    fake.add_executable(&fake.program(), "#!/usr/bin/env node\n");
+    add_command(&fake.dir("bin/node"), "exec /bin/cat \"${0%/*}/../output\"");
+    add_node_script(&fake.program(), &fake.dir("bin"));
     plant_in_the_current_folder(&fake, "node");
     for path in RELATIVE_PATHS {
         let path = format!("{path}:{}", fake.dir("bin").display());
