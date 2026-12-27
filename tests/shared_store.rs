@@ -562,3 +562,17 @@ fn only_a_first_write_reports_a_new_file() {
     assert_eq!(update("octocat"), Some(fx.path()));
     assert_eq!(update("hubot"), None);
 }
+
+#[test]
+fn a_new_file_in_a_linked_folder_is_reported_at_the_asked_path() {
+    let shared = TempDir::new().unwrap();
+    let fx = Fixture::new();
+    symlink(shared.path(), fx.folder()).unwrap();
+
+    let updated = fx.document().update(SHORT, |document| {
+        document.insert("account".into(), "octocat".into());
+        Ok::<_, StoreError>(())
+    });
+
+    assert_eq!(updated.unwrap().created, Some(fx.path()));
+}
