@@ -579,6 +579,7 @@ fn a_refusal_names_the_overlap_to_fix_first() {
         "example-org/a",
         "example-org/b",
         "example-org/c",
+        "example-org/d",
     ];
     let refused = home.run(&add);
     assert_eq!(refused.code, 3);
