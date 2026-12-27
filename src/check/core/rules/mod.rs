@@ -10,7 +10,9 @@ use crate::sources::gh::GhError;
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 
-/// `unit` in the queries is the id that [`Rule::unit_id`] gives.
+/// `unit` in the queries is the id that [`Rule::unit_id`] gives. A panic in
+/// `scan` or `baseline` fails that unit only, and the rule is asked for the next
+/// one, so a rule changes nothing of its own there.
 pub trait CheckRule {
     fn rule(&self) -> Rule;
 

@@ -1,12 +1,12 @@
 use super::output::Output;
-use crate::check::core::engine::{Exit, LedgerError, Round};
+use crate::check::core::engine::{Exit, Round, RoundError};
 
 /// Tells what happened to the ledger and gives the exit code of the round.
 pub fn conclude(round: &Round, output: &mut Output) -> Exit {
     tell_saved(round, output);
     match &round.result {
         Ok(report) => Exit::of_round(&report.verdict),
-        Err(error) => tell_ledger_error(error, output),
+        Err(error) => tell_round_error(error, output),
     }
 }
 
@@ -22,7 +22,10 @@ pub fn tell_saved<T>(round: &Round<T>, output: &mut Output) {
     }
 }
 
-pub fn tell_ledger_error(error: &LedgerError, output: &mut Output) -> Exit {
+pub fn tell_round_error(error: &RoundError, output: &mut Output) -> Exit {
     output.say(&error.line());
-    Exit::LEDGER
+    match error {
+        RoundError::NoUnits => Exit::BAD_CONFIG,
+        RoundError::Store(_) | RoundError::Malformed { .. } => Exit::LEDGER,
+    }
 }

@@ -1,8 +1,8 @@
 use super::handout::{ack, due};
 use super::hints::hint;
 use super::job::JobChecks;
-use super::output::{guarded, Output};
-use super::round::{conclude, tell_ledger_error, tell_saved};
+use super::output::{guarded, hide_panic_messages, Output};
+use super::round::{conclude, tell_round_error, tell_saved};
 use super::session::{code_of, Session};
 use crate::check::core::engine::{AckResult, BaselineMark, Exit, MarkedUnit, Runner};
 use crate::check::core::rules::CheckRule;
@@ -84,6 +84,7 @@ where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
+    hide_panic_messages();
     let exit = guarded(
         &mut io::stdout().lock(),
         &mut io::stderr().lock(),
@@ -160,7 +161,7 @@ fn run(session: &Session, output: &mut Output) -> Exit {
 fn preview(session: &Session, output: &mut Output) -> Exit {
     let preview = match session.runner.preview() {
         Ok(preview) => preview,
-        Err(error) => return tell_ledger_error(&error, output),
+        Err(error) => return tell_round_error(&error, output),
     };
     let failures = &preview.report.failures;
     let mut answer = String::new();
@@ -201,7 +202,7 @@ fn baseline(session: &Session, output: &mut Output) -> Exit {
     tell_saved(&round, output);
     let marked = match round.result {
         Ok(marked) => marked,
-        Err(error) => return tell_ledger_error(&error, output),
+        Err(error) => return tell_round_error(&error, output),
     };
     if marked.is_empty() {
         output.answer(&format!(
