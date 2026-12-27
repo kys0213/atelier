@@ -41,11 +41,11 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = push ]; then
-            set -- push "--before=$BEFORE"
+            set -- push "--before=$BEFORE" --sha "$GITHUB_SHA"
           else
             set -- dispatch "--version=$VERSION" --ref "$GITHUB_REF"
           fi
-          python3 scripts/release/version.py "$@" --sha "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY"
+          python3 scripts/release/version.py "$@" --repo "$GITHUB_REPOSITORY"
 
   tag:
     needs: plan
@@ -57,6 +57,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          fetch-depth: 0
           persist-credentials: false
       - env:
           GH_TOKEN: ${{ github.token }}
@@ -138,6 +139,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          fetch-depth: 0
           persist-credentials: false
       - env:
           GH_TOKEN: ${{ github.token }}
