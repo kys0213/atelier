@@ -3,6 +3,7 @@ mod status_fake_claude;
 use predicates::prelude::*;
 use predicates::str::contains;
 use serde_json::{json, Value};
+use status_fake_claude::fake_command::{add_command, add_node_script};
 use status_fake_claude::FakeClaude;
 use std::time::{Duration, Instant};
 
@@ -233,7 +234,7 @@ fn plant_in_the_current_folder(fake: &FakeClaude, name: &str) {
     let work = fake.dir("work");
     std::fs::create_dir(work.join("bin")).unwrap();
     for program in [work.join(name), work.join("bin").join(name)] {
-        fake.add_script(&program, &format!(": > \"${{0%{name}}}ran\"\nprintf '[]'"));
+        add_command(&program, &format!(": > \"${{0%{name}}}ran\"\nprintf '[]'"));
     }
 }
 
@@ -288,8 +289,8 @@ fn an_unset_path_finds_no_claude() {
 fn a_claude_script_does_not_get_its_interpreter_from_the_current_folder() {
     let fake = FakeClaude::absent();
     fake.set_output(&json!([plugin("0.68.0", "user")]).to_string());
-    fake.add_script(&fake.dir("bin/node"), "exec /bin/cat \"${0%/*}/../output\"");
-    fake.add_executable(&fake.program(), "#!/usr/bin/env node\n");
+    add_command(&fake.dir("bin/node"), "exec /bin/cat \"${0%/*}/../output\"");
+    add_node_script(&fake.program(), &fake.dir("bin"));
     plant_in_the_current_folder(&fake, "node");
     for path in RELATIVE_PATHS {
         let path = format!("{path}:{}", fake.dir("bin").display());
