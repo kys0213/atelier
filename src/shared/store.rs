@@ -218,7 +218,8 @@ impl Document {
         }
         let corrupt = |e: serde_json::Error| Unusable::Corrupt(e.to_string());
         let document: Map<String, Value> = serde_json::from_slice(content).map_err(corrupt)?;
-        check_unique_keys(content).map_err(corrupt)?;
+        check_unique_keys(content)
+            .map_err(|e| Unusable::Corrupt(format!("{e}. 하나만 남기세요")))?;
         match document.get("schema").and_then(Value::as_u64) {
             None | Some(0) => Err(Unusable::NoSchema),
             Some(found) if found > self.schema => Err(Unusable::NewerSchema { found }),
@@ -309,7 +310,7 @@ impl<'de> Visitor<'de> for UniqueKeys {
         while let Some(key) = entries.next_key::<String>()? {
             if keys.contains(&key) {
                 return Err(A::Error::custom(format_args!(
-                    "객체 하나에 같은 key가 두 번 이상 있습니다. 하나만 남기세요: {key:?}"
+                    "객체 하나에 같은 key가 두 번 이상 있습니다: {key:?}"
                 )));
             }
             keys.insert(key);
