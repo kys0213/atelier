@@ -2,6 +2,7 @@ mod fake_command;
 
 use atelier::check::core::engine::{Class, Failure};
 use atelier::shared::clock::{Clock, Deadline, SystemClock};
+use atelier::shared::exec::OUTPUT_LIMIT;
 use atelier::sources::gh::{Gh, GhError, Issue};
 use fake_command::add_command;
 use serde_json::{json, Value};
@@ -13,7 +14,7 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 const REPO: &str = "example-org/app";
-const LIMITS: [usize; 3] = [1, 100, 1000];
+const LIMITS: [usize; 4] = [1, 100, 1000, 1001];
 
 /// Answers with `<state>-<limit>.json` beside the command, and keeps what it
 /// was given.
@@ -104,6 +105,7 @@ fn issue(number: u64) -> Value {
         "author": {"id": "x", "is_bot": false, "login": "octocat", "name": ""},
         "labels": [{"id": "y", "name": "bug", "description": "", "color": "fff"}],
         "createdAt": "2026-12-27T09:30:00Z",
+        "state": "OPEN",
     })
 }
 
@@ -127,13 +129,14 @@ fn open_issues_above_the_floor_come_newest_first() {
         author: "octocat".to_string(),
         labels: vec!["bug".to_string()],
         created_at: 1_798_363_800,
+        open: true,
     };
     assert_eq!(found[0], first);
     assert_eq!(numbers(found), [12, 11]);
     assert_eq!(
         fx.read("bin/gh.args"),
-        "issue\nlist\n--repo=github.com/example-org/app\n--state=open\n--limit=1000\n\
-         --json=number,url,title,author,labels,createdAt\n"
+        "issue\nlist\n--repo=github.com/example-org/app\n--state=open\n--limit=1001\n\
+         --json=number,url,title,author,labels,createdAt,state\n"
     );
 }
 
@@ -155,31 +158,43 @@ fn an_issue_that_moved_here_is_found_in_any_place() {
 }
 
 #[test]
-fn a_list_that_is_cut_before_the_floor_is_a_failure() {
+fn a_repo_with_more_than_1000_open_issues_is_a_failure() {
     for (count, floor, expected) in [
-        (999, 0, Ok(999)),
-        (1000, 0, Err(GhError::Truncated)),
-        (1000, 1000, Err(GhError::Truncated)),
-        (1000, 1001, Ok(999)),
+        (1000, 0, Ok(1000)),
+        (1000, 1500, Ok(500)),
+        (1001, 0, Err(GhError::TooManyIssues)),
+        (1001, 1500, Err(GhError::TooManyIssues)),
+        (1500, 1999, Err(GhError::TooManyIssues)),
     ] {
         let fx = Fixture::listing("open", &issues(2000, count));
         let found = fx.issues(floor).map(|issues| issues.len());
         assert_eq!(found, expected, "{count} {floor}");
+        assert!(fx.read("bin/gh.args").contains("\n--limit=1001\n"));
     }
     let moved_last = Fixture::listing("open", &with_moved(2000, 999, 2001, 999));
     assert_eq!(moved_last.issues(1500).map(|issues| issues.len()), Ok(501));
 }
 
 #[test]
-fn the_latest_issue_counts_closed_ones_and_is_0_without_issues() {
-    for (listed, latest) in [
-        (issues(42, 1), 42),
-        (vec![], 0),
-        (with_moved(42, 3, 43, 3), 43),
-        (with_moved(500, 300, 501, 300), 501),
+fn the_newest_issues_have_closed_ones_and_start_with_the_largest_number() {
+    let mut mixed = issues(7, 3);
+    mixed[1]["state"] = "CLOSED".into();
+    let fx = Fixture::listing("all", &mixed);
+    let newest = fx.gh().newest_issues(REPO, &ample()).unwrap();
+    let newest: Vec<_> = newest.iter().map(|it| (it.number, it.open)).collect();
+    assert_eq!(newest, [(7, true), (6, false), (5, true)]);
+
+    for (listed, latest, count) in [
+        (issues(42, 1), Some(42), 1),
+        (vec![], None, 0),
+        (with_moved(42, 3, 43, 3), Some(43), 4),
+        (with_moved(500, 300, 501, 300), Some(501), 301),
+        (issues(5000, 1500), Some(5000), 1000),
     ] {
         let fx = Fixture::listing("all", &listed);
-        assert_eq!(fx.gh().latest_issue(REPO, &ample()), Ok(latest));
+        let newest = numbers(fx.gh().newest_issues(REPO, &ample()).unwrap());
+        assert_eq!((newest.first().copied(), newest.len()), (latest, count));
+        assert!(fx.read("bin/gh.args").contains("\n--limit=1000\n"));
     }
 }
 
@@ -227,11 +242,12 @@ fn an_answer_in_another_form_is_a_failure() {
         "[".to_string(),
         json!([issue(2), issue(2)]).to_string(),
         json!([issue(2), issue(1), issue(2)]).to_string(),
-        json!(issues(2000, 1001)).to_string(),
+        json!(issues(2000, 1002)).to_string(),
         with("number", json!("42")),
         with("author", Value::Null),
         with("labels", json!([{}])),
         with("title", Value::Null),
+        with("state", json!("MERGED")),
     ];
     for time in [
         "2026-12-27",
@@ -243,7 +259,15 @@ fn an_answer_in_another_form_is_a_failure() {
     ] {
         answers.push(with("createdAt", time.into()));
     }
-    for field in ["number", "url", "title", "author", "labels", "createdAt"] {
+    for field in [
+        "number",
+        "url",
+        "title",
+        "author",
+        "labels",
+        "createdAt",
+        "state",
+    ] {
         let mut missing = issue(42);
         missing.as_object_mut().unwrap().remove(field);
         answers.push(json!([missing]).to_string());
@@ -302,8 +326,55 @@ fn failures_are_told_apart_by_the_first_signal_that_fits() {
             "GraphQL: API rate limit exceeded for user ID 1.",
             GhError::RateLimited,
         ),
-        (1, "GraphQL: some other rate limit", GhError::Unknown),
-        (1, "HTTP 502: Bad Gateway", GhError::ServerError),
+        (
+            1,
+            "GraphQL: API rate limit already exceeded for user ID 1.",
+            GhError::RateLimited,
+        ),
+        (
+            1,
+            "GraphQL: You have exceeded a secondary rate limit. Please wait a few minutes.",
+            GhError::RateLimited,
+        ),
+        (
+            1,
+            "HTTP 403: You have exceeded a secondary rate limit (https://api.github.com/graphql)",
+            GhError::RateLimited,
+        ),
+        (
+            1,
+            "HTTP 429: 429 Too Many Requests (https://api.github.com/graphql)",
+            GhError::RateLimited,
+        ),
+        (1, "HTTP 429 (https://api.github.com/graphql)", GhError::RateLimited),
+        (
+            1,
+            "HTTP 502: 502 Bad Gateway (https://api.github.com/graphql)",
+            GhError::ServerError,
+        ),
+        (1, "HTTP 504 (https://api.github.com/graphql)", GhError::ServerError),
+        (1, "unexpected EOF", GhError::Network),
+        (
+            1,
+            "read tcp 192.0.2.1:50000->192.0.2.2:443: read: connection reset by peer",
+            GhError::Network,
+        ),
+        (
+            1,
+            "stream error: stream ID 1; INTERNAL_ERROR; received from peer",
+            GhError::Network,
+        ),
+        (
+            1,
+            "http2: server sent GOAWAY and closed the connection; LastStreamID=1",
+            GhError::Network,
+        ),
+        (1, "http2: client connection lost", GhError::Network),
+        (
+            1,
+            "GraphQL: Could not resolve to a Repository with the name 'example-org/HTTP5'.",
+            GhError::RepoNotFound,
+        ),
         (1, "HTTP 403: Resource not accessible", GhError::Forbidden),
         (
             1,
@@ -320,7 +391,6 @@ fn failures_are_told_apart_by_the_first_signal_that_fits() {
             "the 'example-org/SAML' repository has disabled issues",
             GhError::IssuesDisabled,
         ),
-        (1, "HTTP 429: Too Many Requests", GhError::Unknown),
         (1, "something else", GhError::Unknown),
         (2, "", GhError::Unknown),
     ];
@@ -332,7 +402,9 @@ fn failures_are_told_apart_by_the_first_signal_that_fits() {
     }
     let killed = Fixture::new("kill -9 $$");
     assert_eq!(killed.issues(0), Err(GhError::Unknown));
-    let flooding = Fixture::new("exec yes");
+    let flooding = Fixture::new("cat \"$0.bytes\"");
+    let bytes = vec![b'x'; OUTPUT_LIMIT as usize + 1];
+    std::fs::write(flooding.at("bin/gh.bytes"), bytes).unwrap();
     assert_eq!(flooding.issues(0), Err(GhError::OutputTooLarge));
 }
 
@@ -386,8 +458,11 @@ fn a_call_ends_with_the_time_that_is_left() {
     let deadline = Deadline::after(budget, &clock);
     clock.elapsed.set(budget - Duration::from_millis(200));
     let sleeping = Fixture::new("exec sleep 60");
+    let started = Instant::now();
     let found = sleeping.gh().open_issues(REPO, 0, &deadline);
     assert_eq!(found, Err(GhError::TimedOut));
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(10), "{took:?}");
 
     clock.elapsed.set(budget);
     let fx = Fixture::listing("open", &issues(1, 1));
@@ -429,6 +504,7 @@ fn gh_does_not_see_variables_that_change_its_answer() {
         .env("GH_CONFIG_DIR", "/kept")
         .envs(removed.map(|name| (name, "changed")))
         .env("NO_COLOR", "")
+        .env("GH_TELEMETRY", "log")
         .status();
     assert!(asked.unwrap().success());
 
@@ -445,6 +521,7 @@ fn gh_does_not_see_variables_that_change_its_answer() {
         "GH_PROMPT_DISABLED=1",
         "GH_NO_UPDATE_NOTIFIER=1",
         "NO_COLOR=1",
+        "GH_TELEMETRY=false",
         "GH_CONFIG_DIR=/kept",
         &format!("PATH={}", fx.path().to_str().unwrap()),
     ] {
@@ -471,7 +548,7 @@ fn every_failure_has_its_code_and_class() {
         (GhError::Forbidden, "forbidden", fix),
         (GhError::IssuesDisabled, "issues_disabled", fix),
         (GhError::UnexpectedFormat, "unexpected_format", fix),
-        (GhError::Truncated, "truncated", fix),
+        (GhError::TooManyIssues, "too_many_issues", fix),
         (GhError::BudgetExhausted, "budget_exhausted", transient),
         (GhError::Unknown, "unknown", fix),
     ] {

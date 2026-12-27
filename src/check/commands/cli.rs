@@ -2,8 +2,8 @@ use super::guide::guide;
 use super::handout::{ack, due};
 use super::hints::hint;
 use super::job::{parse_job, JobChecks};
-use super::output::{guarded, Output};
-use super::round::{conclude, tell_ledger_error, tell_saved};
+use super::output::{guarded, hide_panic_messages, Output};
+use super::round::{conclude, tell_round_error, tell_saved};
 use super::session::{code_of, Session};
 use super::wake::RunCall;
 use crate::check::core::engine::{AckResult, BaselineMark, Exit, MarkedUnit, Runner};
@@ -21,6 +21,7 @@ use std::io;
     name = "check",
     version,
     about = "Find work without an AI agent (exit 0: work waits, 1: no change, 2 or more: failure)",
+    after_help = "Limits:\n  A GitHub repo with more than 1000 open issues is not supported in 1.0. It fails with too_many_issues, and the other repos are still checked.\n\nRemoving a repo from the settings:\n  Finish its waiting items first: the next run or baseline drops its records. After you add it back, `baseline` marks every open issue as seen, so look at those yourself.",
     arg_required_else_help = true
 )]
 struct Cli {
@@ -110,6 +111,7 @@ where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
+    hide_panic_messages();
     let mut call = None;
     let exit = guarded(
         &mut io::stdout().lock(),
@@ -199,6 +201,7 @@ fn run(session: &Session, output: &mut Output) -> Exit {
             report.failures.len()
         ));
         session.tell_failures(&report.failures, output);
+        session.tell_ongoing(output);
     }
     exit
 }
@@ -206,7 +209,7 @@ fn run(session: &Session, output: &mut Output) -> Exit {
 fn preview(session: &Session, output: &mut Output) -> Exit {
     let preview = match session.runner.preview() {
         Ok(preview) => preview,
-        Err(error) => return tell_ledger_error(&error, output),
+        Err(error) => return tell_round_error(&error, output),
     };
     let failures = &preview.report.failures;
     let mut answer = String::new();
@@ -235,11 +238,15 @@ fn describe(facts: &Map<String, Value>) -> Option<String> {
         return Some(url.to_string());
     }
     let (job, code) = (Job::parse(text("job")?)?, text("code")?);
-    let failed = match (text("rule"), text("failed_unit")) {
+    let unit = text("failed_unit");
+    let failed = match (text("rule"), unit) {
         (Some(rule), Some(unit)) => format!("{rule} {unit}"),
         _ => job.name().to_string(),
     };
-    Some(format!("{failed} ({code}): {}", hint(code, job)))
+    Some(format!(
+        "{failed} ({code}): {}",
+        hint(code, job, unit.unwrap_or_default())
+    ))
 }
 
 fn baseline(session: &Session, output: &mut Output) -> Exit {
@@ -247,7 +254,7 @@ fn baseline(session: &Session, output: &mut Output) -> Exit {
     tell_saved(&round, output);
     let marked = match round.result {
         Ok(marked) => marked,
-        Err(error) => return tell_ledger_error(&error, output),
+        Err(error) => return tell_round_error(&error, output),
     };
     if marked.is_empty() {
         output.answer(&format!(
@@ -286,8 +293,18 @@ fn baseline(session: &Session, output: &mut Output) -> Exit {
             }
         };
         let seen = unit.rule.describe_baseline(memo.as_ref());
-        let seen = seen.map(|seen| format!(" ({seen})")).unwrap_or_default();
+        let amount = marked.amount.clone();
+        let seen: Vec<_> = seen.into_iter().chain(amount).collect();
+        let seen = if seen.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", seen.join(", "))
+        };
         output.answer(&format!("{}: {done}{seen}\n", unit.label()));
     }
+    output.say(&format!(
+        "다음 `run`의 결과는 `atelier check preview {}`로 미리 볼 수 있습니다",
+        session.checks.job.name()
+    ));
     exit
 }

@@ -1,4 +1,4 @@
-use super::{item_key, CheckRule, ScanContext};
+use super::{item_key, CheckRule, Ongoing, ScanContext};
 use crate::check::core::engine::{
     Class, Condition, FailingUnit, Failure, Found, Ledger, Scan, ScopeId,
 };
@@ -7,6 +7,7 @@ use crate::config::core::key::Job;
 use crate::shared::store::Document;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::borrow::Borrow;
 
 const MINUTE: u64 = 60;
 const DAY: u64 = 24 * 60 * MINUTE;
@@ -66,12 +67,20 @@ impl CheckRule for HealthCheck {
         _unit: &str,
         _recorded: &[Map<String, Value>],
         _context: &ScanContext,
-    ) -> Result<Option<Value>, Failure> {
-        Ok(None)
+    ) -> Result<super::Seen, Failure> {
+        Ok(super::Seen {
+            memo: None,
+            amount: None,
+        })
     }
 
     fn describe_baseline(&self, _memo: Option<&Value>) -> Option<String> {
         None
+    }
+
+    fn ongoing(&self, now: u64) -> Vec<Ongoing> {
+        let jobs = self.jobs.iter();
+        jobs.flat_map(|watched| watched.ongoing(now)).collect()
     }
 }
 
@@ -89,6 +98,20 @@ impl WatchedJob {
                 .map_or(Seen::Unreadable, |ledger| Seen::Read(ledger.condition())),
             Err(_) => Seen::Unreadable,
         }
+    }
+
+    fn ongoing(&self, now: u64) -> Vec<Ongoing> {
+        let Seen::Read(condition) = self.look(now) else {
+            return Vec::new();
+        };
+        let failing = needing_help(condition.failing, &self.units, now);
+        failing
+            .map(|(unit, failing)| Ongoing {
+                job: self.job,
+                unit: unit.name.clone(),
+                failing,
+            })
+            .collect()
     }
 }
 
@@ -172,13 +195,26 @@ fn unclaimed(condition: &Condition, before: Option<Unclaimed>, now: u64) -> Opti
 }
 
 fn needs_help(unit: &FailingUnit, now: u64) -> bool {
-    match Class::of(&unit.code) {
+    match unit.class {
         Class::Fix => true,
         Class::Transient => {
             unit.consecutive >= TRANSIENT_ROUNDS
                 && now.saturating_sub(unit.since) >= TRANSIENT_LIMIT
         }
     }
+}
+
+/// The units in the settings with a failure that does not pass by itself.
+fn needing_help<F: Borrow<FailingUnit>>(
+    failing: impl IntoIterator<Item = F>,
+    units: &[WatchedUnit],
+    now: u64,
+) -> impl Iterator<Item = (&WatchedUnit, F)> {
+    failing.into_iter().filter_map(move |failing| {
+        let known: &FailingUnit = failing.borrow();
+        let unit = units.iter().find(|unit| unit.scope == known.scope)?;
+        needs_help(known, now).then_some((unit, failing))
+    })
 }
 
 fn judge(job: Job, units: &[WatchedUnit], seen: &Seen, memo: Option<&Value>, now: u64) -> Scan {
@@ -195,14 +231,12 @@ fn judge(job: Job, units: &[WatchedUnit], seen: &Seen, memo: Option<&Value>, now
             troubles.extend(began.map(|it| Trouble::of_job("round_unfinished", it.since)));
             let began = memo.items_unclaimed.iter();
             troubles.extend(began.map(|it| Trouble::of_job("items_unclaimed", it.since)));
-            let failing = condition.failing.iter();
-            let failing = failing.filter(|failing| needs_help(failing, now));
-            troubles.extend(failing.filter_map(|failing| {
-                Some(Trouble {
-                    unit: Some(units.iter().find(|unit| unit.scope == failing.scope)?),
-                    code: &failing.code,
-                    since: failing.since,
-                })
+            let failing = needing_help(&condition.failing, units, now);
+            troubles.extend(failing.map(|(unit, failing)| Trouble {
+                unit: Some(unit),
+                code: &failing.code,
+                class: failing.class,
+                since: failing.since,
             }));
         }
     }
@@ -217,6 +251,7 @@ struct Trouble<'a> {
     /// `None` when it is about the whole job.
     unit: Option<&'a WatchedUnit>,
     code: &'a str,
+    class: Class,
     since: u64,
 }
 
@@ -225,6 +260,7 @@ impl<'a> Trouble<'a> {
         Trouble {
             unit: None,
             code,
+            class: Class::Fix,
             since,
         }
     }
@@ -245,7 +281,7 @@ impl<'a> Trouble<'a> {
             ("rule", rule.into()),
             ("failed_unit", name.into()),
             ("code", self.code.into()),
-            ("class", Class::of(self.code).name().into()),
+            ("class", self.class.name().into()),
             ("since", self.since.into()),
             ("days", days.into()),
         ];

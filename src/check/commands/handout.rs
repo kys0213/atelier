@@ -1,7 +1,8 @@
 use super::output::Output;
-use super::round::{tell_ledger_error, tell_saved};
+use super::round::{tell_round_error, tell_saved};
 use super::session::{Session, Unit};
-use crate::check::core::engine::{AckResult, Acked, Class, Due, Exit, ScopeId};
+use crate::check::core::engine::{AckResult, Acked, Due, Exit, ScopeId};
+use crate::check::core::rules::Ongoing;
 use crate::shared::text::{escape_json, escape_unprintable};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -15,6 +16,7 @@ struct DueDocument<'a> {
     generated_at: u64,
     items: Vec<Item<'a>>,
     in_progress: usize,
+    lease_expired: usize,
     pending_remaining: usize,
     errors: Vec<UnitError<'a>>,
 }
@@ -44,18 +46,24 @@ struct UnitError<'a> {
 }
 
 pub fn due(session: &Session, output: &mut Output) -> Exit {
+    let ongoing = session.ongoing();
     let round = session.runner.claim();
     tell_saved(&round, output);
     match &round.result {
         Ok(due) => {
-            output.answer(&render(session.checks.job.name(), due, &session.units()));
+            output.answer(&render(
+                session.checks.job.name(),
+                due,
+                &ongoing,
+                &session.units(),
+            ));
             Exit::OK
         }
-        Err(error) => tell_ledger_error(error, output),
+        Err(error) => tell_round_error(error, output),
     }
 }
 
-fn render(job: &str, due: &Due, units: &[Unit]) -> String {
+fn render(job: &str, due: &Due, ongoing: &[Ongoing], units: &[Unit]) -> String {
     let items = due.items.iter().map(|item| Item {
         key: &item.key,
         rule: item.scope.rule().name(),
@@ -67,11 +75,14 @@ fn render(job: &str, due: &Due, units: &[Unit]) -> String {
         untrusted: &item.untrusted,
         truncated: &item.truncated,
     });
-    let errors = due.failing.iter().map(|failing| UnitError {
+    let own = due.failing.iter();
+    let own = own.map(|failing| (name(&failing.scope, units), failing));
+    let watched = ongoing.iter().map(|it| (it.unit.as_str(), &it.failing));
+    let errors = own.chain(watched).map(|(unit, failing)| UnitError {
         rule: failing.scope.rule().name(),
-        unit: name(&failing.scope, units),
+        unit,
         code: &failing.code,
-        class: Class::of(&failing.code).name(),
+        class: failing.class.name(),
         since: failing.since,
         consecutive: failing.consecutive,
     });
@@ -81,6 +92,7 @@ fn render(job: &str, due: &Due, units: &[Unit]) -> String {
         generated_at: due.at,
         items: items.collect(),
         in_progress: due.in_progress,
+        lease_expired: due.lease_expired,
         pending_remaining: due.pending_remaining,
         errors: errors.collect(),
     };
@@ -104,7 +116,7 @@ pub fn ack(
     tell_saved(&round, output);
     let acked = match &round.result {
         Ok(acked) => acked,
-        Err(error) => return tell_ledger_error(error, output),
+        Err(error) => return tell_round_error(error, output),
     };
     let mut answer = String::new();
     for (key, acked) in keys.iter().zip(acked) {

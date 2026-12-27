@@ -1,6 +1,8 @@
 //! The git reads the guards and `session push-check` need.
 
-use crate::git::core::repo_layout::nearest_repository;
+use crate::git::core::repo_layout::{
+    closed_part, nearest_repository, origin_head_problem, BrokenRef, Closed, OriginHeadProblem,
+};
 use crate::git::types::{Divergence, GitSpecialState};
 use crate::shared::shell::{exec, ExecOptions, ExecResult};
 use std::collections::HashMap;
@@ -17,8 +19,32 @@ pub trait OriginHeadWarmer {
 pub enum GitFailure {
     /// It was not found, could not start, or was killed. Holds the reason.
     NotRun(String),
-    /// It ran and refused to work with `repository`.
-    Refused { error: String, repository: PathBuf },
+    /// It did not accept the arguments. Holds the first line of its error and
+    /// what `git --version` said.
+    BadUsage {
+        error: String,
+        version: Option<String>,
+    },
+    Refused(Box<Refusal>),
+}
+
+/// git ran and refused to work with `repository`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub error: String,
+    pub repository: PathBuf,
+    pub cause: RefusalCause,
+}
+
+/// What was found without git.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefusalCause {
+    Closed(Closed),
+    /// The value of the variable git took the repository from.
+    GitDirVariable(String),
+    /// A file with the default branch of `origin`, or with where that branch is.
+    OriginHead(BrokenRef),
+    Unknown,
 }
 
 pub trait GitService {
@@ -67,6 +93,9 @@ pub fn create_git_service(cwd: Option<String>) -> RealGitService {
 /// What git ends with when it refuses to work, for example outside a repository.
 const GIT_FATAL: i32 = 128;
 
+/// What git ends with for an option it does not know.
+const GIT_USAGE: i32 = 129;
+
 /// git's answer when its search found nothing. A `.git` that leads nowhere gets
 /// a different answer.
 const NOTHING_FOUND: &str = "not a git repository (or any ";
@@ -107,25 +136,41 @@ impl RealGitService {
     }
 
     fn failure(&self, result: ExecResult) -> GitFailure {
-        if result.exit_code != GIT_FATAL {
-            return not_run(result);
+        match result.exit_code {
+            GIT_FATAL => {
+                let repository = self.repository().unwrap_or_else(|| self.folder());
+                GitFailure::Refused(Box::new(Refusal {
+                    cause: refusal_cause(&repository),
+                    error: result.stderr,
+                    repository,
+                }))
+            }
+            GIT_USAGE => GitFailure::BadUsage {
+                error: result.stderr.lines().next().unwrap_or_default().into(),
+                version: self.version(),
+            },
+            _ => not_run(result),
         }
-        GitFailure::Refused {
-            error: result.stderr,
-            repository: self.repository().unwrap_or_else(|| self.folder()),
-        }
+    }
+
+    fn version(&self) -> Option<String> {
+        let result = self.git(&["--version"]);
+        let version = result.stdout.strip_prefix("git version ")?;
+        (result.exit_code == 0).then(|| version.to_string())
     }
 
     /// The repository on disk, found without git.
     fn repository(&self) -> Option<PathBuf> {
-        if std::env::var_os("GIT_DIR").is_some() {
+        if git_dir_variable().is_some() {
             return Some(self.folder());
         }
         nearest_repository(&self.folder())
     }
 
     fn read_origin_head(&self) -> Result<Option<String>, GitFailure> {
-        let head = self.read_ref(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])?;
+        let head = self
+            .read_ref(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
+            .map_err(blame_origin_head)?;
         Ok(head
             .filter(|head| !head.is_empty())
             .map(|head| head.replace("refs/remotes/origin/", "")))
@@ -148,6 +193,31 @@ impl RealGitService {
             None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         }
     }
+}
+
+fn git_dir_variable() -> Option<String> {
+    std::env::var_os("GIT_DIR").map(|value| value.to_string_lossy().into())
+}
+
+fn refusal_cause(repository: &Path) -> RefusalCause {
+    match git_dir_variable() {
+        Some(value) => RefusalCause::GitDirVariable(value),
+        None => closed_part(repository).map_or(RefusalCause::Unknown, RefusalCause::Closed),
+    }
+}
+
+/// For a failed read of the default branch, which follows a read that worked.
+fn blame_origin_head(mut failure: GitFailure) -> GitFailure {
+    if let GitFailure::Refused(refusal) = &mut failure {
+        if refusal.cause == RefusalCause::Unknown {
+            refusal.cause = match origin_head_problem(&refusal.repository) {
+                Some(OriginHeadProblem::Closed(closed)) => RefusalCause::Closed(closed),
+                Some(OriginHeadProblem::Broken(file)) => RefusalCause::OriginHead(file),
+                None => RefusalCause::Unknown,
+            };
+        }
+    }
+    failure
 }
 
 fn not_run(result: ExecResult) -> GitFailure {
