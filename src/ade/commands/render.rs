@@ -265,6 +265,10 @@ pub fn repos(repos: &[String]) -> String {
     }
 }
 
+pub fn untold(error: &StoreError) -> String {
+    format!("실패: 설치 기록을 쓰지 못했습니다: {error}")
+}
+
 /// What the plan leaves to the user.
 pub fn standing(jobs: &[JobReport]) -> String {
     let told = jobs.iter().filter(|report| !report.events.is_empty());
@@ -328,7 +332,7 @@ fn event(event: &Event, report: &JobReport) -> String {
                 .to_string()
         }
         Event::TextUnexplained(id) => format!(
-            "새 글로 바꾸다 멈춘 프롬프트나 사전 확인이 옛 글도 새 글도 아닙니다. Orca가 다르게 저장했거나 직접 고쳤을 수 있어 글은 그대로 두고 꺼 두었습니다. 내용을 확인하세요. {}",
+            "새 글로 바꾼 프롬프트나 사전 확인이 옛 글도 새 글도 아닙니다. Orca가 다르게 저장했거나 직접 고쳤을 수 있어 글은 그대로 두고 꺼 두었습니다. 내용을 확인하세요. {}",
             turn_on(id)
         ),
         Event::LeftUntried => {
@@ -374,7 +378,7 @@ fn event(event: &Event, report: &JobReport) -> String {
             listed(ids)
         ),
         Event::StoredDifferently(id) => format!(
-            "Orca가 프롬프트나 사전 확인을 다르게 저장했거나 그 사이에 직접 고친 것이라 켜 두지 않습니다. 다시 실행하면 새 글로 바꿉니다. 지금 글을 쓰려면 내용을 확인하세요. {}",
+            "Orca가 새 자동화의 프롬프트나 사전 확인을 다르게 저장해서 켜지 않았습니다. 다시 실행하면 새 글로 바꿉니다. 지금 글을 쓰려면 내용을 확인하세요. {}",
             turn_on(id)
         ),
         Event::CreatedOn => "Orca가 새 자동화를 켜진 채로 만들었습니다. 시험하지 않은 것이라 껐습니다".to_string(),
@@ -406,6 +410,11 @@ fn event(event: &Event, report: &JobReport) -> String {
             ended(end)
         ),
         Event::NotTurnedOn(error) => format!("켜지 못했습니다{}", because(error.as_ref())),
+        Event::StartUnanswered { id, error } => format!(
+            "켜지 못했거나 아직 켜지는 중입니다{}. Orca에서 켜졌는지 확인하세요. {}",
+            because(error.as_ref()),
+            turn_on(id)
+        ),
         Event::TurnOnUnknown(error) => {
             format!("켜졌는지 확인하지 못했습니다: {}", orca_error(error))
         }

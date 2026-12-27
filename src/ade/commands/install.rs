@@ -148,7 +148,7 @@ fn install(call: &Call, ask: &mut dyn Ask, output: &mut Output) -> Result<i32, D
         }
         output.line("\n바꿀 것이 없습니다");
         output.print(&render::reports(&jobs));
-        return Ok(finish(&jobs, options, output));
+        return Ok(finish(&jobs, call, output));
     }
     let answer = match options.mode {
         Mode::Apply => Answer::Yes,
@@ -172,14 +172,21 @@ fn install(call: &Call, ask: &mut dyn Ask, output: &mut Output) -> Result<i32, D
     }
     output.line(&format!("\n{}", render::repos(&repos)));
     output.print(&render::reports(&applied.jobs));
-    Ok(finish(&applied.jobs, options, output))
+    Ok(finish(&applied.jobs, call, output))
 }
 
-fn finish(jobs: &[JobReport], options: &Options, output: &mut Output) -> i32 {
+fn finish(jobs: &[JobReport], call: &Call, output: &mut Output) -> i32 {
     if jobs.iter().all(JobReport::is_finished) {
         return OK;
     }
-    output.line(&again(options));
+    if jobs.iter().any(JobReport::is_to_repeat) {
+        output.line(&again(&call.options));
+    }
+    if !output.lost {
+        if let Err(error) = call.installer.told(jobs) {
+            output.line(&render::untold(&error));
+        }
+    }
     FAILED
 }
 

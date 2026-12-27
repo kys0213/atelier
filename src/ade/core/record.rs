@@ -34,7 +34,7 @@ pub struct Registration {
     written: Map<String, Value>,
     /// Digests of texts that were sent, when nothing shows what became of them.
     replacing: Map<String, Value>,
-    /// When it was about to be turned on, unless the end of that is known.
+    /// Since when it may be on without a record of a finished test.
     arming_at: Option<u64>,
     armed_at: Option<u64>,
 }
@@ -204,7 +204,7 @@ impl Registration {
         self.arming_at.is_some() && !self.is_armed()
     }
 
-    /// Before it is turned on.
+    /// Before it is turned on, or tested while it is on.
     pub fn begin_arming(&mut self, at: u64) {
         self.arming_at = Some(at);
     }
@@ -212,6 +212,11 @@ impl Registration {
     pub fn arm(&mut self, at: u64) {
         self.arming_at = None;
         self.armed_at = Some(at);
+    }
+
+    /// The user knows that it may be off, and decides about that from now on.
+    pub fn leave_to_user(&mut self) {
+        self.armed_at = self.armed_at.or(self.arming_at.take());
     }
 
     /// Lets a later install arm it again.
