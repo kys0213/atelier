@@ -88,7 +88,10 @@ fn a_repo_that_atelier_fails_to_read_is_told_while_the_others_are_read() {
 
     let preview = home.run(&["preview", "health"]).stdout;
     let line = preview.lines().find(|line| line.contains("internal_error"));
-    assert!(line.unwrap().contains("atelier --version"), "{preview}");
+    let line = line.unwrap();
+    for part in ["atelier --version", "저장소 이름과 이슈의 글은 적지 마세요"] {
+        assert!(line.contains(part), "{line}");
+    }
 
     for added in [1, 0] {
         let run = home.run(&["run", "health"]);
