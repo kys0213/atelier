@@ -33,6 +33,17 @@ impl Problem {
     fn is_same(&self, other: &Problem) -> bool {
         match (self, other) {
             (Problem::BadValue { key, .. }, Problem::BadValue { key: other, .. }) => key == other,
+            (
+                Problem::Overlap { jobs, rule, unit },
+                Problem::Overlap {
+                    jobs: other_jobs,
+                    rule: other_rule,
+                    unit: other,
+                },
+            ) => {
+                (jobs, rule) == (other_jobs, other_rule)
+                    && rule.unit_id(unit) == rule.unit_id(other)
+            }
             _ => self == other,
         }
     }

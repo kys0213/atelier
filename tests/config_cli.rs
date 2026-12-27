@@ -458,6 +458,21 @@ fn two_jobs_with_one_rule_conflict_only_once_there_is_a_unit() {
 }
 
 #[test]
+fn another_spelling_of_a_repo_is_not_another_overlap() {
+    let home = Home::with_config(json!({
+        "schema": 1, "repos": ["example-org/app"],
+        "jobs": {"health": {"checks": ["health", "new"]}}
+    }));
+    let respelled = home.run(&["set", "repos", "Example-Org/App"]);
+    assert_eq!(respelled.code, 0, "{}", respelled.stderr);
+    assert!(respelled.stderr.contains("(Example-Org/App)"));
+    assert_eq!(home.json()["repos"], json!(["Example-Org/App"]));
+
+    assert_eq!(home.code(&["set", "repos", "example-org/other"]), 3);
+    assert_eq!(home.json()["repos"], json!(["Example-Org/App"]));
+}
+
+#[test]
 fn unknown_checks_that_a_write_removes_are_named() {
     for args in [
         &["set", "jobs.intake.checks", "new"][..],
