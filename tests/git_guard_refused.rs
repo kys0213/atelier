@@ -4,6 +4,8 @@ mod fake_command;
 
 use fake_command::add_command;
 use serde_json::json;
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -80,6 +82,13 @@ impl Machine {
         assert!(status.success(), "{script}");
     }
 
+    /// `false` when the mode keeps nothing from this user, which is root.
+    fn close(&self, rel: &str, mode: u32) -> bool {
+        std::fs::set_permissions(self.at(rel), Permissions::from_mode(mode)).unwrap();
+        let id = Command::new("/usr/bin/id").arg("-u").output().unwrap();
+        id.stdout != b"0\n"
+    }
+
     fn repository(&self, name: &str) {
         std::fs::create_dir_all(self.at(name).join("sub")).unwrap();
         self.sh(
@@ -122,6 +131,12 @@ impl Machine {
         }
     }
 
+    fn message(&self, project: &str) -> String {
+        let output = self.guard(TARGETS[0], project);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        String::from_utf8(output.stderr).unwrap()
+    }
+
     fn assert_allowed(&self, project: &str) {
         for target in TARGETS {
             let output = self.guard(target, project);
@@ -131,12 +146,11 @@ impl Machine {
 }
 
 /// The command the message tells to paste.
-fn suggested_command(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr)
+fn suggested_command(message: &str) -> &str {
+    message
         .lines()
-        .find_map(|line| line.strip_prefix("  git config "))
-        .map(|rest| format!("git config {rest}"))
-        .unwrap()
+        .find_map(|line| line.strip_prefix("  "))
+        .unwrap_or_else(|| panic!("no command in {message}"))
 }
 
 #[test]
@@ -169,9 +183,9 @@ fn the_suggested_command_registers_only_that_folder() {
         machine.repository(name);
     }
     let name = "it's a \"repo\" $HOME `x`";
-    let command = suggested_command(&machine.guard(TARGETS[0], &format!("{name}/sub")));
+    let message = machine.message(&format!("{name}/sub"));
 
-    machine.sh(&command, &machine.at("plain"));
+    machine.sh(suggested_command(&message), &machine.at("plain"));
 
     machine.assert_allowed(name);
     machine.assert_blocked("other", &["dubious ownership"]);
@@ -243,6 +257,133 @@ fn a_repository_git_no_longer_recognizes_is_blocked() {
 }
 
 #[test]
+fn a_damaged_repository_is_backed_up_before_anything_else() {
+    let machine = Machine::new();
+    std::fs::remove_file(machine.at("repo/.git/HEAD")).unwrap();
+    let message = machine.message("repo/sub");
+    let at = |part: &str| message.find(part).unwrap_or_else(|| panic!("{message}"));
+    assert!(at("손상") < at("push 하지 않은") && at("push 하지 않은") < at("복사"));
+    assert!(at("복사") < at("다시 받으세요"), "{message}");
+    assert!(!message.contains("지우고") && !message.contains("`.git` 을 지우"));
+    assert!(!message.contains("chmod") && !message.contains("chown"));
+
+    std::fs::rename(machine.at("repo/.git"), machine.at("repo/.git.bak")).unwrap();
+    machine.assert_allowed("repo/sub");
+}
+
+/// Closes `part`, and expects `command` in the message to open it again.
+fn assert_opened_by(project: &str, part: &str, mode: u32, command: &str) {
+    assert_opened_after("true", project, part, mode, command);
+}
+
+fn assert_opened_after(setup: &str, project: &str, part: &str, mode: u32, command: &str) {
+    let machine = Machine::new();
+    machine.sh("git pack-refs", &machine.at("repo"));
+    machine.sh(setup, &machine.at("repo"));
+    machine.sh("git worktree add -q ../wt -b wt", &machine.at("repo"));
+    if !machine.close(part, mode) {
+        eprintln!("skipped: root reads {part} whatever its mode");
+        return;
+    }
+    let closed = machine.at(part).display().to_string();
+    let message = machine.message(project);
+    for part in [&closed, "권한", "지우거나 다시 받지 마세요"] {
+        assert!(message.contains(part), "no {part:?} in {message}");
+    }
+    assert!(!message.contains("손상"), "{message}");
+    let command = command.replace('@', machine.root.to_str().unwrap());
+    assert_eq!(suggested_command(&message), command, "{part}");
+
+    machine.sh(&command, &machine.at("plain"));
+
+    machine.assert_allowed(project);
+}
+
+#[test]
+fn a_git_folder_without_permission_is_opened_by_the_suggested_command() {
+    for (part, mode) in [
+        ("repo/.git", 0o000),
+        ("repo/.git", 0o600),
+        ("repo/.git/HEAD", 0o000),
+        ("repo/.git/config", 0o200),
+        ("repo/.git/objects", 0o000),
+        ("repo/.git/refs", 0o600),
+        ("repo/.git/packed-refs", 0o000),
+    ] {
+        assert_opened_by("repo/sub", part, mode, "chmod -R u+rwX '@/repo/.git'");
+    }
+}
+
+#[test]
+fn a_worktree_names_the_closed_part_of_its_repository() {
+    let whole = "chmod -R u+rwX '@/repo/.git'";
+    for (part, command) in [
+        ("repo/.git", whole),
+        ("repo/.git/worktrees", whole),
+        ("repo/.git/worktrees/wt", whole),
+        ("repo/.git/refs", whole),
+        ("repo", "chmod u+rwX '@/repo'"),
+        ("wt/.git", "chmod -R u+rwX '@/wt/.git'"),
+    ] {
+        assert_opened_by("wt", part, 0o000, command);
+    }
+}
+
+#[test]
+fn a_closed_folder_with_an_unprintable_name_gets_no_command() {
+    let machine = Machine::new();
+    machine.repository("new\nline");
+    if machine.close("new\nline/.git", 0) {
+        let message = machine.message("new\nline");
+        assert!(message.contains("권한") && !message.contains("\n  "));
+        machine.close("new\nline/.git", 0o700);
+    }
+}
+
+const ORIGIN: &str = "repo/.git/refs/remotes/origin";
+
+#[test]
+fn a_broken_file_about_the_default_branch_is_removed_by_the_suggested_command() {
+    let machine = Machine::new();
+    machine.sh("git worktree add -q ../wt -b wt", &machine.at("repo"));
+    let on_main = "ref: refs/remotes/origin/main\n";
+    for (head, main, broken) in [
+        ("garbage\n", None, "HEAD"),
+        ("", None, "HEAD"),
+        ("ref: refs/remotes/origin/../../../config\n", None, "HEAD"),
+        (on_main, Some("garbage\n"), "main"),
+    ] {
+        for project in ["repo/sub", "wt"] {
+            std::fs::write(machine.at(ORIGIN).join("HEAD"), head).unwrap();
+            if let Some(main) = main {
+                std::fs::write(machine.at(ORIGIN).join("main"), main).unwrap();
+            }
+            let command = format!("rm '{}'", machine.at(ORIGIN).join(broken).display());
+            let message = machine.message(project);
+            assert_eq!(suggested_command(&message), command, "{message}");
+            assert!(message.contains("git remote set-head origin --auto"));
+            machine.sh(&command, &machine.at("plain"));
+            machine.assert_allowed(project);
+        }
+    }
+}
+
+#[test]
+fn a_closed_file_about_the_default_branch_is_opened_and_not_removed() {
+    for part in ["", "/HEAD", "/main"] {
+        let part = format!("{ORIGIN}{part}");
+        let set_head = "git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main";
+        assert_opened_after(
+            set_head,
+            "repo/sub",
+            &part,
+            0o000,
+            "chmod -R u+rwX '@/repo/.git'",
+        );
+    }
+}
+
+#[test]
 fn a_repository_reached_through_a_link_is_blocked() {
     let machine = Machine::new();
     std::fs::write(machine.at("repo/.git/config"), BROKEN).unwrap();
@@ -253,7 +394,8 @@ fn a_repository_reached_through_a_link_is_blocked() {
 #[test]
 fn a_git_dir_variable_that_leads_nowhere_is_blocked() {
     let machine = Machine::with(("GIT_DIR", "/nonexistent"));
-    machine.assert_blocked("plain", &["/nonexistent"]);
+    machine.assert_blocked("plain", &["GIT_DIR=/nonexistent", "unset GIT_DIR"]);
+    assert!(!machine.message("repo").contains("worktree repair"));
 }
 
 #[test]

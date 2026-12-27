@@ -1,6 +1,8 @@
 use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use crate::shared::access::{is_denied, user_id, Access};
 use crate::shared::path::normalize;
 
 /// A relative `path` is anchored at `base`, not the process cwd: the guard runs
@@ -60,20 +62,23 @@ pub fn find_repo_root(path: &Path) -> Option<PathBuf> {
 /// one with a `.git` entry, or a bare repository. Whether it is intact does not
 /// matter, and an entry that cannot be looked up counts as present.
 pub(crate) fn nearest_repository(folder: &Path) -> Option<PathBuf> {
-    let present = |path: PathBuf| match std::fs::symlink_metadata(path) {
-        Ok(_) => true,
-        Err(e) => !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
-    };
     let is_bare = |dir: &Path| {
         ["HEAD", "objects", "refs"]
             .iter()
-            .all(|name| present(dir.join(name)))
+            .all(|name| is_present(&dir.join(name)))
     };
     let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
     folder
         .ancestors()
-        .find(|dir| present(dir.join(".git")) || is_bare(dir))
+        .find(|dir| is_present(&dir.join(".git")) || is_bare(dir))
         .map(Path::to_path_buf)
+}
+
+fn is_present(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(e) => !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
+    }
 }
 
 pub(crate) fn is_under(base: &Path, path: &Path) -> bool {
@@ -81,11 +86,12 @@ pub(crate) fn is_under(base: &Path, path: &Path) -> bool {
         .is_ok_and(|rel| !rel.starts_with(".."))
 }
 
-/// The git common directory of the repository checked out at `root`, read from
-/// plain files: `.git/` itself for a main checkout, the `commondir` (or the
-/// `<common>/worktrees/<name>` layout) behind a linked worktree's `.git` file.
-fn common_git_dir(root: &Path) -> Option<PathBuf> {
-    let canonical = |p: PathBuf| std::fs::canonicalize(&p).unwrap_or(p);
+fn canonical(path: PathBuf) -> PathBuf {
+    std::fs::canonicalize(&path).unwrap_or(path)
+}
+
+/// `.git/` itself for a main checkout, or the folder a `.git` file names.
+fn own_git_dir(root: &Path) -> Option<PathBuf> {
     let dot_git = root.join(".git");
     if dot_git.is_dir() {
         return Some(canonical(dot_git));
@@ -95,9 +101,14 @@ fn common_git_dir(root: &Path) -> Option<PathBuf> {
         .lines()
         .find_map(|line| line.strip_prefix("gitdir:"))?
         .trim();
-    let gitdir = resolve_against(root, gitdir);
+    Some(canonical(resolve_against(root, gitdir)))
+}
+
+/// The folder that the worktree with the git folder `gitdir` shares with the
+/// others, from its `commondir` or the `<common>/worktrees/<name>` layout.
+fn shared_git_dir(gitdir: &Path) -> Option<PathBuf> {
     let common = match std::fs::read_to_string(gitdir.join("commondir")) {
-        Ok(rel) => resolve_against(&gitdir, rel.trim()),
+        Ok(rel) => resolve_against(gitdir, rel.trim()),
         Err(_) => {
             let worktrees = gitdir.parent()?;
             if worktrees.file_name()? != "worktrees" {
@@ -109,6 +120,146 @@ fn common_git_dir(root: &Path) -> Option<PathBuf> {
     Some(canonical(common))
 }
 
+/// The git common directory of the repository checked out at `root`.
+fn common_git_dir(root: &Path) -> Option<PathBuf> {
+    if root.join(".git").is_dir() {
+        return own_git_dir(root);
+    }
+    shared_git_dir(&own_git_dir(root)?)
+}
+
+/// The git folder of `repository` alone and the one its worktrees share, which
+/// are the same without worktrees. A bare repository is its own git folder.
+fn git_dirs(repository: &Path) -> (PathBuf, PathBuf) {
+    let dot_git = repository.join(".git");
+    let own = match own_git_dir(repository) {
+        Some(own) => own,
+        None if is_present(&dot_git) => dot_git,
+        None => repository.to_path_buf(),
+    };
+    let common = common_git_dir(repository).unwrap_or_else(|| own.clone());
+    (own, common)
+}
+
+/// Why this user cannot reach a file git needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Denial {
+    /// The user owns it, and its mode leaves the owner out.
+    Mode,
+    OtherOwner,
+    /// Neither, such as an access list.
+    Other,
+}
+
+/// The first file or folder on the way to a repository's data that is closed to
+/// this user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Closed {
+    pub path: PathBuf,
+    /// The git folder around `path`, when it is in one.
+    pub git_dir: Option<PathBuf>,
+    pub denial: Denial,
+}
+
+pub(crate) fn closed_part(repository: &Path) -> Option<Closed> {
+    let dot_git = repository.join(".git");
+    let entry_access = if dot_git.is_dir() {
+        Access::Exists
+    } else {
+        Access::Read
+    };
+    let dirs = git_dirs(repository);
+    let (own, common) = &dirs;
+    closed_among(
+        &[
+            (dot_git, entry_access),
+            (own.join("HEAD"), Access::Read),
+            (common.join("config"), Access::Read),
+            (common.join("packed-refs"), Access::Read),
+            (common.join("objects"), Access::Execute),
+            (common.join("refs"), Access::Execute),
+        ],
+        &dirs,
+    )
+}
+
+/// What keeps git from telling the default branch of `origin` in a repository
+/// it can read otherwise.
+pub(crate) enum OriginHeadProblem {
+    Closed(Closed),
+    /// The file does not hold what git writes there.
+    Broken(PathBuf),
+}
+
+pub(crate) fn origin_head_problem(repository: &Path) -> Option<OriginHeadProblem> {
+    let dirs = git_dirs(repository);
+    let refs = dirs.1.join("refs/remotes/origin");
+    let head = refs.join("HEAD");
+    let mut files = vec![(head.clone(), Access::Read)];
+    if let Some(closed) = closed_among(&files, &dirs) {
+        return Some(OriginHeadProblem::Closed(closed));
+    }
+    let text = std::fs::read(&head).ok()?;
+    let text = String::from_utf8_lossy(&text);
+    let named = text
+        .strip_prefix("ref: refs/remotes/origin/")
+        .map(|name| normalize(&refs.join(name.trim())))
+        .filter(|file| file.starts_with(&refs) && *file != refs);
+    let Some(named) = named else {
+        return Some(OriginHeadProblem::Broken(head));
+    };
+    files.push((named.clone(), Access::Read));
+    if let Some(closed) = closed_among(&files, &dirs) {
+        return Some(OriginHeadProblem::Closed(closed));
+    }
+    let id = std::fs::read(&named).ok()?;
+    let is_id = id.len() >= 40 && id.trim_ascii_end().iter().all(u8::is_ascii_hexdigit);
+    (!is_id).then_some(OriginHeadProblem::Broken(named))
+}
+
+fn closed_among(
+    needed: &[(PathBuf, Access)],
+    (own, common): &(PathBuf, PathBuf),
+) -> Option<Closed> {
+    let (path, access) = needed
+        .iter()
+        .find_map(|(path, access)| first_closed(path, *access))?;
+    let git_dir = [common, own].into_iter().find(|dir| path.starts_with(dir));
+    Some(Closed {
+        denial: denial(&path, access),
+        git_dir: git_dir.cloned(),
+        path,
+    })
+}
+
+fn first_closed(path: &Path, access: Access) -> Option<(PathBuf, Access)> {
+    if !is_denied(path, access) {
+        return None;
+    }
+    let mut folders: Vec<&Path> = path.ancestors().skip(1).collect();
+    folders.reverse();
+    let folder = folders
+        .into_iter()
+        .find(|folder| is_denied(folder, Access::Execute));
+    Some(match folder {
+        Some(folder) => (folder.to_path_buf(), Access::Execute),
+        None => (path.to_path_buf(), access),
+    })
+}
+
+fn denial(path: &Path, access: Access) -> Denial {
+    let owner_bit = match access {
+        Access::Exists => 0,
+        Access::Read => 0o400,
+        Access::Execute => 0o100,
+    };
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.uid() != user_id() => Denial::OtherOwner,
+        Ok(meta) if meta.mode() & owner_bit != owner_bit => Denial::Mode,
+        _ => Denial::Other,
+    }
+}
+
 pub(crate) fn same_repository(root: &Path, project_root: Option<&Path>) -> bool {
     let Some(project_root) = project_root else {
         return false;
@@ -116,5 +267,24 @@ pub(crate) fn same_repository(root: &Path, project_root: Option<&Path>) -> bool 
     match (common_git_dir(root), common_git_dir(project_root)) {
         (Some(a), Some(b)) => a == b,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_folder_that_cannot_be_looked_into_may_be_a_repository() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let closed = folder.path().canonicalize().unwrap().join("closed");
+        std::fs::create_dir(&closed).unwrap();
+        assert_ne!(nearest_repository(&closed).as_ref(), Some(&closed));
+        std::fs::set_permissions(&closed, Permissions::from_mode(0o000)).unwrap();
+        let is_root = user_id() == 0;
+        let found = nearest_repository(&closed);
+        assert_eq!(found.as_ref() == Some(&closed), !is_root);
     }
 }
