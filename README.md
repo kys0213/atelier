@@ -34,7 +34,7 @@ cargo build --release --locked
 | `assets/` | 코딩 에이전트가 읽는 산출물: 스킬, 커맨드, hook, 규칙, 템플릿, output style 과 그 테스트. 설명은 [`assets/README.md`](assets/README.md) |
 | `spec/` | 제품의 정책 |
 | `plans/` | 작성 시점의 설계 기록 |
-| `scripts/` | 문서와 고지를 검사하는 스크립트 |
+| `scripts/` | 문서와 고지를 검사하고 릴리즈를 만드는 스크립트 |
 
 ## 검사
 
@@ -51,7 +51,34 @@ bash scripts/check-decision-graph.sh
 bash scripts/check-small-work-threshold.sh
 python3 scripts/third-party-licenses.py --check
 python3 scripts/test_third_party_licenses.py
+python3 scripts/release/test_release.py
 ```
+
+`scripts/release/` 에는 Python 3.12 이상이 필요해요.
+
+## 릴리즈
+
+배포할 때만 `release/<버전>` 브랜치를 만들어요. 그 PR 을 main 에 병합하면 배포되고, 버전이 그대로이거나 낮아지는 병합은 배포하지 않아요. 태그와 릴리즈를 손으로 만들지 않아요.
+
+1. 이 저장소의 최신 main 에서 `release/<버전>` 브랜치를 만들어요. fork 의 브랜치는 버전을 바꿀 수 없어요.
+2. `Cargo.toml` 의 `version` 을 올리고 `cargo update --workspace` 로 `Cargo.lock` 을 맞춰요. 버전은 `X.Y.Z` 나 `X.Y.Z-rc.N` 이고, 이미 있는 모든 `v*` 태그보다 높아야 해요.
+3. 이 두 파일만 바꾼 PR 을 `chore(release): <버전>` 타이틀로 main 에 열어요. 브랜치, 타이틀, `Cargo.toml` 의 버전이 모두 같아야 해요.
+4. `version` 검사와 두 대상의 빌드가 통과했는지 보고 squash 로 병합한 뒤 브랜치를 지워요. 여러 커밋을 rebase 로 병합하면 실패한 배포를 직접 실행으로 이어 가지 못할 수 있어요.
+5. Release workflow 가 태그를 만들고, 빌드하고, 자산을 모두 검증한 뒤 공개해요. rc 는 prerelease 로 공개해요.
+
+### 실패한 배포 이어 가기
+
+먼저 Actions 에서 실패한 job 을 다시 실행해요. 실행이 없거나 다시 실행할 수 없으면 main 에서 Release workflow 를 그 버전으로 직접 실행해요. 이미 공개한 버전은 바꾸지 않아요. 직접 실행은 아래를 모두 만족할 때만 돼요.
+
+- 이 저장소의 `release/<버전>` 브랜치에서 main 으로 연 PR 이 병합됐어요. 마지막으로 병합된 PR 의 커밋을 배포하고, 그 뒤에 병합된 변경은 넣지 않아요.
+- 그 커밋이 바로 앞의 main 보다 버전을 올렸어요.
+- `v<버전>` 태그가 있으면 그 커밋에 있어요. 없으면 main 의 버전이 아직 그 버전이에요.
+
+### 되돌리기
+
+버전 PR 을 되돌리는 PR 은 병합해도 배포하지 않고, 이미 공개한 릴리즈도 지우지 않아요. GitHub 의 Revert 버튼이 만든 PR 을 그대로 써도 돼요. 이 저장소의 브랜치에서 main 으로 열고, `Cargo.toml` 과 `Cargo.lock` 만 바꾸고, `release/` 브랜치와 `chore(release):` 타이틀은 쓰지 않아요.
+
+되돌린 버전을 다시 배포하려면 `release/<버전>` 브랜치로 PR 을 새로 열어요. `v<버전>` 태그가 이미 있으면 그 버전은 다시 쓸 수 없으니 더 높은 버전을 써요.
 
 ## 라이선스
 
