@@ -41,10 +41,11 @@ beforeEach(() => {
   script = join(plugin, 'scripts/ensure-binary.sh')
   built = join(plugin, 'cli/target/release/atelier')
 
-  for (const file of ['scripts/ensure-binary.sh', '.claude-plugin/plugin.json']) {
+  for (const file of ['scripts/ensure-binary.sh', 'scripts/absolute-path.sh', '.claude-plugin/plugin.json']) {
     mkdirSync(dirname(join(plugin, file)), { recursive: true })
     copyFileSync(join(PLUGIN_SRC, file), join(plugin, file))
   }
+  mkdirSync(join(plugin, 'cli'))
   mkdirSync(home)
   mkdirSync(fakeBin)
   cargoBuilds(versionScript(PLUGIN_VERSION))
@@ -78,12 +79,12 @@ function failingCommand(name, body = '') {
   executable(join(fakeBin, name), `#!/bin/sh\n${body}\nexit 1\n`)
 }
 
-function ensureBinary() {
+function ensureBinary({ cwd = root, path = `${fakeBin}:${SYSTEM_PATH}` } = {}) {
   assert.ok(realpathSync(home).startsWith(realpathSync(tmpdir()) + sep), `HOME is not temporary: ${home}`)
-  const run = spawnSync('/bin/bash', [script], {
-    cwd: root,
+  const run = spawnSync(script, [], {
+    cwd,
     encoding: 'utf8',
-    env: { HOME: home, PATH: `${fakeBin}:${SYSTEM_PATH}` },
+    env: { HOME: home, PATH: path },
   })
   return { code: run.status, output: `${run.stdout}${run.stderr}` }
 }
@@ -142,6 +143,28 @@ describe('ensure-binary.sh with the install directory missing from PATH', () => 
   })
 })
 
+describe('ensure-binary.sh of an older plugin', () => {
+  beforeEach(() => writeFileSync(join(root, 'plugin/.claude-plugin/plugin.json'), '{"version": "0.68.1"}'))
+
+  for (const version of ['1.0.0', '1.0.0-rc.1']) {
+    for (const [place, path] of [
+      ['on', () => `${installDir}:${fakeBin}:${SYSTEM_PATH}`],
+      ['missing from', () => `${fakeBin}:${SYSTEM_PATH}`],
+    ]) {
+      test(`neither builds nor replaces ${version} with the install directory ${place} PATH`, () => {
+        executable(installed, versionScript(version))
+
+        const r = ensureBinary({ path: path() })
+
+        assert.equal(r.code, 0, r.output)
+        assert.equal(r.output, `atelier CLI is up to date (v${version}).\n`)
+        assert.equal(existsSync(built), false)
+        assert.equal(readFileSync(installed, 'utf8'), versionScript(version))
+      })
+    }
+  }
+})
+
 describe('ensure-binary.sh when the replacement fails', () => {
   beforeEach(() => executable(installed, versionScript(LOWER)))
 
@@ -176,4 +199,45 @@ describe('ensure-binary.sh when the replacement fails', () => {
 
     assertOldBinaryOnly(ensureBinary())
   })
+})
+
+describe('ensure-binary.sh started in a folder that holds its own commands', () => {
+  let repo
+  let planted
+
+  beforeEach(() => {
+    repo = join(root, 'repo')
+    planted = join(root, 'planted')
+    for (const name of ['awk', 'bash', 'cargo', 'chmod', 'cp', 'dirname', 'grep', 'head', 'mkdir', 'mktemp', 'mv', 'rm', 'rustc', 'sed']) {
+      executable(join(repo, name), `#!/bin/sh\necho ${name} >> "${planted}"\n`)
+    }
+  })
+
+  for (const prefix of ['.:', ':']) {
+    test(`builds with the trusted cargo and rustc when PATH starts with "${prefix}"`, () => {
+      const compiled = join(root, 'compiled')
+      executable(join(fakeBin, 'rustc'), `#!/bin/sh\necho "$PATH" > "${compiled}"\n`)
+      const cargo = readFileSync(join(fakeBin, 'cargo'), 'utf8')
+      executable(join(fakeBin, 'cargo'), `${cargo}rustc\n`)
+      const clean = `${fakeBin}:${SYSTEM_PATH}`
+
+      const r = ensureBinary({ cwd: repo, path: `${prefix}${clean}` })
+
+      assert.equal(existsSync(planted) && readFileSync(planted, 'utf8'), false)
+      assert.equal(r.code, 0, r.output)
+      assert.equal(readFileSync(compiled, 'utf8'), `${clean}\n`)
+      assert.equal(installedVersion(), PLUGIN_VERSION)
+    })
+  }
+
+  for (const path of ['', '.', ':']) {
+    test(`explains itself and runs nothing with PATH="${path}"`, () => {
+      const r = ensureBinary({ cwd: repo, path })
+
+      assert.equal(existsSync(planted), false)
+      assert.equal(r.code, 1)
+      assert.match(r.output, /^ERROR: PATH has no absolute entry/)
+      assert.equal(existsSync(installDir), false)
+    })
+  }
 })

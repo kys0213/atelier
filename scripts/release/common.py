@@ -1,9 +1,10 @@
-"""What the release scripts share: commands, versions, tags, releases and the asset list."""
+"""What the release scripts share: commands, versions, tags, main, releases and the asset list."""
 import json
 import os
 import re
 import subprocess
 import sys
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -73,6 +74,33 @@ def version_of_tag(tag):
 
 def is_version_tag(tag):
     return tag.startswith("v") and VERSION.fullmatch(tag.removeprefix("v")) is not None
+
+
+def read_toml(commit, file):
+    try:
+        return tomllib.loads(git("show", f"{commit}:{file}"))
+    except tomllib.TOMLDecodeError as error:
+        sys.exit(f"cannot read {file} at {commit}: {error}")
+
+
+def cargo_version(commit):
+    return read_toml(commit, "Cargo.toml")["package"]["version"]
+
+
+def remote_main():
+    """Fetch main as it is now. In a rerun actions/checkout sets origin/main to the commit of the first run."""
+    git("fetch", "--quiet", "--no-tags", "origin", "refs/heads/main")
+    return git("rev-parse", "FETCH_HEAD").strip()
+
+
+def check_not_reverted(version, commit, main):
+    """Stop if the version became lower on main after the commit, even if it is higher again now."""
+    history = git("rev-list", "--first-parent", main).split()
+    if commit not in history:
+        sys.exit(f"{commit} is not on main")
+    for later in reversed(history[:history.index(commit)]):
+        if Version.parse(cargo_version(later)) < version:
+            sys.exit(f"{version.text} was reverted: main has {cargo_version(later)} at {later}, so it is not released")
 
 
 def published(releases):

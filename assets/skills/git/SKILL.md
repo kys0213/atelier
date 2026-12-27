@@ -173,9 +173,10 @@ Commit Guard(`guard commit`)가 보는 Bash 명령:
 2. hook 우회면 브랜치와 무관하게 exit 2 로 차단. 보호 브랜치에서 수정이 확정되면 exit 2 로 차단 → Claude가 `git switch -c`로 새 브랜치 생성 → 재시도 시 pass
 3. 내부를 확인할 수 없는 실행도 기본으로 exit 2 로 차단합니다. 저장소 파일을 바꾸지 않는 조회면 인터프리터·스크립트 없이(`ls`·`cat`·`grep` 등) 다시 시도하고, 바꾼다면 `git switch -c`로 새 브랜치를 만든 뒤 재시도합니다. `--opaque-exec ask` 면 exit 0 + stdout JSON(`permissionDecision: "ask"`)으로 사용자 확인을 요청합니다.
 4. 각 대상은 **그 대상이 속한 저장소의 브랜치**로 판정합니다 (다른 저장소·worktree 는 그 저장소의 브랜치 기준). Write 도구도 같은 규칙입니다. 같은 명령 줄에서 `git switch -c <b>`·`git switch <b>`·`git checkout -b <b>` 뒤에 `&&` 로 이어진 명령은 `<b>` 기준으로 판정하고, `;`·`||`·줄바꿈 뒤나 이름을 알 수 없는 브랜치(`git checkout main`·`git switch -`)로 다시 전환한 뒤는 원래 브랜치 기준입니다.
-5. 네트워크 호출 없이 로컬 캐시만 사용. rebase/merge/detached HEAD 상태와 기본 브랜치 감지 실패 시에는 차단하지 않음 (안전)
+5. git 을 실행하지 못하거나 git 이 저장소를 읽지 못하면 차단합니다 (소유자가 다른 폴더, 깨진 git 설정 등). 메시지의 복구 방법은 사용자에게 부탁하고, `safe.directory` 를 스스로 등록하지 않습니다. git 저장소가 아닌 폴더는 통과합니다
+6. 네트워크 호출 없이 로컬 캐시만 사용. rebase/merge/detached HEAD 상태와 기본 브랜치 감지 실패 시에는 차단하지 않음 (안전)
 
-차단 메시지는 현재 브랜치·대상 저장소·프로젝트(명령 cwd)·발동 규칙·브랜치 확인 안내·해소 명령 순서로 나옵니다. **가드 오작동을 의심하기 전에 메시지의 브랜치부터 확인합니다.** 알려진 한계(정책상 통과): 인터프리터가 아닌 도구(`cargo`·`npm`·`pnpm`·`yarn`·`npx`·`make` 등)는 아예 검사하지 않고, 인터프리터는 `python -m pytest|unittest`·`node --test`·`bun test`/`deno test` 호출만 신뢰합니다. 스크립트 내부, 절대경로 스크립트, alias·셸 함수도 검사하지 않습니다. 별도 Bash 호출로 쪼갠 우회(예: 한 호출에서 `export HUSKY=0`, 다음 호출에서 `git commit`)는 잡지 못하고, `git checkout/restore/reset/merge/pull` 의 작업 트리 변경은 쓰기로 보지 않습니다. `setup guard` 가 등록하는 hook 은 `--opaque-exec` 를 넘기지 않으므로(기본 block 적용), 바꾸려면 hook command 에 플래그를 직접 추가합니다.
+차단 메시지는 현재 브랜치·대상 저장소·프로젝트(명령 cwd)·발동 규칙·브랜치 확인 안내·해소 명령 순서로 나옵니다. **가드 오작동을 의심하기 전에 메시지의 브랜치부터 확인합니다.** 알려진 한계(정책상 통과): 인터프리터가 아닌 도구(`cargo`·`npm`·`pnpm`·`yarn`·`npx`·`make` 등)는 아예 검사하지 않고, 인터프리터는 `python -m pytest|unittest`·`node --test`·`bun test`/`deno test` 호출만 신뢰합니다. 스크립트 내부, 절대경로 스크립트, alias·셸 함수도 검사하지 않습니다. 별도 Bash 호출로 쪼갠 우회(예: 한 호출에서 `export HUSKY=0`, 다음 호출에서 `git commit`)는 잡지 못하고, `git checkout/restore/reset/merge/pull` 의 작업 트리 변경은 쓰기로 보지 않습니다. `setup guard` 가 등록하는 hook 은 `--opaque-exec` 를 넘기지 않으므로(기본 block 적용), 바꾸려면 hook command 의 `guard commit` 바로 뒤에 플래그를 추가합니다.
 
 hook 의 등록·비활성화·재설정은 통합 setup 의 hook 관리 모드가 담당합니다.
 

@@ -1,5 +1,6 @@
+use crate::shared::replace::{replace_file, sibling};
 use serde_json::{Map, Value};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[derive(Debug, PartialEq)]
 pub enum EnvEdit {
@@ -53,12 +54,6 @@ impl FsSettingsFile {
     }
 }
 
-fn sibling(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(suffix);
-    path.with_file_name(name)
-}
-
 impl SettingsFile for FsSettingsFile {
     fn read(&self) -> Result<Option<String>, String> {
         match std::fs::read_to_string(&self.path) {
@@ -69,41 +64,21 @@ impl SettingsFile for FsSettingsFile {
     }
 
     fn replace(&self, content: &str) -> Result<Option<String>, String> {
-        let existing = std::fs::metadata(&self.path).ok();
-        // rename over a symlink replaces the link itself with a plain file, so
-        // write through to the resolved target.
-        let target = match existing {
-            Some(_) => std::fs::canonicalize(&self.path).map_err(|e| e.to_string())?,
-            None => self.path.clone(),
+        let before = self.read()?;
+        let backup = match before {
+            None => None,
+            Some(_) => {
+                let target = std::fs::canonicalize(&self.path).map_err(|e| e.to_string())?;
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or_default();
+                let backup = sibling(&target, &format!(".bak-{stamp}"));
+                std::fs::copy(&target, &backup).map_err(|e| e.to_string())?;
+                Some(backup.to_string_lossy().into_owned())
+            }
         };
-        if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-
-        let backup = if existing.is_some() {
-            let stamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or_default();
-            let backup = sibling(&target, &format!(".bak-{stamp}"));
-            std::fs::copy(&target, &backup).map_err(|e| e.to_string())?;
-            Some(backup.to_string_lossy().into_owned())
-        } else {
-            None
-        };
-
-        let tmp = sibling(&target, &format!(".atelier-tmp-{}", std::process::id()));
-        let written = std::fs::write(&tmp, content)
-            // A fresh temp file gets the umask default, not the old file's mode.
-            .and_then(|()| match &existing {
-                Some(meta) => std::fs::set_permissions(&tmp, meta.permissions()),
-                None => Ok(()),
-            })
-            .and_then(|()| std::fs::rename(&tmp, &target));
-        if let Err(e) = written {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e.to_string());
-        }
+        replace_file(&self.path, before.as_deref(), content).map_err(|e| e.to_string())?;
         Ok(backup)
     }
 }
