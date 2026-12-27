@@ -21,7 +21,7 @@ version: 0.1.0
 | 5 | 격리 작업자가 shell 로(redirect · `sed -i` · 스크립트) 부모 repo 에 쓰기 — 하네스가 shell 쓰기는 막지 않는다 | 쓰는 대상은 자기 worktree 안 경로만. 편집 도구와 git 이 부모 repo 접근으로 거부되면 우회하지 않고 worktree 경로로 재지정 |
 | 6 | 격리 위임을 한 메시지에 여러 건 싣거나 생성 확인 전에 다음 건을 싣는 것, 가드 명령을 worktree 안에서 실행 | 한 건씩 싣고 worktree 목록에 등장했는지 확인한 뒤 진행. 가드 세 명령(`references/procedures.md §직렬 dispatch 와 토폴로지`)은 메인 working tree 에서 |
 | 7 | 브랜치·tree 가 어긋난 채로 진행 | 복구 절차를 먼저 돌리고(변경은 보존한다) 그다음 정지·보고 |
-| 8 | 머지 직후 가드 생략 | 매 머지 직후 넷을 확인 — 브랜치가 epic 이고 tree clean · HEAD 가 방금 통합한 후보의 tip · author 방침 판정을 거침(방침 없음이면 기본값 적용 사실을 기록) · in-flight worktree 가 epic 최신 HEAD 기준 |
+| 8 | 머지 직후 가드 생략 | 매 머지 직후 넷을 확인 — 브랜치가 epic 이고 tree clean · HEAD 가 방금 통합한 후보의 tip · author 방침 판정을 거침(방침 없음이면 기본값 적용 사실을 기록, 금지면 통합한 커밋에 trailer 가 없음을 확인) · in-flight worktree 가 epic 최신 HEAD 기준 |
 | 9 | epic 브랜치를 rebase, 또는 작업 브랜치를 그냥 merge | 통합은 rebase 후 fast-forward 전용 머지로 고정. 역방향 drift 흡수도 merge 로 하고 흡수 커밋 메시지에 merge 임을 명시 |
 | 10 | 메인이 충돌을 직접 편집, task 를 갈아치워 충돌 카운터를 리셋 | 전담 위임(해결 전략은 `git` skill 이 정한다). 카운터는 파일 기준으로 누적 |
 | 11 | 개별 worktree·중간 브랜치의 green 으로 완료 선언, red 를 메인이 직접 고쳐 green | epic 최종 HEAD 에서 integration_verify 계약 명령 green(tracked 변경이 없는 런은 해당 없음으로 기록) + 그 HEAD sha 명시. 회귀 원인은 수정 위임 |
