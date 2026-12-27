@@ -1,4 +1,4 @@
-"""What the release scripts share: commands, versions, tags, main, releases and the asset list."""
+"""What the release scripts share: commands, versions, tags, notes, main, releases and the asset list."""
 import json
 import os
 import re
@@ -85,6 +85,14 @@ def read_toml(commit, file):
 
 def cargo_version(commit):
     return read_toml(commit, "Cargo.toml")["package"]["version"]
+
+
+def release_notes(version, commit):
+    file = f"release-notes/{version.text}.md"
+    notes = git("cat-file", "blob", f"{commit}:{file}") if git("ls-tree", commit, "--", file) else ""
+    if not notes.strip():
+        sys.exit(f"{file} is missing or empty at {commit}: merge it into main first, before the version pull request")
+    return notes
 
 
 def remote_main():
