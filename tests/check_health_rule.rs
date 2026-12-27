@@ -456,6 +456,24 @@ fn a_failure_that_goes_on_is_told_again_the_next_day() {
 }
 
 #[test]
+fn a_unit_that_panics_in_every_round_is_told_once_a_day() {
+    let fx = Fixture::new();
+    fx.failing_round("internal_error");
+    let (key, _) = fx.only();
+    fx.wait(HOUR);
+    fx.failing_round("internal_error");
+    assert_eq!(fx.only().0, key);
+    fx.due();
+    assert_eq!(fx.ack(&key), [Acked::Done(None)]);
+    fx.wait(DAY - HOUR - 1);
+    fx.failing_round("internal_error");
+    assert!(fx.check().is_empty());
+    fx.wait(1);
+    fx.failing_round("internal_error");
+    assert_ne!(fx.only().0, key);
+}
+
+#[test]
 fn a_failure_handed_out_and_left_alone_is_handed_out_again() {
     let fx = Fixture::watching(unit_failure("auth", "fix", NOW, 1));
     fx.check();
