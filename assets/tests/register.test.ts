@@ -101,6 +101,19 @@ describe('register', () => {
     expect(result).toEqual({ deny: 'pick a model' })
   })
 
+  for (const verdict of [{ deny: 'x' }, { deny: 'x', warnings: [] }]) {
+    const stdout = JSON.stringify(verdict)
+
+    test(`a non-zero exit with ${stdout} lets the spawn through`, async ($, on) => {
+      on('process.run', () => ({ value: { exitCode: 1, stdout, stderr: '' } }))
+      on('agent.spawn', () => ({ model: 'claude-sonnet-4-5-20250929' }))
+
+      const result = await Fixtures.spawnAgent($, {})
+
+      expect(result).toEqual({ model: 'claude-sonnet-4-5-20250929' })
+    })
+  }
+
   test('a spawn-check deny leaves no warnings for the Agent call', async ($, on) => {
     on('process.run', () => ({
       value: {
