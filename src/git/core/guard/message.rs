@@ -153,6 +153,7 @@ const DANGLING_GITFILE: [&str; 2] = [
 ];
 
 const NO_COMMAND: &str = "이름에 특수 문자가 있어 명령을 만들지 않았습니다.";
+const TRUSTED_CODE_RUNS: &str = "그러면 이 저장소의 git 설정과 hook 이 실행될 수 있습니다";
 const KEEP_WORK: &str =
     "push 하지 않은 작업이 들어 있을 수 있으니 저장소를 지우거나 다시 받지 마세요.";
 
@@ -161,19 +162,22 @@ fn recovery(refusal: &Refusal) -> Vec<String> {
     let error = &refusal.error;
     let shown = refusal.repository.display();
     if error.contains("dubious ownership") {
-        let trust = "복구: 이 폴더의 소유자가 git 을 실행한 사용자와 다릅니다. 폴더를 믿을 수 있으면 사용자가 Claude 밖의 터미널에서(컨테이너면 그 안에서) 이 폴더 하나만 등록하세요. 등록하면 이 저장소의 git 설정과 hook 이 실행될 수 있습니다";
+        let trust = "복구: 이 폴더의 소유자가 git 을 실행한 사용자와 다릅니다. 폴더를 믿을 수 있으면 사용자가 Claude 밖의 터미널에서(컨테이너면 그 안에서) 이 폴더 하나만 등록하세요";
         return match safe_directory_command(&refusal.repository) {
-            Some(command) => vec![format!("{trust}:"), format!("  {command}")],
+            Some(command) => vec![
+                format!("{trust}. {TRUSTED_CODE_RUNS}:"),
+                format!("  {command}"),
+            ],
             None => vec![format!(
-                "{trust}. {NO_COMMAND} 폴더의 소유자나 이름을 바꾸세요."
+                "{trust}. {TRUSTED_CODE_RUNS}. {NO_COMMAND} 폴더의 소유자나 이름을 바꾸세요."
             )],
         };
     }
     match &refusal.cause {
         RefusalCause::Closed(closed) => return closed_recovery(closed),
         RefusalCause::OriginHead(broken) => {
-            if let Some(real) = &broken.outside {
-                return vec![format!("복구: 원격의 브랜치 정보를 받아 적은 파일이 손상됐습니다({}). {} 아는 저장소면 그 저장소에서 이 파일만 지우세요.", real.display(), outside_warning(real))];
+            if let Some(real) = &broken.led_to {
+                return vec![format!("복구: 원격의 브랜치 정보를 받아 적은 파일이 손상됐습니다({}). {} git 이 만든 파일이 맞을 때만 그 저장소에서 지우세요.", real.display(), led_to_warning(real))];
             }
             let mut lines = with_command(
                 format!("복구: 원격의 브랜치 정보를 받아 적은 파일이 손상됐습니다({}). 내가 만든 커밋이나 브랜치는 이 파일에 없습니다. Claude 밖의 터미널에서 이 파일만 지우세요", broken.file.display()),
@@ -204,10 +208,10 @@ fn closed_recovery(closed: &Closed) -> Vec<String> {
     let path = closed.path.display();
     let problem =
         format!("복구: {path} 에 접근할 권한이 없어서 git 이 저장소를 열지 못합니다. {KEEP_WORK}");
-    if let Some(real) = &closed.outside {
+    if let Some(real) = &closed.led_to {
         return vec![format!(
             "{problem} {} 아는 저장소면 그 폴더의 소유자와 권한을 고치세요.",
-            outside_warning(real)
+            led_to_warning(real)
         )];
     }
     let target = quoted(closed.git_dir.as_deref().unwrap_or(&closed.path));
@@ -220,7 +224,7 @@ fn closed_recovery(closed: &Closed) -> Vec<String> {
             }),
         ),
         (Denial::OtherOwner, Some(_)) => with_command(
-            format!("{problem} 소유자가 지금 사용자와 다릅니다. sudo 나 컨테이너로 git 을 실행하면 이렇게 됩니다. 폴더를 믿을 수 있으면 Claude 밖의 터미널에서 소유자를 지금 사용자로 바꾸세요. 컨테이너면 그 안에서 root 로 `sudo` 를 빼고 실행하세요"),
+            format!("{problem} 소유자가 지금 사용자와 다릅니다. sudo 나 컨테이너로 git 을 실행하면 이렇게 됩니다. 폴더를 믿을 수 있으면 Claude 밖의 터미널에서 소유자를 지금 사용자로 바꾸세요. 컨테이너면 그 안에서 root 로 `sudo` 를 빼고 실행하세요. {TRUSTED_CODE_RUNS}"),
             target.map(|target| format!("sudo chown -R {} {target}", user_id())),
         ),
         (Denial::OtherOwner, None) => vec![format!("{problem} 소유자가 지금 사용자와 다릅니다. 그 소유자에게 권한을 받거나, 그 소유자로 Claude Code 를 실행하세요.")],
@@ -228,9 +232,8 @@ fn closed_recovery(closed: &Closed) -> Vec<String> {
     }
 }
 
-/// For a place that the content of the opened folder chose.
-fn outside_warning(real: &Path) -> String {
-    format!("이 저장소의 git 폴더는 저장소 폴더 밖의 {} 로 이어집니다. 연 폴더의 내용이 정한 경로라서 명령을 만들지 않았습니다. 내 원래 저장소가 맞는지 먼저 확인하세요. 모르는 경로면 바꾸거나 지우지 마세요.", real.display())
+fn led_to_warning(real: &Path) -> String {
+    format!("이 저장소의 git 정보는 {} 로 이어집니다. 연 폴더의 내용이 정한 경로라서 명령을 만들지 않았습니다. 내 원래 저장소가 맞는지 먼저 확인하세요. 모르는 경로면 바꾸거나 지우지 마세요.", real.display())
 }
 
 /// `advice` with the command to paste on its own line.
@@ -244,7 +247,14 @@ fn with_command(advice: String, command: Option<String>) -> Vec<String> {
 /// A shell word, or `None` for a name that a terminal does not show as it is.
 fn quoted(path: &Path) -> Option<String> {
     let path = path.to_str()?;
-    (!path.contains(char::is_control)).then(|| format!("'{}'", path.replace('\'', r"'\''")))
+    (!path.contains(is_misleading)).then(|| format!("'{}'", path.replace('\'', r"'\''")))
+}
+
+/// Characters that move the text around them or that nobody sees.
+fn is_misleading(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}')
+        || matches!(c, '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
 }
 
 /// `None` when no single quoted line registers this folder alone: git reads a
@@ -277,6 +287,7 @@ pub(super) fn bypass_reason(hit: &BypassHit) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::core::repo_layout::BrokenRef;
     use std::path::PathBuf;
 
     #[test]
@@ -285,7 +296,7 @@ mod tests {
             closed_recovery(&Closed {
                 path: PathBuf::from("/repo/.git"),
                 git_dir: Some(PathBuf::from("/repo/.git")),
-                outside: outside.map(PathBuf::from),
+                led_to: outside.map(PathBuf::from),
                 denial,
             })
         };
@@ -301,6 +312,76 @@ mod tests {
             assert_eq!(outside.len(), 1);
             assert!(outside[0].contains("/var/root"));
             assert!(!outside[0].contains("chown") && !outside[0].contains("chmod"));
+        }
+    }
+    fn closed_by_another_owner(git_dir: &str) -> Vec<String> {
+        closed_recovery(&Closed {
+            path: PathBuf::from(git_dir),
+            git_dir: Some(PathBuf::from(git_dir)),
+            led_to: None,
+            denial: Denial::OtherOwner,
+        })
+    }
+
+    fn broken_ref(file: &str) -> Vec<String> {
+        recovery(&Refusal {
+            error: "fatal: No such ref: refs/remotes/origin/HEAD".to_string(),
+            repository: PathBuf::from("/repo"),
+            cause: RefusalCause::OriginHead(BrokenRef {
+                file: PathBuf::from(file),
+                led_to: None,
+            }),
+        })
+    }
+
+    #[test]
+    fn a_name_the_shell_would_read_is_quoted_in_every_command() {
+        for (name, word) in [
+            ("a b", "'/r/a b'"),
+            ("it's", r"'/r/it'\''s'"),
+            ("$(id)`id`;id&", "'/r/$(id)`id`;id&'"),
+            ("-rf \"x\"", "'/r/-rf \"x\"'"),
+            ("한글", "'/r/한글'"),
+        ] {
+            let path = format!("/r/{name}");
+            let chown = format!("  sudo chown -R {} {word}", user_id());
+            assert_eq!(closed_by_another_owner(&path)[1], chown);
+            assert_eq!(broken_ref(&path)[1], format!("  rm {word}"));
+            let register = format!("git config --global --add safe.directory {word}");
+            assert_eq!(safe_directory_command(Path::new(&path)), Some(register));
+        }
+    }
+
+    #[test]
+    fn a_name_that_looks_different_on_the_screen_gets_no_command() {
+        let hidden = "\n\r\t\u{1b}\u{7f}\u{85}\u{61c}\u{200b}\u{200c}\u{200d}\u{200e}\u{200f}\
+                      \u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2060}\
+                      \u{2066}\u{2067}\u{2068}\u{2069}\u{feff}";
+        for hidden in hidden.chars() {
+            let path = format!("/r/a{hidden}b");
+            for lines in [closed_by_another_owner(&path), broken_ref(&path)] {
+                assert!(lines[0].contains(NO_COMMAND), "{hidden:?}");
+                assert!(
+                    lines.iter().all(|line| !line.starts_with("  ")),
+                    "{hidden:?}: {lines:?}"
+                );
+            }
+            assert_eq!(safe_directory_command(Path::new(&path)), None);
+        }
+    }
+
+    #[test]
+    fn trusting_a_folder_warns_that_its_hooks_may_run() {
+        let dubious = recovery(&Refusal {
+            error: "fatal: detected dubious ownership in repository at '/repo'".to_string(),
+            repository: PathBuf::from("/repo"),
+            cause: RefusalCause::Unknown,
+        });
+        for lines in [dubious, closed_by_another_owner("/repo/.git")] {
+            assert!(
+                lines[0].contains("git 설정과 hook 이 실행될 수 있습니다"),
+                "{lines:?}"
+            );
         }
     }
 }

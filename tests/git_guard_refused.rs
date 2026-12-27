@@ -401,6 +401,31 @@ fn a_closed_folder_the_repository_points_to_gets_no_command() {
 }
 
 #[test]
+fn a_repository_that_is_its_own_git_folder_gets_a_command_only_when_bare() {
+    for (case, setup) in [
+        ("a .git file", "echo 'gitdir: .' > .git"),
+        ("a .git file with a name", "echo 'gitdir: ../repo' > .git"),
+        ("a .git link", "ln -s . .git"),
+        ("bare", "git config core.bare true"),
+    ] {
+        let machine = Machine::new();
+        let setup = format!("mv .git own; mv own/* .; {setup}");
+        let setup = setup.replace("git config", "git config -f config");
+        machine.sh(&setup, &machine.at("repo"));
+        if machine.close("repo/HEAD", 0) {
+            let message = machine.message("repo");
+            machine.close("repo/HEAD", 0o600);
+            if case == "bare" {
+                let command = format!("chmod -R u+rwX '{}'", machine.at("repo").display());
+                assert_eq!(suggested_command(&message), command);
+            } else {
+                assert_no_command(&message, &machine.at("repo"), case);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_closed_folder_with_an_unprintable_name_gets_no_command() {
     let machine = Machine::new();
     machine.repository("new\nline");
@@ -414,7 +439,7 @@ fn a_closed_folder_with_an_unprintable_name_gets_no_command() {
 const ORIGIN: &str = "repo/.git/refs/remotes/origin";
 
 #[test]
-fn a_broken_file_about_the_default_branch_is_removed_by_the_suggested_command() {
+fn a_broken_file_about_the_default_branch_is_the_only_one_to_remove() {
     let machine = Machine::new();
     machine.sh("git worktree add -q ../wt -b wt", &machine.at("repo"));
     let on_main = "ref: refs/remotes/origin/main\n";
@@ -438,32 +463,55 @@ fn a_broken_file_about_the_default_branch_is_removed_by_the_suggested_command() 
         let message = machine.message("repo/sub");
         assert_eq!(suggested_command(&message), command, "{message}");
         assert!(message.contains("git remote set-head origin --auto"));
-        machine.sh(&command, &machine.at("plain"));
+        std::fs::remove_file(&broken).unwrap();
         machine.assert_allowed("repo/sub");
         machine.assert_allowed("wt");
     }
 }
 
 #[test]
-fn a_broken_file_outside_the_repository_is_not_removed() {
-    let machine = Machine::new();
-    let outside = machine.at("plain/notes");
-    std::fs::write(&outside, "mine\n").unwrap();
-    for (case, setup) in [
+fn a_broken_file_in_another_place_is_not_removed() {
+    let through_link = "echo 'ref: refs/remotes/origin/x/notes' > .git/refs/remotes/origin/HEAD";
+    for (case, setup, file) in [
         (
             "a linked folder",
-            "ln -s ../../../../../plain .git/refs/remotes/origin/x; \
-             echo 'ref: refs/remotes/origin/x/notes' > .git/refs/remotes/origin/HEAD",
+            format!("ln -s ../../../../../plain .git/refs/remotes/origin/x; {through_link}"),
+            "plain/notes",
+        ),
+        (
+            "a linked folder of the repository",
+            format!(
+                "echo mine > sub/notes; ln -s ../../../../sub .git/refs/remotes/origin/x; \
+                 {through_link}"
+            ),
+            "repo/sub/notes",
+        ),
+        (
+            "a linked folder for all of origin",
+            "rm -r .git/refs/remotes/origin; ln -s ../../../sub .git/refs/remotes/origin; \
+             echo mine > sub/HEAD"
+                .to_string(),
+            "repo/sub/HEAD",
+        ),
+        (
+            "the repository as its own git folder",
+            "mv .git own; mv own/* .; echo 'gitdir: .' > .git; echo mine > refs/remotes/origin/HEAD"
+                .to_string(),
+            "repo/refs/remotes/origin/HEAD",
         ),
         (
             "a commondir file",
-            "rm .git/refs/remotes/origin/HEAD; cp -R .git ../outside; \
+            "cp -R .git ../outside; \
              echo garbage > ../outside/refs/remotes/origin/HEAD; \
-             mv .git own; echo 'gitdir: own' > .git; echo ../../outside > own/commondir",
+             mv .git own; echo 'gitdir: own' > .git; echo ../../outside > own/commondir"
+                .to_string(),
+            "outside/refs/remotes/origin/HEAD",
         ),
     ] {
-        machine.sh(setup, &machine.at("repo"));
-        assert_no_command(&machine.message("repo/sub"), &machine.root, case);
+        let machine = Machine::new();
+        std::fs::write(machine.at("plain/notes"), "mine\n").unwrap();
+        machine.sh(&setup, &machine.at("repo"));
+        assert_no_command(&machine.message("repo/sub"), &machine.at(file), case);
     }
 }
 

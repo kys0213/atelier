@@ -158,9 +158,9 @@ pub struct Closed {
     pub path: PathBuf,
     /// The git folder around `path`, when it is in one.
     pub git_dir: Option<PathBuf>,
-    /// Where the repository leads out of its own folder. Its content chose that
-    /// place, so it may not be a repository of the user at all.
-    pub outside: Option<PathBuf>,
+    /// Where the content of the repository leads instead of a git folder of its
+    /// own. That may not be a repository of the user at all.
+    pub led_to: Option<PathBuf>,
     pub denial: Denial,
 }
 
@@ -198,40 +198,50 @@ pub(crate) enum OriginHeadProblem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrokenRef {
     pub file: PathBuf,
-    /// Where the file really is, when that is not in the repository folder.
-    pub outside: Option<PathBuf>,
+    /// Where the file really is, when that is not where git keeps such files.
+    pub led_to: Option<PathBuf>,
 }
 
 impl BrokenRef {
-    fn new(repository: &Path, file: PathBuf) -> Self {
+    /// `refs` is the folder for the branches of `origin` in the git folder
+    /// `common`.
+    fn new(repository: &Path, common: &Path, refs: &Path, file: PathBuf) -> Self {
         let folder = file.parent().unwrap_or(&file);
-        let outside = outside(repository, folder);
+        let is_in_place =
+            not_own_git_dir(repository, common).is_none() && outside(refs, folder).is_none();
+        let real = canonical(folder.to_path_buf()).join(file.file_name().unwrap_or_default());
         BrokenRef {
-            outside: outside.map(|folder| folder.join(file.file_name().unwrap_or_default())),
+            led_to: (!is_in_place).then_some(real),
             file,
         }
     }
 }
 
-/// The place `path` really is at, unless that is in the folder of `repository`.
-/// A path that cannot be resolved counts as outside.
-fn outside(repository: &Path, path: &Path) -> Option<PathBuf> {
-    match (
-        std::fs::canonicalize(repository),
-        std::fs::canonicalize(path),
-    ) {
-        (Ok(repository), Ok(real)) => (!real.starts_with(repository)).then_some(real),
-        (_, Ok(real)) => Some(real),
-        (_, Err(_)) => Some(match (std::fs::read_link(path), path.parent()) {
+/// The place `path` really is at, unless that is in `folder`, which has to be
+/// spelled without links. A path that cannot be resolved counts as outside.
+fn outside(folder: &Path, path: &Path) -> Option<PathBuf> {
+    match std::fs::canonicalize(path) {
+        Ok(real) => (!real.starts_with(folder)).then_some(real),
+        Err(_) => Some(match (std::fs::read_link(path), path.parent()) {
             (Ok(target), Some(folder)) => normalize(&folder.join(target)),
             _ => path.to_path_buf(),
         }),
     }
 }
 
+/// The place `git_dir` really is at, unless it is a git folder in `repository`.
+/// The folder of the repository itself is one only when it is bare.
+fn not_own_git_dir(repository: &Path, git_dir: &Path) -> Option<PathBuf> {
+    outside(repository, git_dir).or_else(|| {
+        let is_whole = canonical(git_dir.to_path_buf()) == repository;
+        (is_whole && is_present(&repository.join(".git"))).then(|| repository.to_path_buf())
+    })
+}
+
 pub(crate) fn origin_head_problem(repository: &Path) -> Option<OriginHeadProblem> {
     let dirs = git_dirs(repository);
     let refs = dirs.1.join("refs/remotes/origin");
+    let broken = |file| BrokenRef::new(repository, &dirs.1, &refs, file);
     let head = refs.join("HEAD");
     let mut files = vec![(head.clone(), Access::Read)];
     if let Some(closed) = closed_among(&files, repository, &dirs) {
@@ -244,7 +254,7 @@ pub(crate) fn origin_head_problem(repository: &Path) -> Option<OriginHeadProblem
         .map(|name| normalize(&refs.join(name.trim())))
         .filter(|file| file.starts_with(&refs) && *file != refs);
     let Some(named) = named else {
-        return Some(OriginHeadProblem::Broken(BrokenRef::new(repository, head)));
+        return Some(OriginHeadProblem::Broken(broken(head)));
     };
     files.push((named.clone(), Access::Read));
     if let Some(closed) = closed_among(&files, repository, &dirs) {
@@ -252,7 +262,7 @@ pub(crate) fn origin_head_problem(repository: &Path) -> Option<OriginHeadProblem
     }
     let id = std::fs::read(&named).ok()?;
     let is_id = id.len() >= 40 && id.trim_ascii_end().iter().all(u8::is_ascii_hexdigit);
-    (!is_id).then(|| OriginHeadProblem::Broken(BrokenRef::new(repository, named)))
+    (!is_id).then(|| OriginHeadProblem::Broken(broken(named)))
 }
 
 fn closed_among(
@@ -264,13 +274,13 @@ fn closed_among(
         .iter()
         .find_map(|(path, access)| first_closed(path, *access))?;
     let git_dir = [common, own].into_iter().find(|dir| path.starts_with(dir));
-    let outside = [own.as_path(), common.as_path(), path.as_path()]
-        .into_iter()
-        .find_map(|place| outside(repository, place));
+    let led_to = git_dir
+        .and_then(|git_dir| not_own_git_dir(repository, git_dir))
+        .or_else(|| outside(repository, &path));
     Some(Closed {
-        denial: denial(&path, access),
+        denial: denial(&path, access, user_id()),
         git_dir: git_dir.cloned(),
-        outside,
+        led_to,
         path,
     })
 }
@@ -290,14 +300,14 @@ fn first_closed(path: &Path, access: Access) -> Option<(PathBuf, Access)> {
     })
 }
 
-fn denial(path: &Path, access: Access) -> Denial {
+fn denial(path: &Path, access: Access, user: u32) -> Denial {
     let owner_bit = match access {
         Access::Exists => 0,
         Access::Read => 0o400,
         Access::Execute => 0o100,
     };
     match std::fs::metadata(path) {
-        Ok(meta) if meta.uid() != user_id() => Denial::OtherOwner,
+        Ok(meta) if meta.uid() != user => Denial::OtherOwner,
         Ok(meta) if meta.mode() & owner_bit != owner_bit => Denial::Mode,
         _ => Denial::Other,
     }
@@ -329,5 +339,51 @@ mod tests {
         let is_root = user_id() == 0;
         let found = nearest_repository(&closed);
         assert_eq!(found.as_ref() == Some(&closed), !is_root);
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        std::fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn the_owner_is_told_apart_from_the_mode() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let file = folder.path().join("HEAD");
+        std::fs::write(&file, "").unwrap();
+        let owner = std::fs::metadata(&file).unwrap().uid();
+        for (mode, access, own) in [
+            (0o077, Access::Read, Denial::Mode),
+            (0o477, Access::Execute, Denial::Mode),
+            (0o400, Access::Read, Denial::Other),
+            (0o100, Access::Execute, Denial::Other),
+        ] {
+            set_mode(&file, mode);
+            assert_eq!(denial(&file, access, owner), own, "{mode:o}");
+            assert_eq!(denial(&file, access, owner + 1), Denial::OtherOwner);
+        }
+    }
+
+    #[test]
+    fn the_outermost_closed_folder_is_named() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let (outer, inner) = (folder.path().join("a"), folder.path().join("a/b"));
+        std::fs::create_dir_all(&inner).unwrap();
+        let file = inner.join("HEAD");
+        std::fs::write(&file, "").unwrap();
+        let name = |mode| {
+            set_mode(&file, 0o000);
+            set_mode(&inner, mode);
+            set_mode(&outer, mode);
+            let found = first_closed(&file, Access::Read);
+            set_mode(&outer, 0o700);
+            set_mode(&inner, 0o700);
+            found
+        };
+        if user_id() != 0 {
+            assert_eq!(name(0o000), Some((outer.clone(), Access::Execute)));
+            assert_eq!(name(0o700), Some((file.clone(), Access::Read)));
+            set_mode(&file, 0o600);
+            assert_eq!(first_closed(&file, Access::Read), None);
+        }
     }
 }
