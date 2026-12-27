@@ -1,6 +1,7 @@
 """Tests for third-party-licenses.py."""
 import importlib.util
 import re
+import shutil
 import sys
 import tempfile
 import unittest
@@ -109,6 +110,16 @@ class ToolchainComponents(unittest.TestCase):
             Path(folder, "rust-1.0.0", "components.json").write_text('[{"name": "musl", "version": "1.2.5"}]', encoding="utf-8")
             with self.assertRaisesRegex(SystemExit, "musl-1.2.5"):
                 list(licenses.toolchain_components("1.0.0", Path(folder)))
+
+    def test_ignores_files_that_finder_leaves_behind(self):
+        with tempfile.TemporaryDirectory() as folder:
+            copy = Path(folder, "LICENSES")
+            shutil.copytree(licenses.ROOT / "LICENSES", copy)
+            version = licenses.pinned_toolchain()
+            expected = list(licenses.toolchain_components(version, copy))
+            for place in (copy / f"rust-{version}", *(copy / f"rust-{version}").glob("musl-*")):
+                (place / ".DS_Store").write_bytes(b"\x00\xff")
+            self.assertEqual(list(licenses.toolchain_components(version, copy)), expected)
 
 
 class Check(unittest.TestCase):

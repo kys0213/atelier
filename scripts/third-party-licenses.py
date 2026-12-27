@@ -128,12 +128,12 @@ def toolchain_components(version, licenses=ROOT / "LICENSES"):
         )
     components = json.loads((folder / "components.json").read_text(encoding="utf-8"))
     listed = {f"{c['name']}-{c['version']}" for c in components}
-    present = {f.relative_to(folder).parts[0] for f in folder.rglob("*") if f.is_file()} - {"components.json"}
+    present = {f.name for f in folder.iterdir() if f.is_dir()}
     if listed != present:
         sys.exit(f"components.json and the notices in {folder} differ: {', '.join(sorted(listed ^ present))}")
     for component in components:
         home = folder / f"{component['name']}-{component['version']}"
-        files = sorted(f for f in home.rglob("*") if f.is_file())
+        files = sorted(f for f in home.rglob("*") if f.is_file() and f.name != ".DS_Store")
         texts = [(f.relative_to(home).as_posix(), normalized(f.read_text(encoding="utf-8"))) for f in files]
         yield component, texts
 
