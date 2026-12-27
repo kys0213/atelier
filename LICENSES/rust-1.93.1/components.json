@@ -1,0 +1,65 @@
+[
+  {
+    "name": "addr2line",
+    "version": "0.25.1",
+    "license": "Apache-2.0 OR MIT",
+    "source": "https://crates.io/crates/addr2line/0.25.1",
+    "binaries": "macOS, Linux"
+  },
+  {
+    "name": "adler2",
+    "version": "2.0.1",
+    "license": "0BSD OR MIT OR Apache-2.0",
+    "source": "https://crates.io/crates/adler2/2.0.1",
+    "binaries": "macOS, Linux"
+  },
+  {
+    "name": "compiler-rt",
+    "version": "21.1.8",
+    "license": "Apache-2.0 WITH LLVM-exception AND (NCSA OR MIT)",
+    "source": "https://github.com/rust-lang/llvm-project/tree/85a90d119deb25b518867cd37d62c7b93b575a6f/compiler-rt",
+    "binaries": "macOS, Linux"
+  },
+  {
+    "name": "compiler_builtins",
+    "version": "0.1.160",
+    "license": "MIT AND Apache-2.0 WITH LLVM-exception AND (MIT OR Apache-2.0)",
+    "source": "https://github.com/rust-lang/rust/tree/1.93.1/library/compiler-builtins",
+    "binaries": "macOS, Linux"
+  },
+  {
+    "name": "libunwind",
+    "version": "21.1.8",
+    "license": "Apache-2.0 WITH LLVM-exception AND (NCSA OR MIT)",
+    "source": "https://github.com/rust-lang/llvm-project/tree/85a90d119deb25b518867cd37d62c7b93b575a6f/libunwind",
+    "binaries": "Linux"
+  },
+  {
+    "name": "memchr",
+    "version": "2.7.6",
+    "license": "Unlicense OR MIT",
+    "source": "https://crates.io/crates/memchr/2.7.6",
+    "binaries": "macOS, Linux"
+  },
+  {
+    "name": "miniz_oxide",
+    "version": "0.8.9",
+    "license": "MIT OR Zlib OR Apache-2.0",
+    "source": "https://crates.io/crates/miniz_oxide/0.8.9",
+    "binaries": "macOS, Linux"
+  },
+  {
+    "name": "musl",
+    "version": "1.2.5",
+    "license": "MIT",
+    "source": "https://musl.libc.org/releases/musl-1.2.5.tar.gz",
+    "binaries": "Linux"
+  },
+  {
+    "name": "object",
+    "version": "0.37.3",
+    "license": "Apache-2.0 OR MIT",
+    "source": "https://crates.io/crates/object/0.37.3",
+    "binaries": "macOS, Linux"
+  }
+]

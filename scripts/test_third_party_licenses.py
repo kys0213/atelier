@@ -84,6 +84,23 @@ class LibraryNotices(unittest.TestCase):
             licenses.toolchain_notices("0.0.0")
 
 
+class ToolchainComponents(unittest.TestCase):
+    def test_covers_the_pinned_toolchain(self):
+        names = {component["name"] for component, _ in licenses.toolchain_components(licenses.pinned_toolchain())}
+        self.assertLessEqual({"musl", "libunwind", "compiler-rt"}, names)
+
+    def test_rejects_a_toolchain_without_collected_notices(self):
+        with self.assertRaisesRegex(SystemExit, "rust-0.0.0 is missing"):
+            list(licenses.toolchain_components("0.0.0"))
+
+    def test_rejects_a_listed_component_without_notices(self):
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "rust-1.0.0").mkdir()
+            Path(folder, "rust-1.0.0", "components.json").write_text('[{"name": "musl", "version": "1.2.5"}]', encoding="utf-8")
+            with self.assertRaisesRegex(SystemExit, "musl-1.2.5"):
+                list(licenses.toolchain_components("1.0.0", Path(folder)))
+
+
 class Check(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -101,8 +118,12 @@ class Check(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.check(without_section(self.committed, r"regex-syntax \S+ \(`src/unicode_tables/LICENSE-UNICODE`\)"))
 
-    def test_fails_without_the_standard_library_notices(self):
-        for label in (r"Rust standard library \S+ \(`COPYRIGHT-library.html`\)", r"gimli \S+ \(`LICENSE-MIT`\)"):
+    def test_fails_without_the_toolchain_notices(self):
+        for label in (
+            r"Rust standard library \S+ \(`COPYRIGHT-library.html`\)",
+            r"gimli \S+ \(`LICENSE-MIT`\)",
+            r"musl \S+ \(`COPYRIGHT`\)",
+        ):
             with self.subTest(label), self.assertRaises(SystemExit):
                 self.check(without_section(self.committed, label))
 

@@ -55,4 +55,4 @@ python3 scripts/test_third_party_licenses.py
 
 ## 라이선스
 
-[MIT](LICENSE). 다른 저작물에서 가져온 내용은 [NOTICE.md](NOTICE.md), Rust 의존성은 [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md) 에 있어요.
+[MIT](LICENSE). 다른 저작물에서 가져온 내용은 [NOTICE.md](NOTICE.md), 바이너리에 드는 Rust 의존성, 표준 라이브러리, musl 은 [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md) 에 있어요.

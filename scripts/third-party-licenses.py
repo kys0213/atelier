@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "THIRD-PARTY-LICENSES.md"
-PLATFORMS = ("aarch64-apple-darwin", "x86_64-unknown-linux-gnu")
+PLATFORMS = ("aarch64-apple-darwin", "x86_64-unknown-linux-musl")
 OTHER_PLATFORM_CRATES = ("fortanix-sgx-abi", "r-efi", "r-efi-alloc", "vex-sdk")
 LICENSE_FILE = re.compile(r"(licen[sc]e|copying|copyright|notice|unlicense)", re.I)
 LICENSE_FOLDER = re.compile(r"licen[sc]es?", re.I)
@@ -118,6 +118,26 @@ def license_ids(text):
     return sorted({name for e in expressions for name in re.split(r"[()\s]+|\b(?:AND|OR|WITH)\b", e) if name})
 
 
+def toolchain_components(version, licenses=ROOT / "LICENSES"):
+    """Read the parts of the toolchain that COPYRIGHT-library.html leaves out."""
+    folder = licenses / f"rust-{version}"
+    if not folder.is_dir():
+        sys.exit(
+            f"{folder} is missing: collect the notices of the parts that Rust {version} links into the binary "
+            "but leaves out of COPYRIGHT-library.html (musl, LLVM runtimes, crates in library/Cargo.lock)"
+        )
+    components = json.loads((folder / "components.json").read_text(encoding="utf-8"))
+    listed = {f"{c['name']}-{c['version']}" for c in components}
+    present = {f.relative_to(folder).parts[0] for f in folder.rglob("*") if f.is_file()} - {"components.json"}
+    if listed != present:
+        sys.exit(f"components.json and the notices in {folder} differ: {', '.join(sorted(listed ^ present))}")
+    for component in components:
+        home = folder / f"{component['name']}-{component['version']}"
+        files = sorted(f for f in home.rglob("*") if f.is_file())
+        texts = [(f.relative_to(home).as_posix(), normalized(f.read_text(encoding="utf-8"))) for f in files]
+        yield component, texts
+
+
 def render():
     toolchain = pinned_toolchain()
     notices = toolchain_notices(toolchain)
@@ -169,6 +189,19 @@ def render():
         lines.append(f"| {crate['name']} | {crate['version']} | {crate['license']} | {crate['source']} |")
         for file, text in crate["texts"]:
             add(f"{crate['name']} {crate['version']} (`{file}`)", text)
+    lines += [
+        "",
+        "## Other parts of the Rust toolchain",
+        "",
+        "Linked into the binary, but not listed in `COPYRIGHT-library.html`.",
+        "",
+        "| Component | Version | License | Source | Binaries |",
+        "|---|---|---|---|---|",
+    ]
+    for component, texts in toolchain_components(toolchain):
+        lines.append("| " + " | ".join(component[k] for k in ("name", "version", "license", "source", "binaries")) + " |")
+        for file, text in texts:
+            add(f"{component['name']} {component['version']} (`{file}`)", text)
     for text, names in sorted(users.items(), key=lambda item: item[1]):
         lines += ["", "## " + ", ".join(names), "", "````text", text, "````"]
     return "\n".join(lines) + "\n"
