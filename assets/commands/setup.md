@@ -14,7 +14,7 @@ allowed-tools: ["Bash", "Read", "Write", "Edit", "AskUserQuestion"]
 > - Default Branch Guard 2종 → `atelier git setup guard --scope <user|project>` (감지·마이그레이션·등록을 한 번에)
 > - 그 외 개별 hook → `atelier git hook register ... --project-dir "$HOME"`
 
-setup 이 settings.json 에 등록하는 hook 은 **CLI 직접 호출 형태뿐**입니다 (`atelier git guard write ...` — 바이너리가 PATH 에서 해석되므로 버전 비의존). 이는 setup 시점에 프로젝트별 값(예: `--default-branch <감지값>`)을 주입해야 하기 때문입니다.
+setup 이 settings.json 에 등록하는 hook 은 **CLI 직접 호출 형태뿐**입니다. guard 는 설치 위치인 `"$HOME"/.local/bin/atelier` 로 실행하므로 `PATH` 와 플러그인 버전에 영향받지 않습니다. 이는 setup 시점에 프로젝트별 값(예: `--default-branch <감지값>`)을 주입해야 하기 때문입니다.
 
 > 플러그인에 번들된 `.sh` hook(`check-cli-version`·`push-check`·`ensure-agent-teams`)은 플러그인이 `hooks/hooks.json` 으로 직접 선언합니다. 모두 비차단(exit 0)이라 모든 세션에 적용돼도 안전합니다 — 사용자 설정을 쓰는 `ensure-agent-teams` 는 userConfig `agent_teams` 동의로 self-gate 합니다. setup 이 따로 등록하지 않습니다. `${CLAUDE_PLUGIN_ROOT}` 가 hook 실행 시점에 활성 버전으로 해석돼 frozen 이 없습니다.
 
@@ -64,15 +64,27 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/ensure-binary.sh"
    gh auth status || gh auth login
    ```
 2. 환경 설정 파일 생성 (기존 git-utils 와 동일 스키마, 경로 `~/.git-workflow-env`).
-3. **Default Branch Guard hook 등록** — 감지·마이그레이션·등록을 서브커맨드 한 번으로 끝냅니다:
+3. **Default Branch Guard hook 등록** — 감지·마이그레이션·등록을 서브커맨드 한 번으로 끝냅니다. 먼저 `--dry-run` 으로 바뀔 내용을 봅니다:
+   ```bash
+   atelier git setup guard --project-dir "${CLAUDE_PROJECT_DIR:-.}" --scope user --dry-run
+   ```
+   - `changes` 에 `before` 가 있는 항목이 있으면 이미 켠 guard 를 바꾸는 것입니다. `before` 와 `after` 를 보여 주고 AskUserQuestion 으로 동의를 받습니다. 동의하지 않거나 물을 수 없으면 등록하지 않습니다.
+   - `--scope project` 로 등록할 때는 항상 먼저 묻습니다. `.claude/settings.json` 을 커밋하면 팀원에게도 적용되기 때문입니다. **CLI 가 없는 팀원은 경고만 보고 계속 작업하지만, 설치한 CLI 가 고장 난 팀원은 편집과 Bash 가 막힌다**고 알립니다.
+
+   그다음 `--dry-run` 을 빼고 실행합니다:
    ```bash
    atelier git setup guard --project-dir "${CLAUDE_PROJECT_DIR:-.}" --scope user
    ```
    `--project-dir` 에는 **보호 대상 프로젝트 repo** 를 넘깁니다. setup 의 cwd 가 다른 repo($HOME·multi-repo
    workspace)이면 엉뚱한 repo 가 기준이 되므로 `${CLAUDE_PROJECT_DIR:-.}` 를 그대로 씁니다.
 
-   성공하면 등록된 command 와 정리된 옛 엔트리를 JSON 으로 보고합니다 (아래 §Output Examples). 실패하면
+   성공하면 등록된 command 와 바뀐 항목을 JSON 으로 보고합니다 (아래 §Output Examples). 실패하면
    `Error: ...` 를 stderr 에 출력하고 exit 1 이므로, 이후 Step 을 진행하지 말고 사용자에게 안내합니다.
+   결과에서 다음을 사용자에게 알립니다:
+   - `changes[].before` 전체 — 되돌릴 때 씁니다 (§되돌리기)
+   - `leftAsIs` — 직접 감싸거나 고친 등록이라 바꾸지 않은 명령
+   - `elsewhere` — 다른 설정 파일에 있는 guard. 바꾸지 않았고, 같은 도구 호출에서 함께 실행됩니다
+   - atelier 를 실행하지 못할 때의 동작과 끄는 방법 (§Guard 가 실행되지 않을 때)
 
    > 서브커맨드의 수행 순서·플래그 의미(warm-up·감지·마이그레이션·등록, `--scope`, `--dry-run`, 멱등성)는
    > `git` skill 이 정합니다.
@@ -129,9 +141,8 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/ensure-binary.sh"
 | `git-utils/scripts/default-branch-guard-hook.sh` (또는 구버전 atelier 동명 스크립트) | **unregister 만** — 재등록은 `atelier git setup guard` 가 담당 |
 | `git-utils/scripts/default-branch-guard-commit-hook.sh` (또는 구버전 atelier 동명 스크립트) | **unregister 만** — 재등록은 `atelier git setup guard` 가 담당 |
 
-> guard 2종은 개별 `hook register` 로 재등록하지 않습니다. `atelier git setup guard` 를 1회 실행하면 옛 형식
-> (`--default-branch <값>` 이 박힌 구버전 atelier 등록분 포함)을 접두 매칭으로 정리하고 신규 형식으로 다시
-> 등록합니다. 위 정규식으로 찾은 `.sh` 경로 항목만 unregister 하고, 나머지는 서브커맨드에 맡깁니다.
+> guard 2종은 개별 `hook register` 로 재등록하지 않습니다. `atelier git setup guard` 를 1회 실행하면 옛 형식을
+> 제자리에서 새 형식으로 바꿉니다. 위 정규식으로 찾은 `.sh` 경로 항목만 unregister 하고, 나머지는 서브커맨드에 맡깁니다.
 
 ## Step 4 — CLI alias (선택)
 
@@ -160,21 +171,74 @@ alias git-utils='atelier git'
    - `atelier git guard pr` 또는 `atelier git pr-guard`(legacy alias) 포함 → PR Guard
 3. **대상 선택** — AskUserQuestion: [Write/Edit Guard] [Commit Guard] [PR Guard] [모두] [취소]
 4. **액션 선택** — AskUserQuestion: [비활성화] [재설정] [취소]
-   - **비활성화**: 대상 hook 마다 `atelier git hook unregister PreToolUse "<Step 2에서 찾은 command 문자열 그대로>" [--project-dir "$HOME"]`
+   - **비활성화**: 대상 hook 마다 실행합니다. command 에 따옴표와 `$` 가 있으므로 heredoc 으로 넘깁니다 (프로젝트 범위면 `--project-dir "$HOME"` 을 뺍니다):
+     ```bash
+     atelier git hook unregister PreToolUse "$(cat <<'EOF'
+     <2번에서 찾은 command 문자열 그대로>
+     EOF
+     )" --project-dir "$HOME"
+     ```
+     heredoc 의 줄과 `EOF` 는 들여쓰지 않습니다.
    - **재설정**:
-     - Write/Edit·Commit Guard → `atelier git setup guard --project-dir "${CLAUDE_PROJECT_DIR:-.}" --scope <user|project>` 를 실행합니다. 옛 엔트리 제거와 재등록을 함께 처리하므로 별도 unregister 가 필요 없습니다 (§"git 모듈" 참조).
-     - PR Guard → unregister 후 `atelier git hook register PreToolUse "Bash" 'atelier git guard pr' --timeout=10 [--project-dir "$HOME"]` 로 재등록합니다.
+     - Write/Edit·Commit Guard → `atelier git setup guard --project-dir "${CLAUDE_PROJECT_DIR:-.}" --scope <user|project>` 를 실행합니다. 있는 등록을 제자리에서 바꾸므로 별도 unregister 가 필요 없습니다. 미리 보기와 동의는 Step 2a 의 3번과 같습니다.
+     - PR Guard → 등록이 있으면 `atelier git setup guard --project-dir "${CLAUDE_PROJECT_DIR:-.}" --scope <user|project> --existing-only` 로 새 형식으로 바꿉니다. 없으면 먼저 `atelier git hook register PreToolUse "Bash" 'atelier git guard pr' --timeout=10 [--project-dir "$HOME"]` 로 등록한 뒤 같은 명령을 실행합니다.
 5. **결과 출력**: 제거/갱신된 settings 경로와 항목을 안내하고, 재활성화는 모듈 설치(Step 1)로 가능함을 알립니다.
 
 > unregister 의 command 인자는 **list 에서 발견된 문자열 그대로** 사용합니다 (legacy `pr-guard` 설치분 포함 — 추측으로 새 형식을 만들지 않음).
 
+## Guard 가 실행되지 않을 때
+
+| 등록한 곳 | CLI 가 없음 | 설치됐지만 실행 실패·시간 초과 |
+|---|---|---|
+| 개인 설정 (`--scope user`) | 막음 | 막음 |
+| 프로젝트 설정 (`--scope project`) | 경고하고 진행 | 막음 |
+| 둘 다 | 막음 | 막음 |
+
+- 가리키는 파일이 없는 링크는 설치된 것으로 봅니다.
+- git 을 실행하지 못하거나 git 이 저장소를 읽지 못하면 막습니다 (소유자가 다른 폴더, 깨진 git 설정, 손상된 `.git`). git 저장소가 아닌 폴더에서는 막지 않습니다.
+- **다른 사용자가 만든 폴더를 연결한 컨테이너에서는 폴더를 등록하기 전까지 편집과 Bash 의 파일 수정이 막힙니다.** 폴더를 믿을 수 있으면 그 컨테이너 안에서 폴더 하나만 등록합니다. 차단 메시지에 그 폴더의 경로가 든 명령이 나옵니다:
+  ```bash
+  git config --global --add safe.directory '<저장소의 절대 경로>'
+  ```
+- `claude -p` 의 기본 출력에는 프로젝트 설정의 경고가 나오지 않습니다. 대화형 화면과 `--output-format stream-json --verbose` 에는 나옵니다.
+
+**CLI 문제로 막혔을 때 푸는 방법** — Claude 도 편집과 Bash 가 막혀 스스로 풀지 못합니다. Claude 밖에서 합니다 (git 문제면 차단 메시지의 복구 방법을 따릅니다):
+
+1. 터미널에서 CLI 를 다시 설치하고 `~/.local/bin/atelier --version` 이 버전을 출력하는지 봅니다.
+2. 바로 끄려면 편집기로 설정 파일의 `hooks.PreToolUse` 에서 `atelier git guard` 가 든 항목을 지웁니다. 파일은 개인 설정이면 `~/.claude/settings.json`, 프로젝트 설정이면 그 저장소의 `.claude/settings.json` 입니다.
+
+시간 초과로 막히면 Claude Code 의 메시지만 나오고 위 방법은 나오지 않습니다.
+
+**한계**:
+
+- **Claude Code 2.1.295 미만은 시간 초과를 막지 못합니다.** `onFailure` 설정을 모르기 때문입니다. 다른 실패는 막습니다.
+- **다른 프로젝트의 옛 등록은 그대로입니다.** 현재 프로젝트와 개인 설정만 봅니다. 프로젝트마다 `/atelier:update` 를 실행합니다.
+- **`HOME` 이 다른 환경**(devcontainer, 클라우드 세션 등)에는 그 환경의 `~/.local/bin/atelier` 가 필요합니다. 없으면 프로젝트 설정은 경고하고 진행하고, 개인 설정을 그 환경에 복사했으면 막습니다.
+- **`CLAUDE_CONFIG_DIR` 을 쓰면** `--scope user` 등록이 적용되지 않습니다. setup 은 `~/.claude/settings.json` 에 쓰지만 Claude Code 는 그 폴더의 `settings.json` 을 읽습니다.
+
+## 되돌리기
+
+바꾸기 전의 등록은 `setup guard` 결과의 `changes[].before` 에 있습니다. Step 5 의 비활성화 명령으로 새 등록을 지우고, `before` 의 값으로 다시 등록합니다. `before` 에 `timeout` 이 없으면 `--timeout` 을, `onFailure` 가 없으면 `--on-failure` 를 뺍니다:
+
+```bash
+atelier git hook register PreToolUse "<matcher>" "$(cat <<'EOF'
+<before 의 command 그대로>
+EOF
+)" --timeout <n> --on-failure <continue|block> --project-dir "$HOME"
+```
+
+`if`·`statusMessage` 처럼 이 명령으로 줄 수 없는 값이 `before` 에 있으면, 편집기로 설정 파일의 항목을 `before` 로 바꾸도록 안내합니다.
+
 ## 에러 처리
+
+**설치한 CLI 를 실행하지 못하는 경우** (`Error: ...` 에 `~/.local/bin/atelier` 가 나옴):
+- guard 를 등록하지 않고 exit 1 로 끝납니다. 등록하면 모든 편집이 막히기 때문입니다. Step 0 을 다시 실행하도록 안내합니다
 
 **ensure-binary 실패 (cargo 미설치 등):**
 - 이후 Step 을 중단하고 Rust toolchain 설치를 안내합니다 (`rustup`)
 
 **기본 브랜치 감지 실패 (remote 미설정):**
-- `atelier git setup guard` 가 `--default-branch` 없이 guard 를 등록하고 `"defaultBranch": null` 로 보고합니다.
+- `atelier git setup guard` 가 `--default-branch` 없이 guard 를 등록하고 `"defaultBranch": null` 로 보고합니다. 프로젝트 설정에 이미 박힌 값은 유지합니다.
   실패가 아니므로 setup 은 계속 진행합니다 — 비표준 기본 브랜치 repo 에서는 보호가 제한될 수 있음을 안내합니다
 
 **settings.json 이 깨진 JSON 인 경우:**
@@ -196,17 +260,31 @@ alias git-utils='atelier git'
   "settingsPath": "/work/my-repo/.claude/settings.json",
   "defaultBranch": "trunk",
   "originHeadWarmed": true,
-  "commands": [
-    "atelier git guard write --project-dir \"${CLAUDE_PROJECT_DIR:-.}\" --default-branch trunk",
-    "atelier git guard commit --project-dir \"${CLAUDE_PROJECT_DIR:-.}\" --default-branch trunk"
+  "commands": ["<write guard 의 새 명령>", "<commit guard 의 새 명령>"],
+  "removed": ["atelier git guard write --opaque-exec ask"],
+  "changes": [
+    {
+      "guard": "write",
+      "matcher": "Write|Edit",
+      "before": { "type": "command", "command": "atelier git guard write --opaque-exec ask", "timeout": 9 },
+      "after": { "type": "command", "command": "<write guard 의 새 명령>", "timeout": 9, "onFailure": "block" }
+    },
+    {
+      "guard": "commit",
+      "matcher": "Bash",
+      "before": null,
+      "after": { "type": "command", "command": "<commit guard 의 새 명령>", "onFailure": "block" }
+    }
   ],
-  "removed": [],
+  "leftAsIs": [],
+  "elsewhere": [],
   "dryRun": false
 }
 ```
 
+- 새 명령은 길어서 줄였습니다. 실제 출력에는 전체가 나옵니다.
 - user scope 는 `"defaultBranch": null` 이고 `commands` 에 `--default-branch` 가 붙지 않습니다.
-- 마이그레이션이 일어나면 `"removed"` 에 정리된 옛 command 가 담깁니다 (비어 있으면 정리할 것이 없었다는 뜻).
+- `before` 가 `null` 이면 새로 등록한 것이고, `after` 가 `null` 이면 겹치는 등록을 지운 것입니다. `changes` 가 비어 있으면 바뀐 것이 없습니다.
 
 **PR Guard 등 개별 hook 등록 (`hook register`):**
 ```json

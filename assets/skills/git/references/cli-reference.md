@@ -58,6 +58,11 @@ atelier git guard <write|commit|pr> --project-dir=<p> [--create-branch-script=<s
 - 차단 메시지 구성: 현재 브랜치, 대상 저장소, 프로젝트(+ 명령 cwd), 발동 규칙(기본 브랜치 pin/자동 감지·develop·`--protected-branches`), "가드를 의심하기 전에 브랜치부터 확인" 안내, 해소 명령. payload 최상위 `cwd` 를 명령 cwd 로 읽는다.
 - **알려진 한계 (정책상 통과)**: 인터프리터가 아닌 도구(`cargo`·`npm`·`pnpm`·`yarn`·`npx`·`make` 등)는 아예 검사하지 않는다. 인터프리터는 신뢰 호출(`python -m pytest|unittest`, `node --test`, `bun test`/`deno test`)만 통과한다. 그 밖에 절대경로 스크립트(`/x/run.sh`), alias·셸 함수·스크립트 내부, `curl -O`·옵션 없는 `wget` 도 통과한다. 별도 Bash 호출로 쪼갠 우회(예: 한 호출에서 `export HUSKY=0`, 다음 호출에서 `git commit`)는 잡지 못하고, `git checkout/restore/reset/merge/pull` 의 작업 트리 변경은 쓰기로 보지 않는다. `$TMPDIR` 같은 미해석 대상은 보호 브랜치에서 `--opaque-exec` 정책(기본 차단)을 따른다. 다른 저장소의 기본 브랜치 감지가 실패하면 fail-open.
 - `pr`: 현재 브랜치에 열린 PR 이 있으면 `gh pr create` 차단 (exit 2). branch 옵션 불필요. legacy alias: `atelier git pr-guard`.
+- **git 의 답을 얻지 못하면 차단** (exit 2): `write`·`commit`·`pr` 이 같다.
+  - git 을 실행하지 못한 경우: git 이 없거나, 시작하지 못하거나, 신호로 끝났다.
+  - git 이 저장소를 읽지 못한 경우: 소유자가 다른 폴더, 깨진 저장소·전역 git 설정, worktree 의 `.git` 이 가리키는 곳이 없음, 손상된 `.git`, 그 밖의 모르는 오류. 메시지에 git 오류와 복구 방법이 나온다.
+  - 저장소가 아닌 것이 확실하면 통과한다: 폴더와 그 상위 어디에도 `.git` 이나 bare 저장소가 없거나, git 이 `GIT_CEILING_DIRECTORIES`·파일 시스템 경계 때문에 상위 저장소를 찾지 않은 경우다.
+  - `gh` 를 실행하지 못하는 `pr` 은 통과한다.
 - `--default-branch` 미지정 시 guard 가 런타임에 readonly 감지(`origin/HEAD` → main/develop/master 추측)한다.
   이 값을 박는 것은 `atelier git setup guard` 의 책임이다 (§4).
 
@@ -67,7 +72,7 @@ atelier git guard <write|commit|pr> --project-dir=<p> [--create-branch-script=<s
 ## 3. Hook 관리
 
 ```bash
-atelier git hook register <hookType> <matcher> <command> [--timeout=<n>] [--project-dir=<p>]
+atelier git hook register <hookType> <matcher> <command> [--timeout=<n>] [--on-failure=<continue|block>] [--project-dir=<p>]
 atelier git hook unregister <hookType> <command> [--project-dir=<p>]
 atelier git hook list [hookType] [--project-dir=<p>]
 ```
@@ -75,11 +80,14 @@ atelier git hook list [hookType] [--project-dir=<p>]
 > settings.json 편집은 결정적 변환이라 CLI 가 담당한다 (LLM 이 직접 Write 하지 않음).
 > `register` 는 command **완전 일치**로만 기존 항목을 지운다 — 옛 형식(예: 꼬리에 `--default-branch main`)을
 > 정리하려면 §4 를 쓴다. 개별 hook(PR Guard 등) 등록에만 직접 사용한다.
+> `--on-failure` 는 준 때만 `onFailure` 로 기록한다. hook 이 실패하거나 시간을 넘겼을 때 Claude Code 가 할 일이고, 2.1.295 부터 적용된다.
+> command 에 따옴표나 `$` 가 있으면 `"$(cat <<'EOF' … EOF)"` 형태의 heredoc 으로 넘긴다.
+> `hooks` 가 객체가 아니거나, settings.json 이 깨진 링크이거나 읽기 전용이면 바꾸지 않고 오류로 끝난다.
 
 ## 4. Guard hook 설치 (`setup guard`)
 
 ```bash
-atelier git setup guard --project-dir <PATH> --scope <user|project> [--dry-run]
+atelier git setup guard --project-dir <PATH> --scope <user|project> [--existing-only] [--dry-run]
 ```
 
 Write/Edit·Commit guard 2종의 감지·마이그레이션·등록을 한 번에 수행하는 **설치** 명령이다. §2 의 guard
@@ -88,22 +96,29 @@ Write/Edit·Commit guard 2종의 감지·마이그레이션·등록을 한 번�
 
 수행 순서:
 
+0. `$HOME/.local/bin/atelier --version` 이 성공하는지 확인한다. 실패하면 아무것도 바꾸지 않고 exit 1 로 끝난다.
 1. `git remote set-head origin --auto` (project-dir 기준) — `origin/HEAD` warm-up. 실패해도 계속 진행하고
    `originHeadWarmed: false` 로 보고한다.
 2. 기본 브랜치 감지 — `gh repo view --json defaultBranchRef` → 실패 시 readonly 감지. 값이 없거나 공백이면
    **`--default-branch` 플래그를 통째로 생략**한다 (값 없는 플래그는 hook 실행 시 clap 파싱 실패 → exit 2 →
-   모든 편집 차단).
-3. `atelier git guard write `/`atelier git guard commit ` **접두** 일치 기존 엔트리 제거 (마이그레이션).
-4. `PreToolUse`/`Write|Edit` + `PreToolUse`/`Bash` 를 **단일 쓰기**로 등록.
+   모든 편집 차단). `project` 에서 감지하지 못하면 이미 있던 값을 유지한다. 셸에서 따옴표가 필요한 이름은
+   명령에 넣지 않는다.
+3. 그 scope 의 settings.json 에 있는 `write`·`commit`·`pr` guard 등록을 새 형식으로 **제자리에서** 바꾼다. matcher, `timeout`, 그 밖의 필드와 명령 인자를 유지한다. legacy `pr-guard` 는 `guard pr` 로 바꾼다. 다른 등록에 완전히 덮이는 중복은 지운다.
+4. 없는 `write`(`Write|Edit`)·`commit`(`Bash`) 를 등록한다. `pr` 은 새로 등록하지 않는다. 3과 4를 **단일 쓰기**로 저장하고, 바뀐 것이 없으면 쓰지 않는다.
 
-- `--scope user` 는 `--default-branch` 를 박지 않는다 — 전역 pin 하나가 모든 프로젝트에 한 repo 의 기본
+- **등록되는 명령**: `"$HOME"/.local/bin/atelier git guard <대상> …` 뒤에 실패 처리를 붙이고 `"onFailure": "block"` 을 함께 기록한다. POSIX sh 에서 동작한다. `user` 는 atelier 를 실행하지 못하면 막는다. `project` 는 CLI 가 없으면 경고(`systemMessage`)하고 통과하고, 설치됐는데 실패하면 막는다.
+- `--existing-only` 는 3만 한다. 1·2 를 건너뛰고 있던 `--default-branch` 값을 유지한다.
+- 다른 명령으로 감싸거나 셸 연산자를 더한 등록은 바꾸지 않고 `leftAsIs` 로 알린다.
+- 다른 scope 의 settings.json 과 프로젝트의 settings.local.json 은 바꾸지 않고, guard 가 있으면 `elsewhere` 로 알린다.
+
+- `--scope user` 는 `--default-branch` 를 박지 않고, 있던 값도 지운다 — 전역 pin 하나가 모든 프로젝트에 한 repo 의 기본
   브랜치를 강요하기 때문(#810). 1단계 warm-up 이 런타임 감지로 대체한다. pin 이 필요하면 `--scope project`.
 - `--project-dir` 는 **보호 대상 repo** 다 (warm-up·감지의 앵커). settings.json 경로는 scope 가 정한다:
   `user` → `$HOME/.claude/settings.json`, `project` → `<project-dir>/.claude/settings.json`.
 - settings.json 에는 `--project-dir "${CLAUDE_PROJECT_DIR:-.}"` 가 **리터럴로** 기록된다 (hook 실행 시점 expand).
 - `--dry-run` 은 계획(등록될 command, 제거될 항목)만 출력하고 파일을 쓰지 않는다.
 - 재실행은 멱등이다.
-- 등록되는 hook 은 `--opaque-exec` 를 넘기지 않으므로 기본 block 이 적용된다. 바꾸려면 hook command 에 플래그를 직접 추가한다.
+- 새로 등록하는 hook 은 `--opaque-exec` 를 넘기지 않으므로 기본 block 이 적용된다. 바꾸려면 hook command 의 `guard commit` 바로 뒤에 플래그를 추가한다. 다시 실행해도 유지된다.
 
 **출력 (JSON):**
 
@@ -113,17 +128,32 @@ Write/Edit·Commit guard 2종의 감지·마이그레이션·등록을 한 번�
   "settingsPath": "/work/my-repo/.claude/settings.json",
   "defaultBranch": "trunk",
   "originHeadWarmed": true,
-  "commands": [
-    "atelier git guard write --project-dir \"${CLAUDE_PROJECT_DIR:-.}\" --default-branch trunk",
-    "atelier git guard commit --project-dir \"${CLAUDE_PROJECT_DIR:-.}\" --default-branch trunk"
+  "commands": ["<write 명령>", "<commit 명령>"],
+  "removed": ["atelier git guard write"],
+  "changes": [
+    {
+      "guard": "write",
+      "matcher": "Write|Edit",
+      "before": { "type": "command", "command": "atelier git guard write" },
+      "after": { "type": "command", "command": "<write 명령>", "onFailure": "block" }
+    }
   ],
-  "removed": [],
+  "leftAsIs": [],
+  "elsewhere": [{ "settingsPath": "/home/me/.claude/settings.json", "commands": ["<다른 파일의 명령>"] }],
   "dryRun": false
 }
 ```
 
-> `removed` 는 접두 매칭으로 정리된 옛 등록분이다 — 비어 있지 않으면 마이그레이션이 일어난 것이다.
-> guard hook 의 비활성화·재설정 절차는 통합 setup 의 hook 관리 모드가 담당한다.
+| 필드 | 뜻 |
+|---|---|
+| `commands` | 실행 뒤 이 파일에 있는 guard 명령 전부 |
+| `removed` | 전에 있었고 실행 뒤에는 없는 명령 |
+| `changes` | 바뀐 hook 항목 전체. 새로 등록하면 `before` 가, 중복을 지우면 `after` 가 `null` |
+| `leftAsIs` | 알아볼 수 없어서 그대로 둔 guard 명령 |
+| `elsewhere` | 다른 설정 파일의 guard. 읽지 못한 파일은 `error` 가 붙는다 |
+| `originHeadWarmed` | `--existing-only` 면 `null` |
+
+> guard hook 의 비활성화·재설정·되돌리기와 실패할 때의 동작은 통합 setup 의 hook 관리 모드가 담당한다.
 
 ## 5. push-check (Stop hook)
 
