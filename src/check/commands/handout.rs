@@ -1,7 +1,7 @@
 use super::output::Output;
 use super::round::{tell_ledger_error, tell_saved};
 use super::session::{Session, Unit};
-use crate::check::core::engine::{AckResult, Acked, Class, Due, Exit, ScopeId};
+use crate::check::core::engine::{AckResult, Acked, Due, Exit, ScopeId};
 use crate::shared::text::{escape_json, escape_unprintable};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -71,7 +71,7 @@ fn render(job: &str, due: &Due, units: &[Unit]) -> String {
         rule: failing.scope.rule().name(),
         unit: name(&failing.scope, units),
         code: &failing.code,
-        class: Class::of(&failing.code).name(),
+        class: failing.class.name(),
         since: failing.since,
         consecutive: failing.consecutive,
     });

@@ -1,5 +1,5 @@
 use super::ledger::{AckResult, Item, Ledger, ScopeId, State};
-use super::transitions::LEASE;
+use super::transitions::{Class, LEASE};
 use serde_json::{Map, Value};
 
 const DUE_LIMIT: usize = 10;
@@ -19,6 +19,7 @@ pub struct Due {
 pub struct FailingUnit {
     pub scope: ScopeId,
     pub code: String,
+    pub class: Class,
     pub since: u64,
     pub consecutive: u64,
 }
@@ -83,6 +84,7 @@ impl Ledger {
             Some(FailingUnit {
                 scope: id.clone(),
                 code: fail.code.clone(),
+                class: fail.class.known(),
                 since: fail.since,
                 consecutive: fail.count,
             })

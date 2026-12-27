@@ -121,6 +121,16 @@ pub(super) enum RecordedClass {
     Other(String),
 }
 
+impl RecordedClass {
+    /// A class this version does not know has to be fixed.
+    pub fn known(&self) -> Class {
+        match self {
+            RecordedClass::Known(class) => *class,
+            RecordedClass::Other(_) => Class::Fix,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(try_from = "RawItem", into = "RawItem")]
 pub(super) struct Item {

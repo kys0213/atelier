@@ -250,6 +250,23 @@ fn a_failure_is_recorded_on_its_unit_only() {
 }
 
 #[test]
+fn a_failure_is_recorded_with_the_class_of_its_code() {
+    for (code, class) in [
+        ("timeout", "transient"),
+        ("network", "transient"),
+        ("rate_limited", "transient"),
+        ("server_error", "transient"),
+        ("budget_exhausted", "transient"),
+        ("baseline_required", "fix"),
+        ("unknown", "fix"),
+    ] {
+        let fx = Fixture::new();
+        fx.run(&FakeRule::new(&[APP], |_, _| Err(Failure::new(code))));
+        assert_eq!(at(&fx.json(), APP)["fail"]["class"], class, "{code}");
+    }
+}
+
+#[test]
 fn each_rule_reads_its_own_units() {
     let fx = Fixture::new();
     let issues = FakeRule::new(&["Example-Org/App"], |_, _| holds(&["k"]));
