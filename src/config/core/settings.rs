@@ -33,7 +33,25 @@ impl Problem {
     fn is_same(&self, other: &Problem) -> bool {
         match (self, other) {
             (Problem::BadValue { key, .. }, Problem::BadValue { key: other, .. }) => key == other,
+            (
+                Problem::Overlap { jobs, rule, unit },
+                Problem::Overlap {
+                    jobs: other_jobs,
+                    rule: other_rule,
+                    unit: other,
+                },
+            ) => {
+                (jobs, rule) == (other_jobs, other_rule)
+                    && rule.unit_id(unit) == rule.unit_id(other)
+            }
             _ => self == other,
+        }
+    }
+
+    fn overlapping(&self) -> Option<([Job; 2], Rule)> {
+        match self {
+            Problem::Overlap { jobs, rule, .. } => Some((*jobs, *rule)),
+            Problem::NotAnObject { .. } | Problem::BadValue { .. } => None,
         }
     }
 }
@@ -61,6 +79,27 @@ pub struct Change {
     pub remaining: Vec<Problem>,
     /// Check names this version does not know that the change removed.
     pub forgotten: Vec<String>,
+}
+
+/// Why a change was not saved.
+#[derive(Debug)]
+pub struct Refusal {
+    pub added: Vec<Problem>,
+    /// Overlaps from before the change that `added` only extends to more units.
+    pub fix_first: Vec<([Job; 2], Rule)>,
+}
+
+impl Refusal {
+    fn new(before: &[Problem], added: Vec<Problem>) -> Self {
+        let old: Vec<_> = before.iter().filter_map(Problem::overlapping).collect();
+        let mut fix_first = Vec::new();
+        for overlap in added.iter().filter_map(Problem::overlapping) {
+            if old.contains(&overlap) && !fix_first.contains(&overlap) {
+                fix_first.push(overlap);
+            }
+        }
+        Refusal { added, fix_first }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -188,7 +227,7 @@ pub fn change(
     document: &mut Map<String, Value>,
     key: Key,
     values: &[String],
-) -> Result<Change, Vec<Problem>> {
+) -> Result<Change, Refusal> {
     let (_, before) = Settings::inspect(document);
     let forgotten = unknown_checks(document, key);
     if values.is_empty() {
@@ -196,7 +235,7 @@ pub fn change(
     } else {
         assign(document, key, values)
     }
-    .map_err(|problem| vec![problem])?;
+    .map_err(|problem| Refusal::new(&before, vec![problem]))?;
 
     let (_, after) = Settings::inspect(document);
     let (remaining, added): (Vec<_>, Vec<_>) = after
@@ -208,7 +247,7 @@ pub fn change(
             forgotten,
         })
     } else {
-        Err(added)
+        Err(Refusal::new(&before, added))
     }
 }
 
@@ -325,5 +364,21 @@ fn warn_unknown_entries<'a>(
             }
         }
         parents.pop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bad_value_is_the_same_mistake_in_other_words() {
+        let bad = |key, reason: &str| Problem::BadValue {
+            key,
+            reason: reason.to_string(),
+        };
+        let account = bad(Key::Account, "one");
+        assert!(account.is_same(&bad(Key::Account, "two")));
+        assert!(!account.is_same(&bad(Key::Repos, "one")));
     }
 }
