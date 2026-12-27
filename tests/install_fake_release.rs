@@ -107,6 +107,34 @@ pub struct Run {
     pub stderr: String,
 }
 
+impl Run {
+    #[track_caller]
+    pub fn shows(&self, text: &str) {
+        assert!(self.stdout.contains(text), "stdout lacks {text:?}\n{self}");
+    }
+
+    #[track_caller]
+    pub fn hides(&self, text: &str) {
+        assert!(!self.stdout.contains(text), "stdout has {text:?}\n{self}");
+    }
+
+    #[track_caller]
+    pub fn reports(&self, text: &str) {
+        assert!(self.stderr.contains(text), "stderr lacks {text:?}\n{self}");
+    }
+}
+
+impl std::fmt::Display for Run {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            code,
+            stdout,
+            stderr,
+        } = self;
+        write!(f, "exit {code:?}\n[stdout]\n{stdout}\n[stderr]\n{stderr}")
+    }
+}
+
 impl From<Output> for Run {
     fn from(output: Output) -> Self {
         Self {
@@ -298,27 +326,25 @@ impl Sandbox {
                 .output()
                 .unwrap(),
         );
-        eprintln!(
-            "exit {:?}\n{}\n[stderr]\n{}",
-            run.code, run.stdout, run.stderr
-        );
         self.assert_no_leftovers();
         run
     }
 
-    pub fn succeeds(&self, args: &[&str]) -> String {
+    #[track_caller]
+    pub fn succeeds(&self, args: &[&str]) -> Run {
         let run = self.run(args);
-        assert_eq!(run.code, Some(0));
-        assert_eq!(run.stderr, "");
-        assert_eq!(run.stdout.matches(ORDER).count(), 1);
-        run.stdout
+        assert_eq!(run.code, Some(0), "{run}");
+        assert_eq!(run.stderr, "", "{run}");
+        assert_eq!(run.stdout.matches(ORDER).count(), 1, "{run}");
+        run
     }
 
-    pub fn fails(&self, args: &[&str]) -> String {
+    #[track_caller]
+    pub fn fails(&self, args: &[&str]) -> Run {
         let run = self.run(args);
-        assert_eq!(run.code, Some(1));
-        assert!(run.stderr.contains("오류: "));
-        run.stderr
+        assert_eq!(run.code, Some(1), "{run}");
+        run.reports("오류: ");
+        run
     }
 
     pub fn start(&self, args: &[&str]) -> Installer {

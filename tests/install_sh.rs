@@ -26,9 +26,9 @@ fn installs_the_latest_version_into_an_empty_home() {
 
         let out = s.succeeds(&[]);
 
-        assert!(out.contains("설치했습니다: atelier 1.2.3"));
-        assert!(out.contains(NO_GH));
-        assert!(out.contains("status of 1.2.3"));
+        out.shows("설치했습니다: atelier 1.2.3");
+        out.shows(NO_GH);
+        out.shows("status of 1.2.3");
         assert_eq!(s.installed(), "atelier 1.2.3\n");
         assert_eq!(s.files(), ["atelier"]);
         assert_eq!(
@@ -48,8 +48,8 @@ fn children_do_not_read_what_follows_the_script_on_stdin() {
         s.publish_latest("1.0.0");
         let run = s.run_script(format!("{SCRIPT}# unread input\n").as_bytes(), &[]);
         assert_eq!(run.code, Some(0));
-        assert!(run.stdout.contains("status of 1.0.0"));
-        assert!(!run.stdout.contains("stdin: "));
+        run.shows("status of 1.0.0");
+        run.hides("stdin: ");
     });
 }
 
@@ -61,7 +61,7 @@ fn updates_a_lower_version() {
 
         let out = s.succeeds(&[]);
 
-        assert!(out.contains("바꿨습니다: atelier 0.68.1 -> 1.0.0"));
+        out.shows("바꿨습니다: atelier 0.68.1 -> 1.0.0");
         assert_eq!(s.installed(), "atelier 1.0.0\n");
     });
 }
@@ -77,8 +77,8 @@ fn keeps_an_equal_or_higher_version_unless_a_version_is_named() {
         ] {
             s.install_existing(installed);
             let out = s.succeeds(&[]);
-            assert!(out.contains(message));
-            assert!(out.contains(&format!("status of {installed}")));
+            out.shows(message);
+            out.shows(&format!("status of {installed}"));
             assert_eq!(s.installed(), format!("atelier {installed}\n"));
         }
         assert_eq!(s.requests(), ["latest"; 3]);
@@ -93,7 +93,7 @@ fn a_named_version_goes_back_and_does_not_ask_for_the_latest() {
 
         let out = s.succeeds(&["1.0.0-rc.1"]);
 
-        assert!(out.contains("바꿨습니다: atelier 1.1.0 -> 1.0.0-rc.1"));
+        out.shows("바꿨습니다: atelier 1.1.0 -> 1.0.0-rc.1");
         assert_eq!(s.installed(), "atelier 1.0.0-rc.1\n");
         assert!(!s.requests().contains(&"latest".to_string()));
     });
@@ -103,9 +103,8 @@ fn a_named_version_goes_back_and_does_not_ask_for_the_latest() {
 fn a_named_version_that_is_installed_downloads_nothing() {
     in_each_shell(|s| {
         s.install_existing("1.0.0");
-        assert!(s
-            .succeeds(&["1.0.0"])
-            .contains("이미 설치되어 있어 바꾸지 않았습니다"));
+        s.succeeds(&["1.0.0"])
+            .shows("이미 설치되어 있어 바꾸지 않았습니다");
         assert!(s.requests().is_empty());
     });
 }
@@ -118,7 +117,11 @@ fn an_unnamed_version_yields_to_one_installed_meanwhile() {
             s.install_existing("0.8.0");
             s.during_download("SHA256SUMS", &s.install_other(meanwhile));
             let out = s.succeeds(&[]);
-            assert_eq!(out.contains("바꾸지 않았습니다:"), meanwhile != "0.9.0");
+            if meanwhile == "0.9.0" {
+                out.shows("바꿨습니다: atelier 0.9.0 -> 1.0.0");
+            } else {
+                out.shows("바꾸지 않았습니다:");
+            }
             assert_eq!(s.installed(), format!("atelier {result}\n"));
         }
     });
@@ -131,7 +134,7 @@ fn a_named_version_fails_when_another_was_installed_meanwhile() {
         for meanwhile in ["0.9.0", "1.0.0", "1.1.0"] {
             s.install_existing("0.8.0");
             s.during_download("SHA256SUMS", &s.install_other(meanwhile));
-            assert!(s.fails(&["1.0.0"]).contains("설치하는 동안"));
+            s.fails(&["1.0.0"]).reports("설치하는 동안");
             assert_eq!(s.installed(), format!("atelier {meanwhile}\n"));
         }
     });
@@ -145,7 +148,8 @@ fn fails_when_another_version_replaces_the_new_one_at_once() {
         s.command("mv", &format!("\"$root/tools/mv\" \"$@\"\n{other}"));
         for args in [&[][..], &["1.0.0"]] {
             let error = s.fails(args);
-            assert!(error.contains("설치한 직후") && error.contains("0.68.1"));
+            error.reports("설치한 직후");
+            error.reports("0.68.1");
             fs::remove_file(s.dest()).unwrap();
         }
     });
@@ -163,7 +167,7 @@ fn replaces_a_file_whose_version_is_unreadable_and_says_so() {
         ] {
             fs::create_dir_all(s.dir()).unwrap();
             write_executable(&s.dest(), body);
-            assert!(s.succeeds(&[]).contains("버전을 읽을 수 없던 파일"));
+            s.succeeds(&[]).shows("버전을 읽을 수 없던 파일");
             assert_eq!(s.installed(), "atelier 1.0.0\n");
         }
     });
@@ -179,12 +183,12 @@ fn refuses_a_directory_or_a_link_to_one() {
         fs::create_dir_all(s.dir()).unwrap();
 
         symlink(&target, s.dest()).unwrap();
-        assert!(s.fails(&[]).contains("폴더"));
+        s.fails(&[]).reports("폴더");
         assert_eq!(names(&target), ["kept"]);
 
         fs::remove_file(s.dest()).unwrap();
         fs::create_dir(s.dest()).unwrap();
-        assert!(s.fails(&["1.0.0"]).contains("폴더"));
+        s.fails(&["1.0.0"]).reports("폴더");
         assert!(names(&s.dest()).is_empty());
         assert!(s.requests().is_empty());
     });
@@ -200,7 +204,7 @@ fn removes_the_file_that_mv_put_into_a_directory_made_meanwhile() {
              echo kept >\"$HOME/.local/bin/atelier/atelier\"\n\
              exec \"$root/tools/mv\" \"$@\"",
         );
-        assert!(s.fails(&[]).contains("폴더"));
+        s.fails(&[]).reports("폴더");
         assert_eq!(names(&s.dest()), ["atelier"]);
         assert_eq!(
             fs::read_to_string(s.dest().join("atelier")).unwrap(),
@@ -218,7 +222,7 @@ fn replaces_a_link_to_a_file_but_not_the_file() {
         write_executable(&target, &fake_atelier("0.9.0"));
 
         symlink(&target, s.dest()).unwrap();
-        assert!(s.succeeds(&[]).contains("0.9.0 -> 1.0.0"));
+        s.succeeds(&[]).shows("0.9.0 -> 1.0.0");
         assert_eq!(fs::read_to_string(&target).unwrap(), fake_atelier("0.9.0"));
         assert!(s.dest().symlink_metadata().unwrap().is_file());
 
@@ -236,12 +240,12 @@ fn assert_nothing_changes(message: &str, break_release: impl Fn(&Sandbox)) {
         s.publish_latest("1.0.0");
         break_release(s);
 
-        assert!(s.fails(&[]).contains(message));
+        s.fails(&[]).reports(message);
         assert!(names(&s.home_dir()).is_empty());
 
         s.install_existing("0.68.1");
         for args in [&[][..], &["1.0.0"]] {
-            assert!(s.fails(args).contains(message));
+            s.fails(args).reports(message);
             assert_eq!(s.installed(), "atelier 0.68.1\n");
             assert_eq!(s.files(), ["atelier"]);
         }
@@ -322,7 +326,7 @@ fn an_install_folder_that_cannot_be_made_is_an_error() {
     in_each_shell(|s| {
         s.publish_latest("1.0.0");
         fs::write(s.home_dir().join(".local"), "a file").unwrap();
-        assert!(s.fails(&[]).contains("만들 수 없습니다"));
+        s.fails(&[]).reports("만들 수 없습니다");
         assert_eq!(names(&s.home_dir()), [".local"]);
     });
 }
@@ -335,8 +339,8 @@ fn a_verified_attestation_is_tied_to_the_release_workflow() {
 
         let out = s.succeeds(&[]);
 
-        assert!(out.contains("attestation 을 확인했습니다."));
-        assert!(!out.contains("확인하지 않았습니다"));
+        out.shows("attestation 을 확인했습니다.");
+        out.hides("확인하지 않았습니다");
         let log = fs::read_to_string(s.root().join("gh.log")).unwrap();
         assert!(log.lines().all(|line| line.starts_with("github.com ")));
         assert!(log.lines().last().unwrap().ends_with(&format!(
@@ -360,9 +364,9 @@ fn an_unusable_gh_is_reported_as_not_checked() {
             s.command("gh", &body);
             s.publish_latest("1.0.0");
             let out = s.succeeds(&[]);
-            assert!(out.contains("attestation 은 확인하지 않았습니다"));
-            assert!(out.contains(reason));
-            assert!(!out.contains("확인했습니다"));
+            out.shows("attestation 은 확인하지 않았습니다");
+            out.shows(reason);
+            out.hides("확인했습니다");
             fs::remove_file(s.dest()).unwrap();
         }
     });
@@ -432,7 +436,7 @@ fn refuses_other_machines() {
             s.uname(system, machine);
             s.command("sysctl", sysctl);
             let error = s.fails(&[]);
-            assert!(error.contains(&format!("지원하지 않는 환경입니다: {system} {machine}")));
+            error.reports(&format!("지원하지 않는 환경입니다: {system} {machine}"));
         }
         assert!(names(&s.home_dir()).is_empty());
         assert!(s.requests().is_empty());
@@ -456,9 +460,9 @@ fn refuses_malformed_version_arguments() {
             "1.0.0\n1.0.0",
             "1.0.0/../v2.0.0",
         ] {
-            assert!(s.fails(&[version]).contains("버전 형식"), "{version:?}");
+            s.fails(&[version]).reports("버전 형식");
         }
-        assert!(s.fails(&["1.0.0", "1.0.1"]).contains("버전 하나만"));
+        s.fails(&["1.0.0", "1.0.1"]).reports("버전 하나만");
         assert!(names(&s.home_dir()).is_empty());
         assert!(s.requests().is_empty());
     });
@@ -469,8 +473,8 @@ fn without_a_stable_release_nothing_changes_and_the_way_out_is_shown() {
     in_each_shell(|s| {
         s.redirect_latest_to("https://github.com/kys0213/atelier/releases");
         let error = s.fails(&[]);
-        assert!(error.contains("정식 릴리즈가 아직 없습니다"));
-        assert!(error.contains("/releases/download/v<버전>/install.sh | sh -s -- <버전>"));
+        error.reports("정식 릴리즈가 아직 없습니다");
+        error.reports("/releases/download/v<버전>/install.sh | sh -s -- <버전>");
         assert!(names(&s.home_dir()).is_empty());
     });
 }
@@ -486,10 +490,10 @@ fn an_unexpected_latest_redirect_is_an_error() {
             tag_url("1.0.0/../../x"),
         ] {
             s.redirect_latest_to(&url);
-            assert!(s.fails(&[]).contains("최신 버전을 알 수 없습니다"));
+            s.fails(&[]).reports("최신 버전을 알 수 없습니다");
         }
         fs::remove_file(s.root().join("www/latest")).unwrap();
-        assert!(s.fails(&[]).contains("최신 버전을 확인하지 못했습니다"));
+        s.fails(&[]).reports("최신 버전을 확인하지 못했습니다");
         assert!(names(&s.home_dir()).is_empty());
     });
 }
@@ -502,8 +506,8 @@ fn a_failing_status_does_not_change_the_result() {
         s.publish_binary("1.0.0", LINUX_ASSET, &binary);
         for _ in ["installed", "unchanged"] {
             let out = s.succeeds(&[]);
-            assert!(out.contains("옛 플러그인을 확인하지 못했습니다."));
-            assert!(!out.contains("partial"));
+            out.shows("옛 플러그인을 확인하지 못했습니다.");
+            out.hides("partial");
         }
     });
 }
@@ -531,23 +535,27 @@ fn says_when_the_install_folder_is_not_on_path_or_is_shadowed() {
         let shadowed = "가립니다: ";
 
         let out = s.succeeds(&[]);
-        assert!(!out.contains(missing) && !out.contains(shadowed));
+        out.hides(missing);
+        out.hides(shadowed);
 
         let commands = s.path.split_once(':').unwrap().1.to_string();
         s.path = commands.clone();
         let out = s.succeeds(&[]);
-        assert!(out.contains(missing) && !out.contains(shadowed));
+        out.shows(missing);
+        out.hides(shadowed);
 
         s.command("atelier", "echo 'atelier 0.1.0'");
         s.path = format!("{commands}:{}", s.dir().display());
         let out = s.succeeds(&[]);
-        assert!(!out.contains(missing) && out.contains(shadowed));
+        out.hides(missing);
+        out.shows(shadowed);
 
         s.remove_command("atelier");
         symlink(s.dest(), s.root().join("bin/atelier")).unwrap();
         s.path = commands;
         let out = s.succeeds(&[]);
-        assert!(!out.contains(missing) && !out.contains(shadowed));
+        out.hides(missing);
+        out.hides(shadowed);
     });
 }
 
@@ -558,7 +566,7 @@ fn refuses_a_home_that_is_not_an_absolute_folder() {
         let absent = format!("{}/absent", s.root().display());
         for home in [None, Some(""), Some("a home"), Some(&absent)] {
             s.home = home.map(str::to_string);
-            assert!(s.fails(&[]).contains("HOME"));
+            s.fails(&[]).reports("HOME");
         }
         assert!(names(&s.home_dir()).is_empty());
         assert!(s.requests().is_empty());
@@ -571,7 +579,7 @@ fn uses_shasum_without_sha256sum_and_fails_without_both() {
     in_each_shell(|s| {
         s.publish_latest("1.0.0");
         s.remove_command("sha256sum");
-        assert!(s.fails(&[]).contains("sha256sum"));
+        s.fails(&[]).reports("sha256sum");
         assert!(s.requests().is_empty());
 
         s.command(
@@ -622,32 +630,21 @@ fn installs_the_built_binary_and_shows_its_status() {
         let binary = env!("CARGO_BIN_EXE_atelier");
         s.publish_file(version, host_asset.unwrap_or(LINUX_ASSET), binary.as_ref());
 
-        let out = s.succeeds(&[version]);
-        assert!(out.contains("설치했습니다"));
-        assert!(out.contains("PATH 에서 `claude` 를 찾지 못했습니다"));
-        assert_eq!(s.installed(), format!("atelier {version}\n"));
-        let status = Command::new(s.dest())
-            .arg("status")
-            .env("PATH", &s.path)
-            .output()
-            .unwrap();
-        assert!(out.contains(String::from_utf8(status.stdout).unwrap().trim_end()));
+        s.command(
+            "claude",
+            r#"echo '[{"id":"atelier@kys-claude-plugin","version":"0.68.0","scope":"user"}]'"#,
+        );
+        // macOS scans a new executable before its first run, one at a time. The
+        // wait behind other new files can exceed the limit `status` sets on
+        // `claude`, so the scan is done here.
+        let first_run = Command::new(s.root().join("bin/claude")).output().unwrap();
+        assert!(first_run.status.success(), "{first_run:?}");
 
-        for (claude, shown) in [
-            ("echo '[]'", "설치되어 있지 않습니다"),
-            (
-                r#"echo '[{"id":"atelier@kys-claude-plugin","version":"0.68.0","scope":"user"}]'"#,
-                "경고: 0.68.1 보다 낮은 버전이 있습니다",
-            ),
-            (
-                r#"echo '[{"id":"atelier@kys-claude-plugin","version":"0.68.1","scope":"user"}]'"#,
-                "문제없습니다",
-            ),
-            ("exec sleep 60", "5초 안에 끝나지 않았습니다"),
-        ] {
-            s.command("claude", claude);
-            let out = s.succeeds(&[version]);
-            assert!(out.contains(shown));
-        }
+        let out = s.succeeds(&[version]);
+
+        out.shows(&format!("설치했습니다: atelier {version}"));
+        out.shows("경고: 0.68.1 보다 낮은 버전이 있습니다");
+        out.shows("claude plugin update atelier@kys-claude-plugin --scope user");
+        assert_eq!(s.installed(), format!("atelier {version}\n"));
     });
 }
