@@ -54,8 +54,6 @@ cargo build --release --locked
 ./target/release/atelier --help
 ```
 
-플러그인의 hook 과 CLI 설치 스크립트(`assets/scripts/ensure-binary.sh`)에는 `/bin/bash` 가 필요해요.
-
 ## 배치
 
 | 경로 | 내용 |
