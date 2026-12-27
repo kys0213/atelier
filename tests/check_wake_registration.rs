@@ -13,7 +13,7 @@ use std::process::Command;
 use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
 
-const REGISTERED: &str = r#"A="$HOME/.local/bin/atelier"; "$A" check run health --wake-on-failure; c=$?; case $c in 0|1|3|4|5) exit $c;; esac; S="$HOME/.atelier/wake/cli"; [ -n "$(find "$S" -mmin -50 2>/dev/null)" ] && exit $c; mkdir -p "${S%/*}"; touch "$S"; exit 0"#;
+const REGISTERED: &str = r#"A="$HOME/.local/bin/atelier"; "$A" check run health --wake-on-failure; c=$?; case $c in 0|1|3|4|5) exit $c;; esac; S="$HOME/.atelier/wake/cli"; mkdir -p "${S%/*}"; touch "$S.now"; [ -n "$(find "$S" -mmin -50 ! -newer "$S.now" 2>/dev/null)" ] && exit $c; touch "$S"; exit 0"#;
 
 /// A home folder with a space in its path.
 struct Home {
@@ -61,8 +61,11 @@ impl Home {
     }
 
     fn date(&self, seconds_ago: u64) {
+        self.date_at(SystemTime::now() - Duration::from_secs(seconds_ago));
+    }
+
+    fn date_at(&self, time: SystemTime) {
         let file = File::options().write(true).open(self.stamp()).unwrap();
-        let time = SystemTime::now() - Duration::from_secs(seconds_ago);
         file.set_modified(time).unwrap();
     }
 
@@ -135,6 +138,30 @@ fn the_agent_is_woken_every_time_when_that_cannot_be_recorded() {
         let home = Home::new(shell);
         fs::write(home.at(".atelier"), "").unwrap();
         assert_eq!((home.check(), home.check()), (0, 0), "{shell}");
+    });
+}
+
+#[test]
+fn a_record_from_the_future_does_not_hide_a_failure() {
+    in_each_shell(|shell| {
+        let home = Home::new(shell);
+        assert_eq!(home.check(), 0, "{shell}");
+        home.date_at(SystemTime::now() + Duration::from_secs(24 * 60 * 60));
+        assert_eq!((home.check(), home.check()), (0, 127), "{shell}");
+    });
+}
+
+#[test]
+fn the_agent_is_woken_when_the_present_cannot_be_marked() {
+    in_each_shell(|shell| {
+        let home = Home::new(shell);
+        assert_eq!(home.check(), 0, "{shell}");
+        let folder = home.at(".atelier/wake");
+        let _ = fs::remove_file(folder.join("cli.now"));
+        fs::set_permissions(&folder, PermissionsExt::from_mode(0o500)).unwrap();
+        let ended = (home.check(), home.check());
+        fs::set_permissions(&folder, PermissionsExt::from_mode(0o700)).unwrap();
+        assert_eq!(ended, (0, 0), "{shell}");
     });
 }
 
