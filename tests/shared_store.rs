@@ -164,6 +164,64 @@ fn unusable_files_are_told_apart_and_never_written() {
 }
 
 #[test]
+fn a_key_written_twice_in_one_object_is_refused_by_name() {
+    for (content, key) in [
+        (r#"{"schema":1,"a":"secret-1","a":"secret-2"}"#, "a"),
+        (r#"{"schema":1,"schema":1}"#, "schema"),
+        (r#"{"schema":1,"a":1,"b":2,"a":1}"#, "a"),
+        (r#"{"schema":1,"o":{"in":{"a":null,"a":null}}}"#, "a"),
+        (r#"{"schema":1,"l":[0,[{"b":1},{"a":[],"a":{}}]]}"#, "a"),
+        (r#"{"schema":1,"a":true,"\u0061":false}"#, "a"),
+        (r#"{"schema":1,"\ud55c":1.5,"한":-2}"#, "한"),
+        (r#"{"schema":1,"":1,"":2}"#, ""),
+        (r#"{"schema":1,"a\u202e\n":1,"a\u202e\n":2}"#, "a\u{202e}\n"),
+    ] {
+        let fx = Fixture::with_file(content);
+        for result in [
+            fx.document().read().map(|_| ()),
+            fx.put("account", "octocat"),
+        ] {
+            let error = result.expect_err(content);
+            let shown = error.to_string();
+            assert!(
+                matches!(
+                    error,
+                    StoreError::Unusable {
+                        reason: Unusable::Corrupt(_),
+                        ..
+                    }
+                ),
+                "{content}: {shown}"
+            );
+            assert!(shown.contains(&format!("{key:?}")), "{content}: {shown}");
+            assert!(!shown.contains("secret"), "{shown}");
+        }
+        assert_eq!(fs::read_to_string(fx.path()).unwrap(), content);
+    }
+}
+
+#[test]
+fn a_key_may_be_used_again_in_another_object() {
+    let content = concat!(
+        r#"{"zeta":123456789012345678901234567890,"schema":1,"beta":1.50,"#,
+        r#""a":{"a":{"a":-0.0},"A":1e+999},"l":[{"a":1},{"a":1},"a","a"],"n":null,"t":true}"#
+    );
+    let fx = Fixture::with_file(content);
+    let document = fx.document().read().unwrap().unwrap();
+    assert_eq!(
+        Value::Object(document),
+        serde_json::from_str::<Value>(content).unwrap()
+    );
+    fx.put("account", "octocat").unwrap();
+    let written: String = fs::read_to_string(fx.path())
+        .unwrap()
+        .split_whitespace()
+        .collect();
+    let expected = content.strip_suffix('}').unwrap();
+    assert_eq!(written, format!(r#"{expected},"account":"octocat"}}"#));
+}
+
+#[test]
 fn a_path_that_cannot_be_read_is_not_a_missing_file() {
     let directory = Fixture::new();
     fs::create_dir_all(directory.path()).unwrap();
@@ -588,4 +646,18 @@ fn a_document_in_a_subfolder_is_as_private_as_the_others() {
         Err(StoreError::Io { path, .. }) => assert_eq!(path, state),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_new_file_in_a_linked_folder_is_reported_at_the_asked_path() {
+    let shared = TempDir::new().unwrap();
+    let fx = Fixture::new();
+    symlink(shared.path(), fx.folder()).unwrap();
+
+    let updated = fx.document().update(SHORT, |document| {
+        document.insert("account".into(), "octocat".into());
+        Ok::<_, StoreError>(())
+    });
+
+    assert_eq!(updated.unwrap().created, Some(fx.path()));
 }

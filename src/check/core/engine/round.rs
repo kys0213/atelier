@@ -1,14 +1,17 @@
 use super::handout::{Acked, Due};
 use super::ledger::{AckResult, Ledger, ScopeId};
 use super::transitions::{
-    BaselineMark, CommitReport, Failure, Outcome, Ticket, TicketScope, UnknownRound,
+    BaselineMark, CommitReport, Failure, Forgotten, Outcome, Ticket, TicketScope, UnknownRound,
+    OUT_OF_TIME,
 };
-use crate::check::core::rules::{CheckRule, ScanContext};
+use crate::check::core::rules::{CheckRule, ScanContext, Seen};
 use crate::shared::clock::{Clock, Deadline};
 use crate::shared::store::{Document, StoreError, Updated};
+use crate::shared::text::escape_unprintable;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::io;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -23,20 +26,24 @@ pub struct Runner<'a> {
     pub clock: &'a dyn Clock,
 }
 
-/// `created` and `unsynced` tell what happened to the file even when the round
+/// Everything but `result` tells what happened to the file even when the round
 /// could not end.
 #[derive(Debug)]
 pub struct Round<T = CommitReport> {
     pub created: Option<PathBuf>,
     pub unsynced: Option<io::Error>,
-    pub result: Result<T, LedgerError>,
+    /// Work that left the ledger with a unit that left the settings.
+    pub forgotten: Vec<Forgotten>,
+    pub result: Result<T, RoundError>,
 }
 
-/// What a baseline did for a unit. The memo is the one in the ledger now.
+/// What a baseline did for a unit. The memo is the one in the ledger now, and
+/// `amount` is there when this baseline marked something.
 #[derive(Debug)]
 pub struct MarkedUnit {
     pub scope: ScopeId,
     pub result: Result<(BaselineMark, Option<Value>), Failure>,
+    pub amount: Option<String>,
 }
 
 /// What a round would leave behind.
@@ -52,31 +59,33 @@ impl Preview {
     }
 }
 
-/// The ledger could not be read or written, so the round has no verdict.
+/// Why a round has no verdict.
 #[derive(Debug)]
-pub enum LedgerError {
+pub enum RoundError {
+    /// There is nothing to read. The ledger was not opened.
+    NoUnits,
+    /// The ledger could not be read or written.
     Store(StoreError),
     /// Valid JSON that does not hold a ledger.
-    Malformed {
-        path: PathBuf,
-        detail: String,
-    },
+    Malformed { path: PathBuf, detail: String },
 }
 
-impl From<StoreError> for LedgerError {
+impl From<StoreError> for RoundError {
     fn from(error: StoreError) -> Self {
-        LedgerError::Store(error)
+        RoundError::Store(error)
     }
 }
 
-impl LedgerError {
+impl RoundError {
     /// The line for the user.
     pub fn line(&self) -> String {
         match self {
-            LedgerError::Store(error) => error.line(),
-            LedgerError::Malformed { path, detail } => format!(
-                "오류: {}: 처리 기록의 형식이 아닙니다 ({detail})",
-                path.display()
+            RoundError::NoUnits => "오류: 확인할 곳이 설정에 없습니다".to_string(),
+            RoundError::Store(error) => error.line(),
+            RoundError::Malformed { path, detail } => format!(
+                "오류: {}: 처리 기록의 형식이 아닙니다 ({})",
+                path.display(),
+                escape_unprintable(detail)
             ),
         }
     }
@@ -91,10 +100,11 @@ impl Runner<'_> {
     }
 
     /// Runs a round on a copy of the ledger and writes nothing.
-    pub fn preview(&self) -> Result<Preview, LedgerError> {
+    pub fn preview(&self) -> Result<Preview, RoundError> {
+        let scopes = self.scopes()?;
         let document = self.ledger.read()?.unwrap_or_default();
         let mut ledger = self.decode(document, self.clock.now())?;
-        let ticket = ledger.begin(&self.scopes(), self.clock.now());
+        let ticket = ledger.begin(&scopes, self.clock.now());
         let outcomes = self.read(&ticket);
         let report = ledger
             .commit(&ticket, outcomes, self.clock.now())
@@ -109,21 +119,32 @@ impl Runner<'_> {
             |ticket| self.read_baselines(ticket),
             |ledger, ticket, read, now| {
                 let mark = |(scope, read)| {
+                    let mut amount = None;
                     let result = match read {
                         BaselineRead::AlreadyMarked(memo) => {
                             Ok((BaselineMark::AlreadyMarked, memo))
                         }
-                        BaselineRead::Failed(failure) => Err(failure),
-                        BaselineRead::First(memo) => {
-                            let mark = ledger.mark_baseline(ticket, &scope, memo, now)?;
+                        BaselineRead::Tried(_, Attempt::NotTried(failure)) => Err(failure),
+                        BaselineRead::Tried(_, Attempt::Failed(failure)) => {
+                            ledger.pass_turn(ticket, &scope)?;
+                            Err(failure)
+                        }
+                        BaselineRead::Tried(Marks::First, Attempt::Read(seen)) => {
+                            let mark = ledger.mark_baseline(ticket, &scope, seen.memo, now)?;
+                            amount = seen.amount.filter(|_| mark == BaselineMark::Marked);
                             Ok((mark, ledger.memo(&scope).cloned()))
                         }
-                        BaselineRead::Again(memo) => {
-                            let mark = ledger.remake_baseline(ticket, &scope, memo, now)?;
+                        BaselineRead::Tried(Marks::Again, Attempt::Read(seen)) => {
+                            let mark = ledger.remake_baseline(ticket, &scope, seen.memo, now)?;
+                            amount = seen.amount.filter(|_| mark == BaselineMark::Remade);
                             Ok((mark, ledger.memo(&scope).cloned()))
                         }
                     };
-                    Ok(MarkedUnit { scope, result })
+                    Ok(MarkedUnit {
+                        scope,
+                        result,
+                        amount,
+                    })
                 };
                 let marked = read.into_iter().map(mark).collect::<Result<_, _>>()?;
                 ledger.finish_baseline(ticket)?;
@@ -147,22 +168,29 @@ impl Runner<'_> {
             Ok(changed) => Round {
                 created: changed.created,
                 unsynced: changed.unsynced,
+                forgotten: Vec::new(),
                 result: Ok(changed.value),
             },
             Err(error) => Round {
                 created: None,
                 unsynced: None,
+                forgotten: Vec::new(),
                 result: Err(error),
             },
         }
     }
 
-    fn scopes(&self) -> Vec<ScopeId> {
-        self.rules
-            .iter()
-            .flat_map(|rule| rule.units().into_iter().map(|unit| (rule.rule(), unit)))
-            .map(|(rule, unit)| ScopeId::new(rule, &unit))
-            .collect()
+    /// A round forgets what is not in this list, so the list is never empty.
+    fn scopes(&self) -> Result<Vec<ScopeId>, RoundError> {
+        let units = self.rules.iter().flat_map(|rule| {
+            let units = rule.units().into_iter();
+            units.map(|unit| ScopeId::new(rule.rule(), &unit))
+        });
+        let scopes: Vec<_> = units.collect();
+        if scopes.is_empty() {
+            return Err(RoundError::NoUnits);
+        }
+        Ok(scopes)
     }
 
     fn round<R, T>(
@@ -170,13 +198,16 @@ impl Runner<'_> {
         read: impl FnOnce(&Ticket) -> R,
         end: impl FnOnce(&mut Ledger, &Ticket, R, u64) -> Result<T, UnknownRound>,
     ) -> Round<T> {
-        let scopes = self.scopes();
-        let begun = match self.update(|ledger, now| Ok(ledger.begin(&scopes, now))) {
+        let begun = self
+            .scopes()
+            .and_then(|scopes| self.update(|ledger, now| Ok(ledger.begin(&scopes, now))));
+        let begun = match begun {
             Ok(begun) => begun,
             Err(error) => {
                 return Round {
                     created: None,
                     unsynced: None,
+                    forgotten: Vec::new(),
                     result: Err(error),
                 }
             }
@@ -190,27 +221,30 @@ impl Runner<'_> {
         Round {
             created: begun.created,
             unsynced: unsynced.or(begun.unsynced),
+            forgotten: ticket.into_forgotten(),
             result,
         }
     }
 
     fn read_baselines(&self, ticket: &Ticket) -> Vec<(ScopeId, BaselineRead)> {
         let deadline = Deadline::after(BUDGET, self.clock);
+        let mut had_all_the_time = true;
         let scopes = ticket.scopes().iter();
         let needing = scopes.filter(|scope| self.rule_of(scope).needs_baseline());
         let read = needing.map(|scope| {
             let read = if self.can_scan(scope) {
                 BaselineRead::AlreadyMarked(scope.memo().cloned())
             } else {
-                let memo = self.context(&deadline).and_then(|context| {
-                    let rule = self.rule_of(scope);
-                    rule.baseline(scope.id().unit(), scope.recorded(), &context)
+                let rule = self.rule_of(scope);
+                let attempt = self.attempt(&deadline, &mut had_all_the_time, |context| {
+                    rule.baseline(scope.id().unit(), scope.recorded(), context)
                 });
-                match memo {
-                    Err(failure) => BaselineRead::Failed(failure),
-                    Ok(memo) if scope.has_baseline() => BaselineRead::Again(memo),
-                    Ok(memo) => BaselineRead::First(memo),
-                }
+                let marks = if scope.has_baseline() {
+                    Marks::Again
+                } else {
+                    Marks::First
+                };
+                BaselineRead::Tried(marks, attempt)
             };
             (scope.id().clone(), read)
         });
@@ -231,7 +265,7 @@ impl Runner<'_> {
 
     fn context<'a>(&self, deadline: &'a Deadline<'a>) -> Result<ScanContext<'a>, Failure> {
         if deadline.remaining().is_none() {
-            return Err(Failure::new("budget_exhausted"));
+            return Err(Failure::new(OUT_OF_TIME));
         }
         Ok(ScanContext {
             now: self.clock.now(),
@@ -241,30 +275,63 @@ impl Runner<'_> {
 
     fn read(&self, ticket: &Ticket) -> BTreeMap<ScopeId, Outcome> {
         let deadline = Deadline::after(BUDGET, self.clock);
+        let mut had_all_the_time = true;
         let scopes = ticket.scopes().iter();
-        let outcomes = scopes.map(|scope| (scope.id().clone(), self.read_scope(scope, &deadline)));
+        let outcomes = scopes.map(|scope| {
+            let outcome = self.read_scope(scope, &deadline, &mut had_all_the_time);
+            (scope.id().clone(), outcome)
+        });
         outcomes.collect()
     }
 
-    fn read_scope(&self, scope: &TicketScope, deadline: &Deadline) -> Outcome {
+    fn read_scope(
+        &self,
+        scope: &TicketScope,
+        deadline: &Deadline,
+        had_all_the_time: &mut bool,
+    ) -> Outcome {
         let rule = self.rule_of(scope);
         if !self.can_scan(scope) {
-            return Outcome::Failed(Failure::new("baseline_required"));
+            return Outcome::NoBaseline(Failure::new("baseline_required"));
         }
+        let attempt = self.attempt(deadline, had_all_the_time, |context| {
+            rule.scan(scope.id().unit(), scope.memo(), context)
+        });
+        match attempt {
+            Attempt::Read(scan) => Outcome::Complete(scan),
+            Attempt::Failed(failure) => Outcome::Failed(failure),
+            Attempt::NotTried(failure) => Outcome::NotTried(failure),
+        }
+    }
+
+    /// A unit that failed when the time ended keeps its turn, unless it
+    /// `had_all_the_time`: it would take the time of the others in every round.
+    /// A panic is never put down to the time.
+    fn attempt<T>(
+        &self,
+        deadline: &Deadline,
+        had_all_the_time: &mut bool,
+        ask: impl FnOnce(&ScanContext) -> Result<T, Failure>,
+    ) -> Attempt<T> {
         let context = match self.context(deadline) {
             Ok(context) => context,
-            Err(failure) => return Outcome::NotTried(failure),
+            Err(failure) => return Attempt::NotTried(failure),
         };
-        match rule.scan(scope.id().unit(), scope.memo(), &context) {
-            Ok(scan) => Outcome::Complete(scan),
-            Err(failure) => Outcome::Failed(failure),
+        let was_first = std::mem::replace(had_all_the_time, false);
+        match unless_it_panics(|| ask(&context)) {
+            Err(Panicked) => Attempt::Failed(Panicked.into()),
+            Ok(Ok(read)) => Attempt::Read(read),
+            Ok(Err(failure)) => match self.context(deadline) {
+                Err(out_of_time) if !was_first => Attempt::NotTried(out_of_time),
+                _ => Attempt::Failed(failure),
+            },
         }
     }
 
     fn update<T>(
         &self,
         change: impl FnOnce(&mut Ledger, u64) -> Result<T, UnknownRound>,
-    ) -> Result<Updated<T>, LedgerError> {
+    ) -> Result<Updated<T>, RoundError> {
         self.ledger.update(self.lock_wait, |document| {
             let now = self.clock.now();
             let mut ledger = self.decode(document.clone(), now)?;
@@ -278,15 +345,15 @@ impl Runner<'_> {
         })
     }
 
-    fn decode(&self, document: Map<String, Value>, now: u64) -> Result<Ledger, LedgerError> {
-        Ledger::from_document(document, now).map_err(|detail| LedgerError::Malformed {
+    fn decode(&self, document: Map<String, Value>, now: u64) -> Result<Ledger, RoundError> {
+        Ledger::from_document(document, now).map_err(|detail| RoundError::Malformed {
             path: self.ledger.path().to_path_buf(),
             detail,
         })
     }
 
-    fn file_changed(&self) -> LedgerError {
-        LedgerError::Store(StoreError::FileChanged {
+    fn file_changed(&self) -> RoundError {
+        RoundError::Store(StoreError::FileChanged {
             path: self.ledger.path().to_path_buf(),
         })
     }
@@ -294,7 +361,33 @@ impl Runner<'_> {
 
 enum BaselineRead {
     AlreadyMarked(Option<Value>),
-    First(Option<Value>),
-    Again(Option<Value>),
+    Tried(Marks, Attempt<Seen>),
+}
+
+enum Marks {
+    First,
+    /// The baseline before cannot be read.
+    Again,
+}
+
+enum Attempt<T> {
+    Read(T),
     Failed(Failure),
+    /// The unit keeps its turn in the next round.
+    NotTried(Failure),
+}
+
+/// A mistake in reading one unit, which text from outside can set off, does not
+/// stop the others.
+/// atelier stopped in the middle of a unit.
+struct Panicked;
+
+impl From<Panicked> for Failure {
+    fn from(_: Panicked) -> Self {
+        Failure::new("internal_error")
+    }
+}
+
+fn unless_it_panics<T>(ask: impl FnOnce() -> T) -> Result<T, Panicked> {
+    catch_unwind(AssertUnwindSafe(ask)).map_err(|_| Panicked)
 }
