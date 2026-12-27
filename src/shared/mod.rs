@@ -3,5 +3,6 @@
 pub mod executable;
 pub mod path;
 pub mod process;
+pub mod replace;
 pub mod shell;
 pub mod store;

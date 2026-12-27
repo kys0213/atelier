@@ -1,13 +1,28 @@
-//! End-to-end black-box tests for `atelier git ...` — the routing layer,
-//! analogous to the dispatch portion of `git-utils/tests/cli.test.ts`. The TS
-//! `parseArgs` unit tests are not ported because clap replaces that bespoke
-//! parser; these scenarios lock the observable binary surface instead.
+//! Black-box tests of the `atelier git` binary surface.
 
 use assert_cmd::Command;
 use predicates::prelude::*;
 
 fn atelier() -> Command {
     Command::cargo_bin("atelier").expect("locate `atelier` cargo binary")
+}
+
+/// A home folder where the binary under test is the installed atelier.
+fn home_with_atelier() -> tempfile::TempDir {
+    let home = tempfile::TempDir::new().unwrap();
+    let bin = home.path().join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_atelier"), bin.join("atelier")).unwrap();
+    home
+}
+
+fn setup_guard(home: &std::path::Path, project: &std::path::Path) -> Command {
+    let mut command = atelier();
+    command
+        .env("HOME", home)
+        .args(["git", "setup", "guard", "--project-dir"])
+        .arg(project);
+    command
 }
 
 #[test]
@@ -21,8 +36,6 @@ fn git_help_exits_zero() {
 
 #[test]
 fn git_no_subcommand_prints_usage_and_exits_zero() {
-    // Matches the standalone git-utils CLI: no args prints usage + exit 0,
-    // not clap's default missing-subcommand error (exit 2).
     atelier()
         .arg("git")
         .assert()
@@ -57,8 +70,6 @@ fn git_guard_missing_target_usage() {
 
 #[test]
 fn git_guard_pr_non_matching_command_passes() {
-    // A non-`gh pr create` command passes the PR guard before any gh lookup,
-    // so this is deterministic without a gh binary or network.
     atelier()
         .args(["git", "guard", "pr"])
         .write_stdin(r#"{"tool_input":{"command":"echo hello"}}"#)
@@ -68,8 +79,6 @@ fn git_guard_pr_non_matching_command_passes() {
 
 #[test]
 fn git_pr_guard_alias_non_matching_command_passes() {
-    // Legacy alias of `guard pr` — must keep the same contract for hooks
-    // registered before the unified guard surface.
     atelier()
         .args(["git", "pr-guard"])
         .write_stdin(r#"{"tool_input":{"command":"echo hello"}}"#)
@@ -79,8 +88,6 @@ fn git_pr_guard_alias_non_matching_command_passes() {
 
 #[test]
 fn git_hook_list_empty_in_temp_project() {
-    // Point project-dir at a fresh temp dir so there is no settings.json; list
-    // returns an empty object and exits 0.
     let tmp = tempfile::TempDir::new().unwrap();
     atelier()
         .args([
@@ -168,62 +175,85 @@ fn git_guard_protects_the_branch_when_path_is_unset() {
 
 #[test]
 fn git_setup_guard_never_exits_two() {
-    // `setup guard` installs hooks, it is not one. Exit 2 is Claude Code's
-    // "block" signal, so this surface must never produce it — which is why the
-    // installer lives outside `guard` rather than inside it.
-    let tmp = tempfile::TempDir::new().unwrap();
-    atelier()
-        .args([
-            "git",
-            "setup",
-            "guard",
-            "--project-dir",
-            tmp.path().to_str().unwrap(),
-            "--scope",
-            "project",
-        ])
-        .assert()
-        .code(predicate::ne(2));
+    let project = tempfile::TempDir::new().unwrap();
+    let with_atelier = home_with_atelier();
+    let without = tempfile::TempDir::new().unwrap();
+    for (home, code) in [(&with_atelier, 0), (&without, 1)] {
+        setup_guard(home.path(), project.path())
+            .args(["--scope", "project"])
+            .assert()
+            .code(code);
+    }
 }
 
 #[test]
 fn git_setup_guard_dry_run_writes_no_settings() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    atelier()
-        .args([
-            "git",
-            "setup",
-            "guard",
-            "--project-dir",
-            tmp.path().to_str().unwrap(),
-            "--scope",
-            "project",
-            "--dry-run",
-        ])
+    let project = tempfile::TempDir::new().unwrap();
+    setup_guard(home_with_atelier().path(), project.path())
+        .args(["--scope", "project", "--dry-run"])
         .assert()
         .success()
         .stdout(predicate::str::contains("${CLAUDE_PROJECT_DIR:-.}"));
-    assert!(!tmp.path().join(".claude/settings.json").exists());
+    assert!(!project.path().join(".claude").exists());
 }
 
 #[test]
 fn git_setup_guard_unknown_scope_is_usage_error() {
-    // An unparseable scope must fail at the argument boundary rather than
-    // silently defaulting to one of the two settings files.
-    let tmp = tempfile::TempDir::new().unwrap();
-    atelier()
-        .args([
-            "git",
-            "setup",
-            "guard",
-            "--project-dir",
-            tmp.path().to_str().unwrap(),
-            "--scope",
-            "global",
-        ])
+    let project = tempfile::TempDir::new().unwrap();
+    setup_guard(home_with_atelier().path(), project.path())
+        .args(["--scope", "global"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("invalid value").or(predicate::str::contains("global")));
+        .stderr(predicate::str::contains("global"));
+}
+
+/// Registers `bash hook.sh` in a settings file made by `prepare`.
+fn register_over(prepare: impl Fn(&std::path::Path)) -> (tempfile::TempDir, bool) {
+    let project = tempfile::TempDir::new().unwrap();
+    std::fs::create_dir(project.path().join(".claude")).unwrap();
+    prepare(&project.path().join(".claude/settings.json"));
+    let output = atelier()
+        .args(["git", "hook", "register", "Stop", "*", "bash hook.sh"])
+        .args(["--on-failure", "block", "--project-dir"])
+        .arg(project.path())
+        .output()
+        .unwrap();
+    (project, output.status.success())
+}
+
+#[test]
+fn a_linked_settings_file_stays_a_link_and_keeps_its_mode() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dotfiles = tempfile::TempDir::new().unwrap();
+    let real = dotfiles.path().join("settings.json");
+    std::fs::write(&real, "{\"model\":\"opus\"}").unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o640)).unwrap();
+
+    let (project, ok) =
+        register_over(|settings| std::os::unix::fs::symlink(&real, settings).unwrap());
+
+    assert!(ok);
+    let link = project.path().join(".claude/settings.json");
+    assert!(link.is_symlink());
+    let written = std::fs::read_to_string(&real).unwrap();
+    assert!(written.starts_with("{\n  \"model\": \"opus\""), "{written}");
+    assert!(written.contains("\"onFailure\": \"block\""), "{written}");
+    let mode = std::fs::metadata(&real).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o640);
+    assert_eq!(std::fs::read_dir(dotfiles.path()).unwrap().count(), 1);
+    assert_eq!(
+        std::fs::read_dir(link.parent().unwrap()).unwrap().count(),
+        1
+    );
+}
+
+#[test]
+fn a_link_to_a_missing_settings_file_is_kept() {
+    let (project, ok) = register_over(|settings| {
+        std::os::unix::fs::symlink("/nonexistent/settings.json", settings).unwrap()
+    });
+    assert!(!ok);
+    assert!(project.path().join(".claude/settings.json").is_symlink());
 }
 
 #[test]
