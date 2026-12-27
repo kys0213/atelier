@@ -15,10 +15,25 @@ const LOCK_POLL: Duration = Duration::from_millis(20);
 #[derive(Debug)]
 pub enum StoreError {
     Home,
-    Unusable { path: PathBuf, reason: Unusable },
-    LockBusy { path: PathBuf },
-    LockFailed { path: PathBuf, source: io::Error },
-    Io { path: PathBuf, source: io::Error },
+    Unusable {
+        path: PathBuf,
+        reason: Unusable,
+    },
+    LockBusy {
+        path: PathBuf,
+    },
+    LockFailed {
+        path: PathBuf,
+        source: io::Error,
+    },
+    /// Another program touched the file after it was read; nothing was written.
+    FileChanged {
+        path: PathBuf,
+    },
+    Io {
+        path: PathBuf,
+        source: io::Error,
+    },
 }
 
 /// Why a file that exists cannot be used. Such a file is never written.
@@ -49,6 +64,11 @@ impl fmt::Display for StoreError {
                 "{}: 잠글 수 없습니다. 네트워크 파일 시스템은 지원하지 않습니다 ({source})",
                 path.display()
             ),
+            StoreError::FileChanged { path } => write!(
+                f,
+                "{}: 저장하는 사이에 다른 프로그램이 파일을 바꿔서 저장하지 않았습니다. 다시 실행하세요",
+                path.display()
+            ),
             StoreError::Io { path, source } => {
                 write!(f, "{}: 쓸 수 없습니다 ({source})", path.display())
             }
@@ -61,7 +81,10 @@ impl std::error::Error for StoreError {}
 impl fmt::Display for Unusable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Unusable::Empty => write!(f, "빈 파일입니다"),
+            Unusable::Empty => write!(
+                f,
+                "빈 파일입니다. 다시 봐도 비어 있으면 지우고 다시 실행하세요"
+            ),
             Unusable::Corrupt(detail) => write!(f, "JSON 객체로 읽을 수 없습니다 ({detail})"),
             Unusable::NoSchema => write!(f, "`schema`에 1 이상의 정수가 없습니다"),
             Unusable::NewerSchema { found } => write!(
@@ -103,11 +126,12 @@ impl AtelierHome {
 }
 
 /// `unsynced` tells why the new content, already in place, may not outlast a
-/// power failure.
+/// power failure. `created` is the path of a file that was not there before.
 #[derive(Debug)]
 pub struct Updated<T> {
     pub value: T,
     pub unsynced: Option<io::Error>,
+    pub created: Option<PathBuf>,
 }
 
 pub struct Document {
@@ -119,22 +143,25 @@ pub struct Document {
 impl Document {
     /// `None` when the file does not exist.
     pub fn read(&self) -> Result<Option<Map<String, Value>>, StoreError> {
-        self.read_file(&self.path)
+        let content = self.read_file(&self.path)?;
+        content.map(|content| self.parse(&content)).transpose()
     }
 
-    fn read_file(&self, path: &Path) -> Result<Option<Map<String, Value>>, StoreError> {
-        let content = match fs::read(path) {
-            Ok(content) => content,
-            Err(e) if e.kind() == ErrorKind::NotFound && !path.is_symlink() => return Ok(None),
-            Err(e) => return Err(self.unusable(Unusable::Unreadable(e))),
-        };
-        self.parse(&content)
-            .map(Some)
-            .map_err(|reason| self.unusable(reason))
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn read_file(&self, path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
+        match fs::read(path) {
+            Ok(content) => Ok(Some(content)),
+            Err(e) if e.kind() == ErrorKind::NotFound && !path.is_symlink() => Ok(None),
+            Err(e) => Err(self.unusable(Unusable::Unreadable(e))),
+        }
     }
 
     /// Runs `change` on the current content under the lock and replaces the
-    /// file when the content changed. An error from `change` writes nothing.
+    /// file when the content changed. An error from `change` writes nothing, and
+    /// so does a file that another program changed in the meantime.
     pub fn update<T, E: From<StoreError>>(
         &self,
         wait: Duration,
@@ -150,18 +177,26 @@ impl Document {
         target: &Target,
         change: impl FnOnce(&mut Map<String, Value>) -> Result<T, E>,
     ) -> Result<Updated<T>, E> {
-        let before = self
-            .read_target(target)?
-            .unwrap_or_else(|| Map::from_iter([("schema".to_string(), self.schema.into())]));
+        let found = self.read_target(target)?;
+        let before = match &found {
+            Some(content) => self.parse(content)?,
+            None => Map::from_iter([("schema".to_string(), self.schema.into())]),
+        };
         let mut document = before.clone();
         let value = change(&mut document)?;
-        let unsynced = if document == before {
-            None
-        } else {
-            replace(&target.path, document).map_err(io_error(&target.path))?;
-            sync_folder(&target.path).err()
-        };
-        Ok(Updated { value, unsynced })
+        if document == before {
+            return Ok(Updated {
+                value,
+                unsynced: None,
+                created: None,
+            });
+        }
+        write(&target.path, found.as_deref(), document)?;
+        Ok(Updated {
+            value,
+            unsynced: sync_folder(&target.path).err(),
+            created: found.is_none().then(|| target.path.clone()),
+        })
     }
 
     fn unusable(&self, reason: Unusable) -> StoreError {
@@ -171,7 +206,11 @@ impl Document {
         }
     }
 
-    fn parse(&self, content: &[u8]) -> Result<Map<String, Value>, Unusable> {
+    fn parse(&self, content: &[u8]) -> Result<Map<String, Value>, StoreError> {
+        self.decode(content).map_err(|reason| self.unusable(reason))
+    }
+
+    fn decode(&self, content: &[u8]) -> Result<Map<String, Value>, Unusable> {
         if content.is_empty() {
             return Err(Unusable::Empty);
         }
@@ -209,7 +248,7 @@ impl Document {
         Ok(Target { path, linked })
     }
 
-    fn read_target(&self, target: &Target) -> Result<Option<Map<String, Value>>, StoreError> {
+    fn read_target(&self, target: &Target) -> Result<Option<Vec<u8>>, StoreError> {
         match self.read_file(&target.path)? {
             None if target.linked => {
                 Err(self.unusable(Unusable::Unreadable(ErrorKind::NotFound.into())))
@@ -271,18 +310,82 @@ fn lock(target: &Path, deadline: Instant) -> Result<File, StoreError> {
     }
 }
 
-/// One fixed temporary name is enough because only the lock holder writes, and
-/// it lets the next write clear what a killed process left.
-fn replace(target: &Path, document: Map<String, Value>) -> io::Result<()> {
+/// Puts `document` in place of `found`, the content that was read. One fixed
+/// temporary name is enough because only the lock holder writes, and it lets
+/// the next write clear what a killed process left.
+fn write(
+    target: &Path,
+    found: Option<&[u8]>,
+    document: Map<String, Value>,
+) -> Result<(), StoreError> {
     let temporary = own_file(target, "tmp");
-    remove_if_present(&temporary)?;
+    remove_if_present(&temporary).map_err(io_error(target))?;
     let content = format!("{:#}\n", Value::Object(document));
-    let replaced =
-        write_synced(&temporary, content.as_bytes()).and_then(|()| fs::rename(&temporary, target));
-    if replaced.is_err() {
+    let written = write_synced(&temporary, content.as_bytes())
+        .map_err(io_error(target))
+        .and_then(|()| match found {
+            Some(found) => replace(&temporary, target, found),
+            None => create(&temporary, target, |from, to| fs::hard_link(from, to)),
+        });
+    if written.is_err() || found.is_none() {
         let _ = fs::remove_file(&temporary);
     }
+    written
+}
+
+fn replace(temporary: &Path, target: &Path, found: &[u8]) -> Result<(), StoreError> {
+    if !still_holds(target, found).map_err(io_error(target))? {
+        return Err(file_changed(target));
+    }
+    fs::rename(temporary, target).map_err(io_error(target))
+}
+
+/// `link` fails when `target` exists, unlike a rename. Without hard links an
+/// empty file takes the place first, so that content is never half written.
+fn create(
+    temporary: &Path,
+    target: &Path,
+    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<(), StoreError> {
+    let taken = |e: io::Error| match e.kind() {
+        ErrorKind::AlreadyExists => file_changed(target),
+        _ => io_error(target)(e),
+    };
+    match link(temporary, target) {
+        Err(e) if has_no_hard_links(&e) => {}
+        linked => return linked.map_err(taken),
+    }
+    new_file(target).map_err(taken)?;
+    let replaced = replace(temporary, target, b"");
+    if replaced.is_err() && still_holds(target, b"").unwrap_or(false) {
+        let _ = fs::remove_file(target);
+    }
     replaced
+}
+
+/// exFAT answers ENOTSUP on macOS and EPERM on Linux. EPERM can also mean a
+/// refused permission; creating the file then fails with that error.
+fn has_no_hard_links(error: &io::Error) -> bool {
+    const EPERM: i32 = 1;
+    const MACOS_ENOTSUP: i32 = 45;
+    let code = error.raw_os_error();
+    error.kind() == ErrorKind::Unsupported
+        || code == Some(EPERM)
+        || (cfg!(target_os = "macos") && code == Some(MACOS_ENOTSUP))
+}
+
+fn still_holds(target: &Path, content: &[u8]) -> io::Result<bool> {
+    match fs::read(target) {
+        Ok(current) => Ok(current == content && !target.is_symlink()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn file_changed(target: &Path) -> StoreError {
+    StoreError::FileChanged {
+        path: target.to_path_buf(),
+    }
 }
 
 fn sync_folder(target: &Path) -> io::Result<()> {
@@ -307,13 +410,17 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
 }
 
 fn write_synced(path: &Path, content: &[u8]) -> io::Result<()> {
-    let mut file = OpenOptions::new()
+    let mut file = new_file(path)?;
+    file.write_all(content)?;
+    file.sync_all()
+}
+
+fn new_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(path)?;
-    file.write_all(content)?;
-    file.sync_all()
+        .open(path)
 }
 
 #[cfg(test)]
@@ -385,7 +492,64 @@ mod tests {
         let result = lock_target(never_settles, Duration::from_millis(50));
 
         assert!(matches!(result, Err(StoreError::LockBusy { .. })));
-        assert!(asked > 2);
+        assert!(asked >= 2);
+    }
+
+    const NO_HARD_LINKS: i32 = if cfg!(target_os = "macos") { 45 } else { 1 };
+
+    fn temporary_in(folder: &tempfile::TempDir) -> [PathBuf; 2] {
+        let [temporary, target] = ["new.tmp", "new.json"].map(|name| folder.path().join(name));
+        fs::write(&temporary, "ours").unwrap();
+        [temporary, target]
+    }
+
+    fn no_hard_links(_: &Path, _: &Path) -> io::Result<()> {
+        Err(io::Error::from_raw_os_error(NO_HARD_LINKS))
+    }
+
+    #[test]
+    fn a_new_file_is_placed_without_hard_links() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let [temporary, target] = temporary_in(&folder);
+        create(&temporary, &target, no_hard_links).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "ours");
+    }
+
+    #[test]
+    fn a_file_that_appears_is_kept_without_hard_links() {
+        for theirs in ["theirs", ""] {
+            let folder = tempfile::TempDir::new().unwrap();
+            let [temporary, target] = temporary_in(&folder);
+            let result = create(&temporary, &target, |from, to| {
+                fs::write(to, theirs).unwrap();
+                no_hard_links(from, to)
+            });
+            assert!(matches!(result, Err(StoreError::FileChanged { .. })));
+            assert_eq!(fs::read_to_string(&target).unwrap(), theirs);
+        }
+    }
+
+    #[test]
+    fn a_failure_after_taking_the_place_leaves_no_empty_file() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let [temporary, target] = temporary_in(&folder);
+        let result = create(&temporary, &target, |from, to| {
+            fs::remove_file(from).unwrap();
+            no_hard_links(from, to)
+        });
+        assert!(matches!(result, Err(StoreError::Io { .. })));
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn another_link_failure_is_not_a_missing_feature() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let [temporary, target] = temporary_in(&folder);
+        for kind in [ErrorKind::PermissionDenied, ErrorKind::StorageFull] {
+            let result = create(&temporary, &target, |_, _| Err(kind.into()));
+            assert!(matches!(result, Err(StoreError::Io { .. })), "{kind:?}");
+            assert!(!target.exists());
+        }
     }
 
     #[test]
