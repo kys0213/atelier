@@ -141,17 +141,25 @@ impl Document {
         change: impl FnOnce(&mut Map<String, Value>) -> Result<T, E>,
     ) -> Result<Updated<T>, E> {
         self.prepare_folder().map_err(io_error(&self.folder))?;
-        let (target, _lock) = self.lock_target(wait)?;
+        let (target, _lock) = lock_target(|| self.target(), wait)?;
+        self.update_target(&target, change)
+    }
+
+    fn update_target<T, E: From<StoreError>>(
+        &self,
+        target: &Target,
+        change: impl FnOnce(&mut Map<String, Value>) -> Result<T, E>,
+    ) -> Result<Updated<T>, E> {
         let before = self
-            .read_file(&target)?
+            .read_target(target)?
             .unwrap_or_else(|| Map::from_iter([("schema".to_string(), self.schema.into())]));
         let mut document = before.clone();
         let value = change(&mut document)?;
         let unsynced = if document == before {
             None
         } else {
-            replace(&target, document).map_err(io_error(&target))?;
-            sync_folder(&target).err()
+            replace(&target.path, document).map_err(io_error(&target.path))?;
+            sync_folder(&target.path).err()
         };
         Ok(Updated { value, unsynced })
     }
@@ -191,27 +199,49 @@ impl Document {
         Ok(())
     }
 
-    /// Locks next to the file a link leads to, because links in different
-    /// places can lead to the same file.
-    fn lock_target(&self, wait: Duration) -> Result<(PathBuf, File), StoreError> {
-        let deadline = Instant::now() + wait;
-        loop {
-            let target = self.target()?;
-            let lock = lock(&target, deadline)?;
-            if self.target()? == target {
-                return Ok((target, lock));
-            }
-            if Instant::now() >= deadline {
-                return Err(StoreError::LockBusy { path: target });
-            }
-        }
+    fn target(&self) -> Result<Target, StoreError> {
+        let linked = self.path.is_symlink();
+        let path = if linked {
+            fs::canonicalize(&self.path).map_err(|e| self.unusable(Unusable::Unreadable(e)))?
+        } else {
+            self.path.clone()
+        };
+        Ok(Target { path, linked })
     }
 
-    fn target(&self) -> Result<PathBuf, StoreError> {
-        if self.path.is_symlink() {
-            fs::canonicalize(&self.path).map_err(|e| self.unusable(Unusable::Unreadable(e)))
-        } else {
-            Ok(self.path.clone())
+    fn read_target(&self, target: &Target) -> Result<Option<Map<String, Value>>, StoreError> {
+        match self.read_file(&target.path)? {
+            None if target.linked => {
+                Err(self.unusable(Unusable::Unreadable(ErrorKind::NotFound.into())))
+            }
+            content => Ok(content),
+        }
+    }
+}
+
+/// The real file behind a document. `linked` is decided together with `path`,
+/// so that a link whose file disappears later is still known to be a link.
+#[derive(Debug, PartialEq, Eq)]
+struct Target {
+    path: PathBuf,
+    linked: bool,
+}
+
+/// Locks next to the file a link leads to, because links in different places
+/// can lead to the same file. `resolve` is asked again once the lock is held.
+fn lock_target(
+    mut resolve: impl FnMut() -> Result<Target, StoreError>,
+    wait: Duration,
+) -> Result<(Target, File), StoreError> {
+    let deadline = Instant::now() + wait;
+    loop {
+        let target = resolve()?;
+        let lock = lock(&target.path, deadline)?;
+        if resolve()? == target {
+            return Ok((target, lock));
+        }
+        if Instant::now() >= deadline {
+            return Err(StoreError::LockBusy { path: target.path });
         }
     }
 }
@@ -290,23 +320,82 @@ fn write_synced(path: &Path, content: &[u8]) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    struct Fixture {
+        _home: tempfile::TempDir,
+        document: Document,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let home = tempfile::TempDir::new().unwrap();
+            let document = AtelierHome::new(Some(home.path().into()))
+                .unwrap()
+                .document("config.json", 1);
+            document.prepare_folder().unwrap();
+            Fixture {
+                _home: home,
+                document,
+            }
+        }
+    }
+
+    fn set_account(content: &mut Map<String, Value>) -> Result<(), StoreError> {
+        content.insert("account".into(), "octocat".into());
+        Ok(())
+    }
+
+    #[test]
+    fn a_link_target_that_disappears_after_locking_is_not_a_first_run() {
+        let fx = Fixture::new();
+        let real = fx.document.folder.join("dotfiles.json");
+        fs::write(&real, r#"{"schema":1,"repos":["example-org/app"]}"#).unwrap();
+        std::os::unix::fs::symlink(&real, &fx.document.path).unwrap();
+
+        let (target, _lock) = lock_target(|| fx.document.target(), Duration::ZERO).unwrap();
+        fs::remove_file(&real).unwrap();
+        let result = fx.document.update_target(&target, set_account);
+
+        assert!(matches!(
+            result,
+            Err(StoreError::Unusable {
+                reason: Unusable::Unreadable(_),
+                ..
+            })
+        ));
+        assert!(!real.exists());
+    }
+
+    #[test]
+    fn a_link_that_never_settles_ends_in_time() {
+        let fx = Fixture::new();
+        let folder = &fx.document.folder;
+        let started = Instant::now();
+        let mut asked = 0;
+        let never_settles = || {
+            asked += 1;
+            if started.elapsed() > Duration::from_secs(2) {
+                return Err(StoreError::Home);
+            }
+            Ok(Target {
+                path: folder.join(["a.json", "b.json"][asked % 2]),
+                linked: true,
+            })
+        };
+
+        let result = lock_target(never_settles, Duration::from_millis(50));
+
+        assert!(matches!(result, Err(StoreError::LockBusy { .. })));
+        assert!(asked > 2);
+    }
+
     #[test]
     fn files_left_by_a_killed_process_do_not_block_the_next_write() {
-        let home = tempfile::TempDir::new().unwrap();
-        let document = AtelierHome::new(Some(home.path().into()))
-            .unwrap()
-            .document("config.json", 1);
-        document.prepare_folder().unwrap();
+        let Fixture { _home, document } = Fixture::new();
         fs::write(own_file(&document.path, "lock"), "").unwrap();
         let temporary = own_file(&document.path, "tmp");
         fs::write(&temporary, "{\"sch").unwrap();
 
-        document
-            .update(Duration::ZERO, |content| {
-                content.insert("account".into(), "octocat".into());
-                Ok::<_, StoreError>(())
-            })
-            .unwrap();
+        document.update(Duration::ZERO, set_account).unwrap();
 
         assert_eq!(document.read().unwrap().unwrap()["account"], "octocat");
         assert!(!temporary.exists());
