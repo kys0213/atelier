@@ -67,8 +67,8 @@ pub fn create_git_service(cwd: Option<String>) -> RealGitService {
 /// What git ends with when it refuses to work, for example outside a repository.
 const GIT_FATAL: i32 = 128;
 
-/// git's answer when its search found nothing. A `.git` that leads nowhere is
-/// "not a git repository: <path>" instead.
+/// git's answer when its search found nothing. A `.git` that leads nowhere gets
+/// a different answer.
 const NOTHING_FOUND: &str = "not a git repository (or any ";
 
 /// What `exec` reports for a program that did not start or was killed.

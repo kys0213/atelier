@@ -117,6 +117,12 @@ fn main_error(stderr: &str) -> String {
     }
 }
 
+/// How git says that a `.git` file leads nowhere. Newer versions use the second.
+const DANGLING_GITFILE: [&str; 2] = [
+    "not a git repository: ",
+    "gitfile does not point to a valid repository: ",
+];
+
 /// An error with an unknown wording gets the general advice.
 fn recovery(error: &str, repository: &Path) -> Vec<String> {
     let shown = repository.display();
@@ -127,15 +133,17 @@ fn recovery(error: &str, repository: &Path) -> Vec<String> {
             None => vec![format!("{trust}. 폴더 이름에 특수 문자가 있어 명령을 만들지 않았습니다. 폴더의 소유자나 이름을 바꾸세요.")],
         };
     }
-    vec![if error.contains("not a git repository: ") {
-        format!("복구: {shown}/.git 이 가리키는 폴더가 없습니다. 원래 저장소를 옮겼으면 Claude 밖의 터미널에서 그 저장소로 가서 `git worktree repair <이 폴더>` 를 실행하세요.")
-    } else if error.contains("not a git repository (") {
-        format!("복구: {shown}/.git 이 있지만 손상돼서 git 이 저장소로 보지 않습니다. 백업이나 원격에서 다시 받으세요. 저장소가 아니면 이 `.git` 을 지우세요.")
-    } else if error.contains("config") {
-        format!("복구: 오류에 나온 git 설정 파일을 편집기로 고치세요. `.git/config` 처럼 상대 경로면 {shown} 안의 파일입니다.")
-    } else {
-        format!("복구: Claude 밖의 터미널에서 {shown} 로 가서 `git status` 를 실행하고 오류를 고치세요.")
-    }]
+    vec![
+        if DANGLING_GITFILE.iter().any(|said| error.contains(said)) {
+            format!("복구: {shown}/.git 이 가리키는 폴더가 없습니다. 원래 저장소를 옮겼으면 Claude 밖의 터미널에서 그 저장소로 가서 `git worktree repair <이 폴더>` 를 실행하세요.")
+        } else if error.contains("not a git repository (") {
+            format!("복구: {shown}/.git 이 있지만 손상돼서 git 이 저장소로 보지 않습니다. 백업이나 원격에서 다시 받으세요. 저장소가 아니면 이 `.git` 을 지우세요.")
+        } else if error.contains("config") {
+            format!("복구: 오류에 나온 git 설정 파일을 편집기로 고치세요. `.git/config` 처럼 상대 경로면 {shown} 안의 파일입니다.")
+        } else {
+            format!("복구: Claude 밖의 터미널에서 {shown} 로 가서 `git status` 를 실행하고 오류를 고치세요.")
+        },
+    ]
 }
 
 /// `None` when no single quoted line registers this folder alone: git reads a

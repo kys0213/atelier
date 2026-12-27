@@ -215,7 +215,22 @@ fn a_worktree_whose_repository_is_gone_is_blocked() {
     machine.sh("git worktree add -q ../wt -b wt", &machine.at("repo"));
     machine.assert_allowed("wt");
     std::fs::rename(machine.at("repo"), machine.at("moved")).unwrap();
-    machine.assert_blocked("wt", &["not a git repository: ", "git worktree repair"]);
+    machine.assert_blocked("wt", &["git worktree repair"]);
+}
+
+#[test]
+fn every_wording_for_a_missing_repository_gets_the_repair_command() {
+    for wording in [
+        "not a git repository: /gone",
+        "gitfile does not point to a valid repository: /wt/.git",
+    ] {
+        let machine = Machine::new();
+        add_command(
+            &machine.at("bin/git"),
+            &format!("echo 'fatal: {wording}' >&2; exit 128"),
+        );
+        machine.assert_blocked("repo", &[wording, "git worktree repair"]);
+    }
 }
 
 #[test]
