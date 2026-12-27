@@ -1,3 +1,4 @@
+use crate::shared::text::{escape_unprintable, is_unprintable};
 use crate::status::core::claude_cli::ListError;
 use crate::status::core::old_plugin::{
     InstalledPlugin, OldPluginStatus, UnverifiedReason, MINIMUM_VERSION, PLUGIN_ID,
@@ -76,25 +77,6 @@ fn push_unique(commands: &mut Vec<String>, command: String) {
 
 fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
-}
-
-/// Control characters, plus the line separators and bidirectional marks that
-/// make a terminal show text in another order.
-fn is_unprintable(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-}
-
-fn escape_unprintable(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if is_unprintable(c) {
-                c.escape_unicode().to_string()
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
 }
 
 fn describe(reason: &UnverifiedReason) -> String {

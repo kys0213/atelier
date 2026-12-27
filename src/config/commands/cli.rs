@@ -2,6 +2,7 @@ use crate::config::commands::{ConfigError, ConfigService};
 use crate::config::core::key::Key;
 use crate::config::core::settings::{Problem, Setting, Settings, SCHEMA};
 use crate::shared::store::AtelierHome;
+use crate::shared::text::escape_unprintable;
 use clap::{CommandFactory as _, Parser, Subcommand};
 use std::io::{self, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
@@ -197,21 +198,6 @@ fn cannot_run(path: &str) -> Option<&'static str> {
         Ok(_) => None,
         Err(_) => Some("파일이 없습니다"),
     }
-}
-
-/// Shows characters that would move the cursor or reorder the text as `\u{…}`.
-fn escape_unprintable(text: &str) -> String {
-    let mut shown = String::new();
-    for c in text.chars() {
-        let hidden = c.is_control()
-            || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-        if hidden {
-            shown.extend(c.escape_unicode());
-        } else {
-            shown.push(c);
-        }
-    }
-    shown
 }
 
 fn lines(items: &[String]) -> String {
