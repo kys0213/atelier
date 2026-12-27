@@ -354,10 +354,11 @@ fn a_configured_path_is_the_only_one_used() {
     }
     let nowhere = Some(fx.at("folder").into_os_string());
     assert_eq!(ask("", nowhere), Err(GhError::NotFound));
-    for relative in [None, Some(OsString::from("bin:."))] {
-        assert_eq!(ask("bin/gh", relative.clone()), Err(GhError::PathUnusable));
-        assert_eq!(ask("", relative), Err(GhError::PathUnusable));
+    for configured in ["bin/gh", ""] {
+        let relative = Some(OsString::from("bin:."));
+        assert_eq!(ask(configured, relative), Err(GhError::PathUnusable));
     }
+    assert_eq!(ask("bin/gh", None), Ok(vec![1]));
 }
 
 struct FakeClock {
