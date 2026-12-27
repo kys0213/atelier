@@ -5,8 +5,9 @@ mod ade_support;
 use ade_support::dialog::{assert_says, Answers, Said};
 use ade_support::orca::{until_killed, Fault, Meanwhile, World, FAULTS};
 use ade_support::{armed, claimed, nothing, registered, stored, unrelated};
-use atelier::ade::commands::install::Mode;
+use atelier::ade::commands::install::{self, Mode};
 use atelier::ade::commands::uninstall::{run, Call};
+use atelier::ade::core::install::Installer;
 use atelier::ade::core::record::{Field, InstallRecord};
 use atelier::ade::core::texts::texts;
 use atelier::ade::core::uninstall::Uninstaller;
@@ -222,7 +223,7 @@ fn each_state_of_one_job_has_its_end() {
             vec![on(ours()), twin],
             0,
             "지운",
-            vec!["remove auto-intake"],
+            vec!["remove auto-intake", "off twin"],
             true,
         ),
         case(
@@ -517,4 +518,143 @@ fn a_command_to_paste_never_holds_a_changed_id() {
     let said = apply(&world);
     assert_says(&said, 1, &["실패:", "a\\u{1b}b"]);
     assert!(!said.out.contains("orca automations edit"), "{}", said.out);
+}
+
+/// The user copied `intake`, and named the copy.
+fn copy(id: &str, enabled: bool) -> Automation {
+    Automation {
+        id: id.to_string(),
+        name: "my copy".to_string(),
+        enabled,
+        ..stored(INTAKE)
+    }
+}
+
+#[test]
+fn a_copy_is_shown_first_and_turned_off_like_one_without_a_record() {
+    let record = || saved(armed(INTAKE, &stored(INTAKE)));
+    let edited = || on(changed(stored(INTAKE)));
+    let twin = || copy("twin", true);
+    let cases = [
+        (
+            vec![on(stored(INTAKE)), twin()],
+            vec!["remove auto-intake", "off twin"],
+        ),
+        (vec![twin()], vec!["off twin"]),
+        (vec![edited(), twin()], vec!["off auto-intake", "off twin"]),
+        (vec![edited(), copy("twin", false)], vec!["off auto-intake"]),
+    ];
+    for (automations, calls) in cases {
+        let world = world(record(), &automations);
+        let shown = answering(&world, Mode::Show, &[], &|| {});
+        assert_says(&shown, 0, &["my copy", "(ID twin)"]);
+        let said = apply(&world);
+        assert_says(&said, 0, &["my copy", "(ID twin)", "~/.local/bin/atelier"]);
+        if automations.iter().any(|a| a.id == "twin" && a.enabled) {
+            let parts = ["끄기만 한", "orca automations edit 'twin' --enabled"];
+            assert_says(&said, 0, &parts);
+        }
+        assert_eq!(world.changes(), calls);
+        assert!(world.automations.borrow().iter().all(|a| !a.enabled));
+        assert_eq!(jobs(&world), json!({}));
+
+        let again = apply(&world);
+        assert_says(&again, 0, &["(ID twin)", "~/.local/bin/atelier"]);
+        assert_eq!(world.changes(), [""; 0]);
+    }
+}
+
+#[test]
+fn copies_that_stay_on_are_no_success_in_any_run() {
+    let copies = [copy("one", true), copy("two", false)];
+    let world = world(
+        saved(armed(INTAKE, &stored(INTAKE))),
+        &[&[on(stored(INTAKE))], &copies[..]].concat(),
+    );
+    for _ in 0..2 {
+        let said = apply(&world);
+        assert_says(&said, 1, &["할 일:", "one, two"]);
+        assert!(!said.out.contains("~/.local/bin/atelier"), "{}", said.out);
+    }
+    assert_eq!(world.changes(), ["remove auto-intake"]);
+    world.automations.borrow_mut()[0].enabled = false;
+    assert_says(&apply(&world), 0, &["(ID one)", "(ID two)"]);
+}
+
+#[test]
+fn an_automation_that_is_turned_on_before_it_is_forgotten_is_told() {
+    let world = mixed();
+    world.change(HEALTH, |a| a.enabled = false);
+    let turned_on: Meanwhile = |world| world.change(HEALTH, |a| a.enabled = true);
+    world.after.set(Some(("remove auto-intake", turned_on)));
+    let said = apply(&world);
+    assert_says(&said, 1, &["실패: atelier/health", "바뀌었습니다"]);
+    assert_eq!(world.changes(), ["remove auto-intake"]);
+    assert!(jobs(&world)["health"].is_object());
+    assert_says(&apply(&world), 0, &["끄기만 한"]);
+}
+
+#[test]
+fn an_uninstall_with_a_copy_goes_on_wherever_it_was_cut() {
+    let prepare = || {
+        let world = whole();
+        world.automations.borrow_mut().push(copy("twin", true));
+        world
+    };
+    for fault in FAULTS {
+        let counted = prepare();
+        counted.fail(usize::MAX, fault);
+        assert_says(&apply(&counted), 0, &[]);
+        for call in 1..=counted.calls().len() {
+            let world = prepare();
+            world.fail(call, fault);
+            until_killed(|| apply(&world));
+            world.recover();
+            assert_says(&apply(&world), 0, &[]);
+            let expected = [("twin".to_string(), false)];
+            assert_eq!(left(&world), expected, "{fault:?} at {call}");
+        }
+    }
+}
+
+/// An update stored something else than it sent, which may be from the user.
+#[test]
+fn a_text_that_an_install_did_not_write_is_not_removed() {
+    let world = whole();
+    world.change(INTAKE, |a| {
+        a.prompt = format!("older\n{}", texts(INTAKE).mark)
+    });
+    let older = world.automations.borrow()[0].clone();
+    let mut record = armed(INTAKE, &older);
+    let health =
+        InstallRecord::from_document(world.json("install.json").as_object().unwrap().clone());
+    let health = saved(health.unwrap())["jobs"]["health"].clone();
+    record.forget(HEALTH);
+    let mut document = saved(record);
+    document["jobs"]["health"] = health;
+    world.write("install.json", document);
+    world.stores.set(|a| a.prompt.insert(0, 'x'));
+    install(&world);
+    world.changes();
+    assert_says(&apply(&world), 0, &["직접 고친 값: 프롬프트"]);
+    assert_eq!(world.changes(), ["remove auto-health"]);
+}
+
+fn install(world: &World) {
+    let (outside, files) = (world.outside(), world.files());
+    let call = install::Call {
+        installer: Installer {
+            outside: &outside,
+            files: &files,
+        },
+        options: install::Options {
+            mode: Mode::Apply,
+            bot: None,
+            repos: Vec::new(),
+        },
+        gh: None,
+        orca: None,
+    };
+    let said = Said::by(|output| install::run(&call, &mut std::io::empty(), output));
+    assert_says(&said, 1, &["다르게 저장"]);
 }

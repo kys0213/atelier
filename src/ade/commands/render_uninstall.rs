@@ -1,6 +1,6 @@
-use super::render::{because, edit_command, listed, orca_error};
+use super::render::{because, edit_command, listed, orca_error, turn_on};
 use crate::ade::core::facts::Files;
-use crate::ade::core::plan::{UninstallStep, Why};
+use crate::ade::core::plan::{Kept, UninstallStep, Why};
 use crate::ade::core::record::Field;
 use crate::ade::core::texts::texts;
 use crate::ade::core::uninstall::{Broken, Left, Outcome, UninstallPlan};
@@ -19,24 +19,38 @@ pub fn plan(runtime: &Runtime, plan: &UninstallPlan) -> String {
     let mut out = format!("Orca {version} 실행 중\n\n계획\n");
     for (job, planned) in plan.jobs() {
         let name = texts(*job).name;
-        let (id, step) = match &planned.step {
-            UninstallStep::Nothing if planned.forgets => (None, "없음. 설치 기록만 지움".into()),
-            UninstallStep::Nothing => (None, "없음".to_string()),
-            UninstallStep::Remove { id } => (Some(id), "지움".to_string()),
-            UninstallStep::TurnOff { id, why } => (Some(id), format!("끄기만 함. {}", reason(why))),
-            UninstallStep::LeaveOff { id, why } => (
-                Some(id),
-                format!("이미 꺼져 있어 그대로 둠. {}", reason(why)),
-            ),
-            UninstallStep::LeaveSameName(ids) => (None, same_name(ids)),
-            UninstallStep::Stop(stop) => (None, several(&stop.clone().into_ids())),
-        };
-        out += &format!("  자동화 {name}{}: {step}\n", with_id(id));
+        for step in &planned.steps {
+            out += &format!("  자동화 {}\n", planned_step(name, step));
+        }
+        if planned.steps.is_empty() {
+            let rest = if planned.forgets {
+                ". 설치 기록만 지움"
+            } else {
+                ""
+            };
+            out += &format!("  자동화 {name}: 없음{rest}\n");
+        }
     }
     if plan.removes() {
         out += "  자동화를 지우면 Orca의 실행 기록도 함께 지워집니다\n";
     }
     out
+}
+
+fn planned_step(name: &str, step: &UninstallStep) -> String {
+    match step {
+        UninstallStep::Remove { id } => format!("{}: 지움", with_id(name, id)),
+        UninstallStep::TurnOff(kept) => {
+            let what = with_id(&kept.name, &kept.id);
+            format!("{what}: 끄기만 함. {}", reason(&kept.why))
+        }
+        UninstallStep::LeaveOff(kept) => {
+            let what = with_id(&kept.name, &kept.id);
+            format!("{what}: 이미 꺼져 있어 그대로 둠. {}", reason(&kept.why))
+        }
+        UninstallStep::LeaveSameName(ids) => format!("{name}: {}", same_name(ids)),
+        UninstallStep::Stop(stop) => format!("{name}: {}", several(&stop.clone().into_ids())),
+    }
 }
 
 pub fn broken(broken: &Broken, files: &Files) -> String {
@@ -55,55 +69,64 @@ pub fn report(jobs: &[Left]) -> String {
 
 fn left(left: &Left) -> String {
     let name = texts(left.job).name;
-    let mut out = match &left.outcome {
-        Outcome::Nothing if left.forgotten => {
+    let outcomes = left.outcomes.iter();
+    let mut out: String = outcomes.map(|found| outcome(name, found)).collect();
+    if left.outcomes.is_empty() {
+        out += &if left.forgotten {
             format!("{name}: 자동화가 없어 설치 기록만 지웠습니다\n")
-        }
-        Outcome::Nothing => format!("{name}: 등록된 자동화가 없습니다\n"),
-        Outcome::Removed { id } => format!("지운 자동화: {name}{}\n", with_id(Some(id))),
-        Outcome::TurnedOff { id, why } => format!(
-            "끄기만 한 자동화: {name}{}\n{}",
-            with_id(Some(id)),
-            kept(why)
-        ),
-        Outcome::LeftOff { id, why } => format!(
-            "그대로 둔 자동화: {name}{}. 이미 꺼져 있습니다\n{}",
-            with_id(Some(id)),
-            kept(why)
-        ),
-        Outcome::LeftSameName(ids) => format!("그대로 둔 자동화: {name}. {}\n", same_name(ids)),
-        Outcome::Several(ids) => format!("할 일: {name}: {}\n", several(ids)),
-        Outcome::ChangedMeanwhile { id } => format!(
-            "실패: {name}{}: 일하는 사이에 Orca에서 바뀌었습니다. 바뀐 것을 잃지 않으려고 그대로 두었습니다\n",
-            with_id(Some(id))
-        ),
-        Outcome::NotReread { id, error } => format!(
-            "실패: {name}{}: 바꾸기 전에 자동화를 다시 읽지 못해 그대로 두었습니다: {}\n",
-            with_id(Some(id)),
-            orca_error(error)
-        ),
-        Outcome::NotRemoved { id, error } => format!(
-            "실패: {name}{}: 지웠는지 확인하지 못했거나 지우지 못했습니다{}\n",
-            with_id(Some(id)),
-            because(error.as_ref())
-        ),
-        Outcome::NotTurnedOff { id, error } => format!(
-            "실패: {name}{}: 껐는지 확인하지 못했거나 끄지 못했습니다{}\n  Orca에서 직접 끄세요{}\n",
-            with_id(Some(id)),
-            because(error.as_ref()),
-            edit_command(id, "--disabled")
-        ),
-    };
+        } else {
+            format!("{name}: 등록된 자동화가 없습니다\n")
+        };
+    }
     if let Some(line) = &left.unrecorded {
         out += &format!("실패: {name}: 설치 기록을 쓰지 못했습니다: {line}\n");
     }
     out
 }
 
-fn kept(why: &Why) -> String {
+fn outcome(name: &str, outcome: &Outcome) -> String {
+    match outcome {
+        Outcome::Removed { id } => format!("지운 자동화: {}\n", with_id(name, id)),
+        Outcome::TurnedOff(kept) => format!(
+            "끄기만 한 자동화: {}\n{}",
+            with_id(&kept.name, &kept.id),
+            told(kept)
+        ),
+        Outcome::LeftOff(kept) => format!(
+            "그대로 둔 자동화: {}. 이미 꺼져 있습니다\n{}",
+            with_id(&kept.name, &kept.id),
+            told(kept)
+        ),
+        Outcome::LeftSameName(ids) => format!("그대로 둔 자동화: {name}. {}\n", same_name(ids)),
+        Outcome::Several(ids) => format!("할 일: {name}: {}\n", several(ids)),
+        Outcome::ChangedMeanwhile { id } => format!(
+            "실패: {}: 일하는 사이에 Orca에서 바뀌었습니다. 바뀐 것을 잃지 않으려고 그대로 두었습니다\n",
+            with_id(name, id)
+        ),
+        Outcome::NotReread { id, error } => format!(
+            "실패: {}: 자동화를 다시 읽지 못해 그대로 두었습니다: {}\n",
+            with_id(name, id),
+            orca_error(error)
+        ),
+        Outcome::NotRemoved { id, error } => format!(
+            "실패: {}: 지웠는지 확인하지 못했거나 지우지 못했습니다{}\n",
+            with_id(name, id),
+            because(error.as_ref())
+        ),
+        Outcome::NotTurnedOff { id, error } => format!(
+            "실패: {}: 껐는지 확인하지 못했거나 끄지 못했습니다{}\n  Orca에서 직접 끄세요{}\n",
+            with_id(name, id),
+            because(error.as_ref()),
+            edit_command(id, "--disabled")
+        ),
+    }
+}
+
+fn told(kept: &Kept) -> String {
     format!(
-        "  알림: {}. 다시 install하려면 이 자동화를 Orca에서 먼저 지우세요\n",
-        reason(why)
+        "  알림: {}. 다시 install하려면 이 자동화를 Orca에서 먼저 지우세요\n  {}\n",
+        reason(&kept.why),
+        turn_on(&kept.id)
     )
 }
 
@@ -142,8 +165,7 @@ fn several(ids: &[String]) -> String {
     )
 }
 
-fn with_id(id: Option<&String>) -> String {
-    id.map_or(String::new(), |id| {
-        format!(" (ID {})", escape_unprintable(id))
-    })
+fn with_id(name: &str, id: &str) -> String {
+    let (name, id) = (escape_unprintable(name), escape_unprintable(id));
+    format!("{name} (ID {id})")
 }

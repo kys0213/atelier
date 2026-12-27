@@ -69,7 +69,7 @@ fn an_automation_that_the_user_changed_is_only_turned_off() {
     let ended = uninstall(&ade, &["--yes"]);
     let parts = [
         "지운 자동화: atelier/intake",
-        "끄기만 한 자동화: atelier/health",
+        "끄기만 한 자동화: my health",
         "이름",
     ];
     assert_ends(&ended, 0, &parts);

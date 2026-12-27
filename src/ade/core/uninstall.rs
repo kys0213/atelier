@@ -2,7 +2,7 @@
 
 use super::facts::{read_runtime, Files, Unready};
 use super::install::{same_automations, Approved, Halted};
-use super::plan::{uninstall, RecordFile, Uninstall, UninstallStep, Why};
+use super::plan::{uninstall, Kept, RecordFile, Uninstall, UninstallStep};
 use super::record::InstallRecord;
 use crate::config::core::draft::Draft;
 use crate::config::core::key::Job;
@@ -31,7 +31,8 @@ pub struct UninstallPlan<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Left {
     pub job: Job,
-    pub outcome: Outcome,
+    /// None when no automation was there.
+    pub outcomes: Vec<Outcome>,
     /// Whether the job left the record.
     pub forgotten: bool,
     /// The record could not be written. Holds the line for the user.
@@ -40,19 +41,12 @@ pub struct Left {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    Nothing,
     Removed {
         id: String,
     },
-    TurnedOff {
-        id: String,
-        why: Why,
-    },
+    TurnedOff(Kept),
     /// It was off already.
-    LeftOff {
-        id: String,
-        why: Why,
-    },
+    LeftOff(Kept),
     LeftSameName(Vec<String>),
     /// More than one carries the mark.
     Several(Vec<String>),
@@ -76,21 +70,25 @@ pub enum Outcome {
     },
 }
 
-impl Left {
-    pub fn is_finished(&self) -> bool {
-        let done = match self.outcome {
-            Outcome::Nothing
-            | Outcome::Removed { .. }
-            | Outcome::TurnedOff { .. }
-            | Outcome::LeftOff { .. }
+impl Outcome {
+    fn is_finished(&self) -> bool {
+        match self {
+            Outcome::Removed { .. }
+            | Outcome::TurnedOff(_)
+            | Outcome::LeftOff(_)
             | Outcome::LeftSameName(_) => true,
             Outcome::Several(_)
             | Outcome::ChangedMeanwhile { .. }
             | Outcome::NotReread { .. }
             | Outcome::NotRemoved { .. }
             | Outcome::NotTurnedOff { .. } => false,
-        };
-        done && self.unrecorded.is_none()
+        }
+    }
+}
+
+impl Left {
+    pub fn is_finished(&self) -> bool {
+        self.unrecorded.is_none() && self.outcomes.iter().all(Outcome::is_finished)
     }
 }
 
@@ -109,16 +107,18 @@ impl<'a> UninstallPlan<'a> {
 
     pub fn has_changes(&self) -> bool {
         self.jobs.iter().any(|(_, planned)| {
-            let acts = matches!(
-                planned.step,
-                UninstallStep::Remove { .. } | UninstallStep::TurnOff { .. }
-            );
-            acts || planned.forgets
+            let acts = |step: &UninstallStep| {
+                matches!(
+                    step,
+                    UninstallStep::Remove { .. } | UninstallStep::TurnOff(_)
+                )
+            };
+            planned.forgets || planned.steps.iter().any(acts)
         })
     }
 
     pub fn removes(&self) -> bool {
-        let mut steps = self.jobs.iter().map(|(_, planned)| &planned.step);
+        let mut steps = self.jobs.iter().flat_map(|(_, planned)| &planned.steps);
         steps.any(|step| matches!(step, UninstallStep::Remove { .. }))
     }
 }
@@ -163,9 +163,11 @@ impl Uninstaller<'_> {
     }
 
     fn finish(&self, job: Job, planned: Uninstall, before: &[Automation]) -> Left {
+        let steps = planned.steps.into_iter();
+        let outcomes = steps.map(|step| self.act(step, before)).collect();
         let mut left = Left {
             job,
-            outcome: self.act(planned.step, before),
+            outcomes: self.still_off(outcomes),
             forgotten: false,
             unrecorded: None,
         };
@@ -178,8 +180,30 @@ impl Uninstaller<'_> {
         left
     }
 
+    /// Whether the kept automations are still off, before they are forgotten.
+    fn still_off(&self, outcomes: Vec<Outcome>) -> Vec<Outcome> {
+        let was_off = |outcome: &Outcome| matches!(outcome, Outcome::LeftOff(_));
+        if !outcomes.iter().any(was_off) {
+            return outcomes;
+        }
+        let now = self.orca.automations();
+        let check = |outcome| match (outcome, &now) {
+            (Outcome::LeftOff(kept) | Outcome::TurnedOff(kept), Ok(now))
+                if find(now, &kept.id).is_some_and(|found| found.enabled) =>
+            {
+                Outcome::ChangedMeanwhile { id: kept.id }
+            }
+            (Outcome::LeftOff(kept), Err(error)) => Outcome::NotReread {
+                id: kept.id,
+                error: error.clone(),
+            },
+            (outcome, _) => outcome,
+        };
+        outcomes.into_iter().map(check).collect()
+    }
+
     fn act(&self, step: UninstallStep, before: &[Automation]) -> Outcome {
-        if let UninstallStep::Remove { id } | UninstallStep::TurnOff { id, .. } = &step {
+        if let UninstallStep::Remove { id } | UninstallStep::TurnOff(Kept { id, .. }) = &step {
             let id = id.clone();
             match self.orca.automations() {
                 Ok(now) if find(&now, &id) == find(before, &id) => {}
@@ -188,8 +212,7 @@ impl Uninstaller<'_> {
             }
         }
         match step {
-            UninstallStep::Nothing => Outcome::Nothing,
-            UninstallStep::LeaveOff { id, why } => Outcome::LeftOff { id, why },
+            UninstallStep::LeaveOff(kept) => Outcome::LeftOff(kept),
             UninstallStep::LeaveSameName(ids) => Outcome::LeftSameName(ids),
             UninstallStep::Stop(stop) => Outcome::Several(stop.into_ids()),
             UninstallStep::Remove { id } => {
@@ -199,11 +222,12 @@ impl Uninstaller<'_> {
                     Err(error) => Outcome::NotRemoved { id, error },
                 }
             }
-            UninstallStep::TurnOff { id, why } => {
+            UninstallStep::TurnOff(kept) => {
+                let id = kept.id.clone();
                 let sent = self.orca.set_enabled(&id, false);
                 let is_off = |listed: &[Automation]| !find(listed, &id).is_some_and(|a| a.enabled);
                 match self.settled(sent, is_off) {
-                    Ok(()) => Outcome::TurnedOff { id, why },
+                    Ok(()) => Outcome::TurnedOff(kept),
                     Err(error) => Outcome::NotTurnedOff { id, error },
                 }
             }

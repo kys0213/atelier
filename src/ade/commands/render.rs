@@ -429,7 +429,7 @@ fn event(event: &Event, report: &JobReport) -> String {
     }
 }
 
-fn turn_on(id: &str) -> String {
+pub fn turn_on(id: &str) -> String {
     format!(
         "켜려면 Orca에서 직접 켜세요{}",
         edit_command(id, "--enabled")
