@@ -1,8 +1,10 @@
 //! A stand-in for the `claude` executable: a shell script in a temp directory.
 #![allow(dead_code)]
 
-use std::path::PathBuf;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+const WARM_UP: &str = "--warm-up";
 
 pub struct FakeClaude {
     tmp: tempfile::TempDir,
@@ -21,6 +23,18 @@ impl FakeClaude {
     /// anything but shell builtins by absolute path.
     pub fn script(body: &str) -> Self {
         let fake = Self::absent();
+        fake.add_script(&fake.program(), body);
+        fake
+    }
+
+    pub fn add_script(&self, program: &Path, body: &str) {
+        self.add_executable(
+            program,
+            &format!("#!/bin/sh\nif [ \"$1\" = {WARM_UP} ]; then exit 0; fi\n{body}\n"),
+        );
+    }
+
+    pub fn add_executable(&self, program: &Path, content: &str) {
         // Linux refuses to execute a file that any process holds open for
         // writing (ETXTBSY), and a child forked by a parallel test inherits
         // this process's descriptors. A separate shell does the writing.
@@ -30,12 +44,20 @@ impl FakeClaude {
                 "printf '%s' \"$2\" > \"$1\" && chmod 755 \"$1\"",
                 "sh",
             ])
-            .arg(fake.program())
-            .arg(format!("#!/bin/sh\n{body}\n"))
+            .arg(program)
+            .arg(content)
             .status()
             .unwrap();
         assert!(written.success());
-        fake
+        // macOS inspects a new executable on its first run, which can take
+        // longer than the limits under test. Later runs start at once.
+        let warmed = Command::new(program)
+            .arg(WARM_UP)
+            .env("PATH", self.dir("bin"))
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(warmed.success());
     }
 
     pub fn printing(output: &str) -> Self {
@@ -55,6 +77,10 @@ impl FakeClaude {
 
     pub fn set_output(&self, output: &str) {
         std::fs::write(self.tmp.path().join("output"), output).unwrap();
+    }
+
+    pub fn dir(&self, name: &str) -> PathBuf {
+        self.tmp.path().join(name)
     }
 
     pub fn create_dir(&self, name: &str) -> PathBuf {

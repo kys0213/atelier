@@ -28,7 +28,37 @@
 
 ## 코드 품질 게이트
 
-lint, format, test 가 실패하면 변경한 부분이 아니더라도 고친 뒤 push 합니다. 실행할 명령은 README 의 검사 절에 있습니다. `Cargo.lock` 이 바뀌면 `python3 scripts/third-party-licenses.py` 로 고지를 다시 만듭니다.
+lint, format, test 가 실패하면 변경한 부분이 아니더라도 고친 뒤 push 합니다. 실행할 명령은 README 의 검사 절에 있습니다. `Cargo.lock` 이 바뀌면 `python3 scripts/third-party-licenses.py` 로 고지를 다시 만듭니다. `rust-toolchain.toml` 의 버전이 바뀌면 `LICENSES/rust-<버전>/` 도 새 버전의 원문으로 다시 모읍니다: Rust 저장소의 그 태그에서 musl 버전은 `src/ci/docker/scripts/musl-toolchain.sh`, LLVM 은 `src/llvm-project`, crate 는 `library/Cargo.lock` 에 있고, `COPYRIGHT-library.html` 에 없는 것만 넣습니다. 원문은 공식 출처에서 받고, 파일마다 출처와 sha256 을 `components.json` 에 적습니다.
+
+musl 과 표준 라이브러리의 소스 파일 안에만 있는 고지는 이 검사가 찾지 못합니다. toolchain 을 올릴 때는 새 원문을 모은 뒤 저장소 루트의 한 셸에서 아래 순서로 확인합니다.
+
+1. Linux 바이너리를 link map 과 함께 빌드합니다. 고정한 toolchain 에 target 과 `rust-src` 가 설치됩니다.
+
+   ```bash
+   W=$(mktemp -d)
+   rustup target add x86_64-unknown-linux-musl
+   rustup component add rust-src
+   cargo rustc --release --locked --target x86_64-unknown-linux-musl --target-dir "$W/target" --bin atelier -- -C linker=rust-lld -C "link-arg=-Map=$W/link.map"
+   ```
+
+2. 링크된 musl 소스 가운데 고지가 든 파일을 찾습니다. 다른 아키텍처 폴더(`aarch64`, `x32` 등)의 결과는 버립니다.
+
+   ```bash
+   RUST=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+   MUSL=$(basename "LICENSES/rust-$RUST"/musl-*)
+   curl -fsSL "https://musl.libc.org/releases/$MUSL.tar.gz" | tar -xzf - -C "$W"
+   grep -oE 'libc\.a\([^)]*\)' "$W/link.map" | sed -E 's/.*\((.*)\.l?o\)/\1/' | sort -u | while read -r name; do find "$W/$MUSL/src" -name "$name.[csS]" -exec grep -liE 'copyright|licen[sc]e' {} +; done
+   ```
+
+3. 표준 라이브러리 소스 가운데 고지나 다른 저작물에서 가져왔다는 표시가 든 파일을 찾습니다. `libm` 의 고지는 모아 둔 `libm/LICENSE.txt` 에 있어 뺍니다. 파일의 코드가 링크됐는지는 모듈 경로로 봅니다. 아래는 `core/src/slice/memchr.rs` 의 예입니다. 인라인된 함수는 link map 에 나오지 않으므로 0 이 나와도 빠졌다는 근거는 아닙니다.
+
+   ```bash
+   LIB="$(rustc --print sysroot)/lib/rustlib/src/rust/library"
+   grep -rlIiE 'copyright|licen[sc]e|(adapted|taken|ported) from' --include='*.rs' "$LIB" | grep -v '/compiler-builtins/libm/'
+   grep -c '4core5slice6memchr' "$W/link.map"
+   ```
+
+4. 찾은 파일의 저작권 줄과 조건이 `THIRD-PARTY-LICENSES.md` 에 있는지 봅니다. 가져왔다는 표시만 있으면 원본의 라이선스를 공식 출처에서 확인합니다. 없으면 파일과 원문을 사용자에게 알리고 넣을지 정합니다.
 
 ## PR 과 커밋
 

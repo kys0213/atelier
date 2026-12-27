@@ -2,20 +2,21 @@ mod status_fake_claude;
 
 use atelier::status::core::claude_cli::{ClaudeCli, ListError, PluginList};
 use status_fake_claude::FakeClaude;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 const AMPLE: Duration = Duration::from_secs(30);
 const SHORT: Duration = Duration::from_millis(300);
 
 fn read(fake: &FakeClaude, timeout: Duration) -> Result<Vec<u8>, ListError> {
-    ClaudeCli::new(fake.program(), timeout).read()
+    ClaudeCli::new(fake.program(), fake.dir("bin").into(), timeout).read()
 }
 
 fn assert_times_out_promptly(body: &str) {
     let fake = FakeClaude::script(body);
     let started = Instant::now();
     assert_eq!(read(&fake, SHORT), Err(ListError::TimedOut(SHORT)));
-    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(started.elapsed() < Duration::from_secs(5));
 }
 
 #[test]
@@ -68,15 +69,31 @@ fn a_program_ended_by_a_signal_has_no_exit_code() {
 
 #[test]
 fn a_hanging_program_times_out() {
-    assert_times_out_promptly("exec /bin/sleep 60");
+    assert_times_out_promptly("exec /bin/sleep 10");
 }
 
 #[test]
 fn a_program_that_closes_stdout_and_hangs_times_out() {
-    assert_times_out_promptly("printf '[]'\nexec >&-\nexec /bin/sleep 60");
+    assert_times_out_promptly("printf '[]'\nexec >&-\nexec /bin/sleep 10");
 }
 
 #[test]
 fn a_grandchild_holding_the_pipe_does_not_outlast_the_timeout() {
-    assert_times_out_promptly("/bin/sleep 20 &\nprintf '[]'");
+    assert_times_out_promptly("/bin/sleep 10 &\nprintf '[]'");
+}
+
+#[test]
+fn a_program_over_the_limit_is_gone_when_the_read_returns() {
+    let fake = FakeClaude::script("echo $$ > \"${0%/*}/pid\"\nexec /bin/sleep 10");
+    let limit = Duration::from_secs(2);
+    let started = Instant::now();
+    assert_eq!(read(&fake, limit), Err(ListError::TimedOut(limit)));
+    assert!(started.elapsed() < Duration::from_secs(8));
+
+    let pid = std::fs::read_to_string(fake.program().with_file_name("pid")).unwrap();
+    let alive = Command::new("/bin/sh")
+        .args(["-c", "kill -0 \"$1\" 2>/dev/null", "sh", pid.trim()])
+        .status()
+        .unwrap();
+    assert!(!alive.success(), "process {} is still there", pid.trim());
 }

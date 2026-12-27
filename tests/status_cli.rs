@@ -55,7 +55,7 @@ fn an_old_plugin_is_reported_with_the_way_out_in_order() {
         .clone();
     let text = String::from_utf8(output).unwrap();
     let update = text.find(&format!("{UPDATE} user\n")).unwrap();
-    let install = text.find("atelier 1.0.0").unwrap();
+    let install = text.find("최신 atelier 를 설치하세요").unwrap();
     assert!(update < install);
 }
 
@@ -128,6 +128,7 @@ fn a_path_with_terminal_control_characters_is_escaped_and_not_in_a_command() {
         ("\n", "\\u{a}"),
         ("\u{9b}", "\\u{9b}"),
         ("\u{202e}", "\\u{202e}"),
+        ("\u{61c}", "\\u{61c}"),
     ] {
         let path = format!("/work/{control}x");
         report(&listing(json!([plugin_in("0.68.0", "project", &path)])))
@@ -196,11 +197,12 @@ fn an_unreadable_version_is_shown_with_control_characters_escaped() {
 
 #[test]
 fn a_hanging_claude_is_unverified_after_five_seconds() {
+    let fake = FakeClaude::script("exec /bin/sleep 30");
     let started = Instant::now();
-    assert_unverified(&FakeClaude::script("exec /bin/sleep 60"), "5초");
+    assert_unverified(&fake, "5초");
     let elapsed = started.elapsed();
     assert!(elapsed >= Duration::from_secs(5), "{elapsed:?}");
-    assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
 }
 
 #[test]
@@ -223,4 +225,77 @@ fn help_lists_the_command() {
         .assert()
         .success()
         .stdout(contains("  status "));
+}
+
+const RELATIVE_PATHS: [&str; 5] = ["", ".", ":/nonexistent", "/nonexistent:", "bin"];
+
+fn plant_in_the_current_folder(fake: &FakeClaude, name: &str) {
+    let work = fake.dir("work");
+    std::fs::create_dir(work.join("bin")).unwrap();
+    for program in [work.join(name), work.join("bin").join(name)] {
+        fake.add_script(&program, &format!(": > \"${{0%{name}}}ran\"\nprintf '[]'"));
+    }
+}
+
+fn planted_program_ran(fake: &FakeClaude) -> bool {
+    let work = fake.dir("work");
+    work.join("ran").exists() || work.join("bin/ran").exists()
+}
+
+#[test]
+fn a_claude_reached_through_a_relative_path_entry_is_not_run() {
+    let fake = FakeClaude::absent();
+    plant_in_the_current_folder(&fake, "claude");
+    for path in RELATIVE_PATHS {
+        fake.atelier()
+            .env("PATH", path)
+            .arg("status")
+            .assert()
+            .success()
+            .stdout(contains("PATH 에서 `claude` 를 찾지 못했습니다"));
+        assert!(!planted_program_ran(&fake), "PATH={path:?}");
+    }
+}
+
+#[test]
+fn an_absolute_entry_after_a_relative_one_is_used() {
+    let fake = listing(json!([plugin("0.68.0", "user")]));
+    plant_in_the_current_folder(&fake, "claude");
+    for path in RELATIVE_PATHS {
+        let path = format!("{path}:{}", fake.dir("bin").display());
+        fake.atelier()
+            .env("PATH", &path)
+            .arg("status")
+            .assert()
+            .success()
+            .stdout(contains("0.68.0 (scope: user)"));
+        assert!(!planted_program_ran(&fake), "PATH={path:?}");
+    }
+}
+
+#[test]
+fn an_unset_path_finds_no_claude() {
+    FakeClaude::absent()
+        .atelier()
+        .env_remove("PATH")
+        .arg("status")
+        .assert()
+        .success()
+        .stdout(contains("PATH 에서 `claude` 를 찾지 못했습니다"));
+}
+
+#[test]
+fn a_claude_script_does_not_get_its_interpreter_from_the_current_folder() {
+    let fake = FakeClaude::absent();
+    fake.set_output(&json!([plugin("0.68.0", "user")]).to_string());
+    fake.add_script(&fake.dir("bin/node"), "exec /bin/cat \"${0%/*}/../output\"");
+    fake.add_executable(&fake.program(), "#!/usr/bin/env node\n");
+    plant_in_the_current_folder(&fake, "node");
+    for path in RELATIVE_PATHS {
+        let path = format!("{path}:{}", fake.dir("bin").display());
+        let output = fake.atelier().env("PATH", &path).arg("status").output();
+        assert!(!planted_program_ran(&fake), "PATH={path:?}");
+        let text = String::from_utf8(output.unwrap().stdout).unwrap();
+        assert!(text.contains("0.68.0 (scope: user)"), "{text}");
+    }
 }

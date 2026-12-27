@@ -2,6 +2,7 @@
 
 use std::ffi::OsString;
 use std::io::{ErrorKind, Read};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
@@ -25,14 +26,17 @@ pub trait PluginList {
 }
 
 pub struct ClaudeCli {
-    program: OsString,
+    program: PathBuf,
+    path: OsString,
     timeout: Duration,
 }
 
 impl ClaudeCli {
-    pub fn new(program: impl Into<OsString>, timeout: Duration) -> Self {
+    /// `path` is the PATH that `program` runs with.
+    pub fn new(program: PathBuf, path: OsString, timeout: Duration) -> Self {
         Self {
-            program: program.into(),
+            program,
+            path,
             timeout,
         }
     }
@@ -78,6 +82,7 @@ impl PluginList for ClaudeCli {
         let deadline = Instant::now() + self.timeout;
         let mut child = Command::new(&self.program)
             .args(["plugin", "list", "--json"])
+            .env("PATH", &self.path)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
