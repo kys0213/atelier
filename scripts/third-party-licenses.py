@@ -10,6 +10,9 @@ ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "THIRD-PARTY-LICENSES.md"
 PLATFORMS = ("aarch64-apple-darwin", "x86_64-unknown-linux-gnu")
 LICENSE_FILE = re.compile(r"(licen[sc]e|copying|copyright|notice|unlicense)", re.I)
+LICENSE_FOLDER = re.compile(r"licen[sc]es?", re.I)
+NOT_A_NOTICE = {".c", ".cc", ".cpp", ".h", ".js", ".json", ".py", ".rs", ".s", ".sh", ".toml", ".ts", ".yaml", ".yml"}
+NOT_IN_BINARY = {"bench", "benches", "example", "examples", "fixtures", "fuzz", "test", "testdata", "tests"}
 
 
 def dependencies(platform):
@@ -31,14 +34,29 @@ def dependencies(platform):
     return [packages[i] for i in reached]
 
 
+def is_license_file(path):
+    *folders, name = path.parts
+    if path.suffix.lower() in NOT_A_NOTICE or NOT_IN_BINARY.intersection(f.lower() for f in folders):
+        return False
+    return bool(LICENSE_FILE.match(name)) or any(LICENSE_FOLDER.fullmatch(f) for f in folders)
+
+
+def license_files(folder):
+    paths = (f.relative_to(folder) for f in folder.rglob("*") if f.is_file())
+    return sorted(path for path in paths if is_license_file(path))
+
+
+def normalized(text):
+    return "\n".join(line.rstrip() for line in text.replace("\r\n", "\n").split("\n")).strip("\n")
+
+
 def license_texts(package):
     folder = Path(package["manifest_path"]).parent
-    files = sorted(f for f in folder.iterdir() if f.is_file() and LICENSE_FILE.match(f.name))
+    files = license_files(folder)
     if not files:
         sys.exit(f"{package['name']} {package['version']} ships no license file")
     for file in files:
-        text = file.read_text(encoding="utf-8").replace("\r\n", "\n")
-        yield file.name, "\n".join(line.rstrip() for line in text.strip("\n").split("\n"))
+        yield file.as_posix(), normalized((folder / file).read_text(encoding="utf-8"))
 
 
 def render():
@@ -77,4 +95,5 @@ def main():
         OUTPUT.write_text(expected, encoding="utf-8")
 
 
-main()
+if __name__ == "__main__":
+    main()

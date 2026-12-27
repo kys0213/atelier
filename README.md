@@ -50,6 +50,7 @@ claude plugin test assets
 bash scripts/check-decision-graph.sh
 bash scripts/check-small-work-threshold.sh
 python3 scripts/third-party-licenses.py --check
+python3 scripts/test_third_party_licenses.py
 ```
 
 ## 라이선스
