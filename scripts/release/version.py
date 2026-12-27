@@ -65,6 +65,12 @@ def check_new(commit, version):
             sys.exit(f"{version.text} is not higher than the existing tag {tag}")
 
 
+def check_files(base, head):
+    others = set(git("diff", "--name-only", "--no-renames", base, head).splitlines()) - VERSION_FILES
+    if others:
+        sys.exit(f"a version pull request changes only Cargo.toml and Cargo.lock, not {', '.join(sorted(others))}")
+
+
 def check_pull_request(base, head, pull_request):
     before, after = cargo_version(base), cargo_version(head)
     if before == after:
@@ -84,15 +90,28 @@ def check_pull_request(base, head, pull_request):
     if pull_request.target != "main":
         sys.exit(f"a version pull request goes to main, not to {pull_request.target!r}")
     changes = f"the version changes from {before} to {after}"
+    if version < Version.parse(before):
+        if pull_request.branch.startswith(BRANCH):
+            sys.exit(f"{changes}, but {BRANCH} branches only raise the version: rename the branch {pull_request.branch!r}")
+        if pull_request.title.startswith(TITLE):
+            sys.exit(f"{changes}, so the title must not start with {TITLE!r}")
+        check_files(base, head)
+        check_lock(head, version)
+        say(f"{changes}: merging this releases nothing")
+        return
     if pull_request.branch != f"{BRANCH}{after}":
         sys.exit(f"{changes}, so the branch must be '{BRANCH}{after}', not {pull_request.branch!r}")
     if pull_request.title != f"{TITLE} {after}":
         sys.exit(f"{changes}, so the title must be '{TITLE} {after}', not {pull_request.title!r}")
-    others = set(git("diff", "--name-only", "--no-renames", base, head).splitlines()) - VERSION_FILES
-    if others:
-        sys.exit(f"a version pull request changes only Cargo.toml and Cargo.lock, not {', '.join(sorted(others))}")
+    check_files(base, head)
     check_new(head, version)
     say(f"merging this releases {after}")
+
+
+def check_tag(version, commit):
+    tagged = tagged_commit(version)
+    if tagged not in (None, commit):
+        sys.exit(f"{version.tag} already exists at {tagged}, not at {commit}")
 
 
 def plan(version, commit, main, repo):
@@ -129,9 +148,10 @@ def plan_push(before, commit, repo):
         no_release(f"the version stays {new}")
         return
     version = Version.parse(new)
-    tagged = tagged_commit(version)
-    if tagged not in (None, commit):
-        sys.exit(f"{version.tag} already exists at {tagged}, not at {commit}")
+    if version < Version.parse(old):
+        no_release(f"{new} is not higher than {old}, the version before this push")
+        return
+    check_tag(version, commit)
     plan(version, commit, commit, repo)
 
 

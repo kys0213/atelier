@@ -159,6 +159,33 @@ class PlanPush(ReleaseTest):
             self.assertEqual((self.outputs["version"], self.outputs["sha"]), (version, sha))
             self.tag(version, sha)
 
+    def test_each_higher_version_is_released_in_order(self):
+        before = self.set_version("0.9.0")
+        for version in ("1.0.0-rc.1", "1.0.0-rc.2", "1.0.0-rc.10", "1.0.0"):
+            with self.subTest(version):
+                merged = self.set_version(version)
+                self.passes(*self.push(before, merged))
+                self.assertEqual(self.outputs.get("version"), version)
+                before = merged
+
+    def test_a_lowered_version_is_not_released(self):
+        before = self.set_version("1.0.0")
+        for version in ("1.0.0-rc.10", "1.0.0-rc.2", "0.68.1"):
+            with self.subTest(version):
+                merged = self.set_version(version)
+                self.assertIn("not higher", self.passes(*self.push(before, merged)))
+                self.assertEqual(self.outputs, {"release": "false"})
+                before = merged
+
+    def test_checks_the_lock_file_when_the_tag_exists(self):
+        merged = self.set_version("1.0.0", locked="0.68.1")
+        self.tag("1.0.0")
+        self.fails("Cargo.lock has atelier 0.68.1", *self.push(self.first, merged))
+
+    def test_does_not_ask_for_pull_requests(self):
+        self.passes(*self.push(self.first, self.set_version("1.0.0")))
+        self.assertNotIn("/pulls", (self.home / "calls.txt").read_text())
+
     def test_an_unknown_commit_before_the_push_releases_nothing(self):
         merged = self.set_version("1.0.0")
         for before in (ZERO, "1" * 40):
@@ -194,7 +221,10 @@ class PlanPush(ReleaseTest):
     def test_does_nothing_for_a_published_version(self):
         merged = self.set_version("1.0.0")
         self.tag("1.0.0")
-        self.set_releases({"tag_name": "v1.0.0", "draft": False, "prerelease": False})
+        self.set_releases(
+            {"tag_name": "v0.9.0", "draft": False, "prerelease": False},
+            {"tag_name": "v1.0.0", "draft": False, "prerelease": False},
+        )
         self.assertIn("already published", self.passes(*self.push(self.first, merged)))
         self.assertEqual(self.outputs, {"release": "false"})
 
@@ -275,6 +305,48 @@ class PullRequest(ReleaseTest):
     def test_rejects_a_version_pull_request_to_another_branch(self):
         self.set_version("1.0.0")
         self.rejects("goes to main, not to 'feat/x'", target="feat/x")
+
+    REVERT = {"title": 'Revert "chore(release): 1.0.0"', "branch": "revert-12-release/1.0.0"}
+
+    def lowers(self, version="0.68.1", locked=None):
+        self.first = self.set_version("1.0.0")
+        self.set_version(version, locked)
+
+    def test_accepts_a_revert_and_says_that_it_releases_nothing(self):
+        for version in ("0.68.1", "1.0.0-rc.2"):
+            with self.subTest(version):
+                self.lowers(version)
+                self.tag(version)
+                shown = self.passes(*self.COMMAND, self.first, **self.described(**self.REVERT))
+                self.assertIn("releases nothing", shown)
+
+    def test_rejects_a_lowered_version_from_a_release_branch(self):
+        self.lowers("0.5.0")
+        self.rejects("release/ branches only raise the version", title="chore(release): 0.5.0", branch="release/0.5.0")
+        self.rejects("release/ branches only raise the version", title="revert: go back", branch="release/0.5.0")
+
+    def test_rejects_a_lowered_version_that_breaks_a_rule(self):
+        self.lowers()
+        for message, described in (
+            ("the title must not start with 'chore(release):'", {"title": "chore(release): 0.68.1"}),
+            ("not a branch of 'other/atelier'", {"source": "other/atelier"}),
+            ("not a branch of a deleted repository", {"source": ""}),
+            ("goes to main", {"target": "feat/x"}),
+        ):
+            with self.subTest(described):
+                self.rejects(message, **{**self.REVERT, **described})
+
+    def test_rejects_a_lowered_version_with_other_files(self):
+        self.write("main.rs", "code")
+        self.commit()
+        self.lowers()
+        self.write("main.rs", "changed")
+        self.commit()
+        self.rejects("not main.rs", **self.REVERT)
+
+    def test_rejects_a_lowered_version_with_another_lock_file(self):
+        self.lowers(locked="1.0.0")
+        self.rejects("Cargo.lock has", **self.REVERT)
 
     def test_rejects_a_version_change_from_another_branch(self):
         self.set_version("1.0.0")
