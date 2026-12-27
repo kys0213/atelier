@@ -1,7 +1,7 @@
 use crate::config::core::key::Job;
 
 /// What the user can do about a failure.
-pub fn hint(code: &str, job: Job) -> String {
+pub fn hint(code: &str, job: Job, unit: &str) -> String {
     let text = match code {
         "path_unusable" => "PATH에 `/usr/bin` 같은 절대 경로를 넣으세요",
         "gh_not_found" => {
@@ -20,7 +20,11 @@ pub fn hint(code: &str, job: Job) -> String {
         "unexpected_format" => {
             "`gh`의 답이 예상과 다릅니다. 저장소 이름이 바뀌었는지 확인하고, 그대로이면 `gh`를 업데이트하세요"
         }
-        "truncated" => "기준 번호보다 새로운 열린 이슈가 너무 많아 끝까지 읽지 못했습니다",
+        "too_many_issues" => {
+            return format!(
+                "열린 이슈가 1,000건을 넘는 저장소는 1.0에서는 지원하지 않습니다. 점검 목록에서 빼려면 `atelier config set repos $(atelier config get repos | grep -vixF '{unit}')`를 실행하세요"
+            )
+        }
         "internal_error" => "atelier의 결함입니다. 저장소 이름과 `atelier --version`에 나오는 버전을 https://github.com/kys0213/atelier/issues 에 알려 주세요",
         "budget_exhausted" => "시간이 모자라 읽지 못했습니다. 다시 실행하면 이어서 읽습니다",
         "baseline_required" => {

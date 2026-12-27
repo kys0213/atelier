@@ -35,7 +35,7 @@ impl Session<'_> {
     }
 
     pub fn tell_failure(&self, unit: &Unit, code: &str, output: &mut Output) {
-        let hint = hint(code, self.checks.job);
+        let hint = hint(code, self.checks.job, unit.scope.unit());
         output.say(&format!("실패: {} ({code}): {hint}", unit.label()));
     }
 

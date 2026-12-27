@@ -20,6 +20,7 @@ use std::io;
     name = "check",
     version,
     about = "Find work without an AI agent (exit 0: work waits, 1: no change, 2 or more: failure)",
+    after_help = "Limits:\n  A GitHub repo with more than 1000 open issues is not supported in 1.0. It fails with too_many_issues, and the other repos are still checked.",
     arg_required_else_help = true
 )]
 struct Cli {
@@ -221,11 +222,15 @@ fn describe(facts: &Map<String, Value>) -> Option<String> {
         return Some(url.to_string());
     }
     let (job, code) = (Job::parse(text("job")?)?, text("code")?);
-    let failed = match (text("rule"), text("failed_unit")) {
+    let unit = text("failed_unit");
+    let failed = match (text("rule"), unit) {
         (Some(rule), Some(unit)) => format!("{rule} {unit}"),
         _ => job.name().to_string(),
     };
-    Some(format!("{failed} ({code}): {}", hint(code, job)))
+    Some(format!(
+        "{failed} ({code}): {}",
+        hint(code, job, unit.unwrap_or_default())
+    ))
 }
 
 fn baseline(session: &Session, output: &mut Output) -> Exit {

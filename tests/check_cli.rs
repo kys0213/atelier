@@ -4,6 +4,8 @@ mod fake_command;
 use check_home::*;
 use serde_json::{json, Value};
 use std::fs;
+use std::path::Path;
+use std::process::Command;
 
 /// A new baseline can hide issues.
 const HIDDEN: &str = "아직 처리하지 않은 이슈도 확인한 것으로 표시됐을 수 있습니다";
@@ -162,11 +164,14 @@ fn a_failing_repo_without_waiting_items_is_a_failure_and_with_them_keeps_them() 
 }
 
 #[test]
-fn a_list_that_is_cut_or_misses_a_field_is_a_failure() {
+fn a_list_that_is_too_long_or_misses_a_field_is_a_failure() {
     let mut incomplete = issue(APP, 11);
     incomplete.as_object_mut().unwrap().remove("author");
-    let cut: Vec<_> = (0..1000).map(|index| issue(APP, 2000 - index)).collect();
-    for (listed, code) in [(vec![incomplete], "unexpected_format"), (cut, "truncated")] {
+    let many: Vec<_> = (0..1001).map(|index| issue(APP, 2000 - index)).collect();
+    for (listed, code) in [
+        (vec![incomplete], "unexpected_format"),
+        (many, "too_many_issues"),
+    ] {
         let home = Home::watching(&[APP]);
         home.lists(APP, "open", &listed);
         let run = home.run(&["run", "intake"]);
@@ -177,13 +182,65 @@ fn a_list_that_is_cut_or_misses_a_field_is_a_failure() {
 }
 
 #[test]
-fn a_repo_with_more_than_1000_open_issues_can_be_watched() {
+fn a_repo_with_1000_open_issues_can_be_watched() {
     let listed: Vec<_> = (0..1000).map(|index| issue(APP, 5000 - index)).collect();
     let home = Home::with_config(json!({"schema": 1, "repos": [APP]}));
     home.lists(APP, "all", &listed);
     home.lists(APP, "open", &listed);
     assert_eq!(home.code(&["baseline", "intake"]), 0);
     assert_eq!(home.code(&["run", "intake"]), 1);
+}
+
+#[test]
+fn a_repo_with_more_than_1000_open_issues_fails_alone_and_can_be_left_out() {
+    let many = |repo| (0..1001).map(|index| issue(repo, 5000 - index)).collect();
+    let home = Home::watching(&["Example-Org/Big", APP, "example-org/big-too"]);
+    home.lists("example-org/big", "open", &[issue("example-org/big", 11)]);
+    assert_eq!(home.code(&["run", "intake"]), 0);
+    let before = home.scope("example-org/big");
+    for repo in ["example-org/big", "example-org/big-too"] {
+        let many: Vec<_> = many(repo);
+        home.lists(repo, "open", &many);
+    }
+    home.lists(APP, "open", &[issue(APP, 11)]);
+
+    let run = home.run(&["run", "intake"]);
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (0, "새 건 1, 대기 2, 실패 2\n")
+    );
+    assert_eq!(home.urls(APP), [url(APP, 11)]);
+    let after = home.scope("example-org/big");
+    for name in ["items", "memo", "baseline"] {
+        assert_eq!(after[name], before[name], "{name}");
+    }
+    assert_eq!(
+        (&after["fail"]["code"], &after["fail"]["class"]),
+        (&json!("too_many_issues"), &json!("fix"))
+    );
+
+    let told = run
+        .stderr
+        .lines()
+        .filter(|line| line.contains("too_many_issues"));
+    let told: Vec<_> = told.collect();
+    assert_eq!(told.len(), 2, "{}", run.stderr);
+    let atelier = Path::new(env!("CARGO_BIN_EXE_atelier")).parent().unwrap();
+    let path = format!("{}:/usr/bin:/bin", atelier.display());
+    for (line, repo) in told.iter().zip(["Example-Org/Big", "example-org/big-too"]) {
+        assert!(line.contains(repo) && line.contains("1,000건"), "{line}");
+        assert!(line.contains("1.0에서는 지원하지 않습니다"), "{line}");
+        let advised = line.split('`').nth(1).unwrap();
+        let ran = Command::new("/bin/sh")
+            .args(["-c", advised])
+            .env("HOME", home.at(""))
+            .env("PATH", &path)
+            .status();
+        assert!(ran.unwrap().success(), "{advised}");
+    }
+    let config: Value =
+        serde_json::from_slice(&fs::read(home.at(".atelier/config.json")).unwrap()).unwrap();
+    assert_eq!(config["repos"], json!([APP]));
 }
 
 #[test]
@@ -496,6 +553,7 @@ fn only_a_complete_command_runs() {
     for command in ["run", "baseline", "preview"] {
         assert!(help.stdout.contains(command));
     }
+    assert!(help.stdout.contains("more than 1000 open issues"));
     assert_eq!(home.code(&["run", "--help"]), 0);
 }
 

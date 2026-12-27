@@ -230,6 +230,14 @@ fn a_preview_tells_what_failed_and_what_to_do() {
 }
 
 #[test]
+fn a_preview_names_the_repo_to_leave_out() {
+    let home = with_intake(failing("too_many_issues"));
+    let preview = home.run(&["preview", "health"]);
+    let advice = format!("| grep -vixF '{APP}')`");
+    assert!(preview.stdout.contains(&advice), "{}", preview.stdout);
+}
+
+#[test]
 fn a_job_without_baselines_says_so() {
     let home = with_intake(json!({"schema": 1}));
     let baseline = home.run(&["baseline", "health"]);
