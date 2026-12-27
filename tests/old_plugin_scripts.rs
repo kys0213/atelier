@@ -5,7 +5,7 @@ mod install_fake_release;
 use install_fake_release::{fake_atelier, write_executable};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 const SCRIPTS: [(&str, &str); 2] = [
@@ -18,6 +18,12 @@ const SCRIPTS: [(&str, &str); 2] = [
         "cca51ad25027de676541df0cddda33e71e301eca1f87afadeb818bcd0bd79bed",
     ),
 ];
+
+fn released(script: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/plugin-0.68.1")
+        .join(script)
+}
 
 struct OldPlugin {
     tmp: tempfile::TempDir,
@@ -35,9 +41,8 @@ impl OldPlugin {
         ] {
             fs::create_dir_all(tmp.path().join(dir)).unwrap();
         }
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
         for (script, _) in SCRIPTS {
-            fs::copy(assets.join(script), tmp.path().join(script)).unwrap();
+            fs::copy(released(script), tmp.path().join(script)).unwrap();
         }
         fs::write(
             tmp.path().join(".claude-plugin/plugin.json"),
@@ -56,7 +61,7 @@ impl OldPlugin {
         plugin
     }
 
-    fn path(&self, name: &str) -> std::path::PathBuf {
+    fn path(&self, name: &str) -> PathBuf {
         self.tmp.path().join(name)
     }
 
@@ -78,13 +83,12 @@ impl OldPlugin {
 
 #[test]
 fn the_scripts_are_the_ones_released_in_0_68_1() {
-    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
     for (script, hash) in SCRIPTS {
-        let actual = Sha256::digest(fs::read(assets.join(script)).unwrap());
+        let actual = Sha256::digest(fs::read(released(script)).unwrap());
         assert_eq!(
             format!("{actual:x}"),
             hash,
-            "{script} changed: keep a copy of the released one for these tests"
+            "{script} must stay as released in 0.68.1"
         );
     }
 }
