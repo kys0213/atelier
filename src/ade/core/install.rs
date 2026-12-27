@@ -391,6 +391,23 @@ impl Installer<'_> {
             unsynced,
         })
     }
+
+    /// Records what the user has read in `reports`.
+    pub fn told(&self, reports: &[JobReport]) -> Result<(), StoreError> {
+        let left = reports.iter().filter(|report| {
+            let mut events = report.events.iter();
+            events.any(Event::leaves_to_user)
+        });
+        for report in left {
+            InstallRecord::update(&self.files.record, LOCK_WAIT, |record| {
+                let entry = record.entry_mut(report.job);
+                if let Some(registration) = entry.and_then(|entry| entry.registration_mut()) {
+                    registration.leave_to_user();
+                }
+            })?;
+        }
+        Ok(())
+    }
 }
 
 /// Whether nothing was changed in between. The order does not matter.
@@ -548,11 +565,15 @@ impl Work<'_> {
         }
         let automation = self.replace(automation, &with(TextStep::Replace))?;
         match found.next {
-            Next::Try if marked && self.trial().is_ok() => {
+            Next::Try => {
+                self.begin_arming()?;
+                if !marked || self.trial().is_err() {
+                    return self.end(Event::LeftUntried);
+                }
+                self.reread(&automation)?;
                 self.tell(Event::Tried);
                 self.record_armed()
             }
-            Next::Try => self.end(Event::LeftUntried),
             Next::Arm if self.plan.arms() => self.arm(&automation),
             _ => Ok(()),
         }
@@ -639,15 +660,16 @@ impl Work<'_> {
         let (kept, stored): (Vec<Field>, Vec<Field>) = fields
             .iter()
             .partition(|field| field.is_same(&before, &now));
-        let stored_as = stored.iter().map(difference).max();
-        let distorted = stored_as == Some(Difference::Changed);
+        let (unknown, stored): (Vec<Field>, Vec<Field>) =
+            (stored.iter()).partition(|field| difference(field) == Difference::Changed);
+        let distorted = !unknown.is_empty();
         // It may still be on its way.
         let late = matches!(&lost, Some(error) if !matches!(error, OrcaError::Refused(_)));
         if !kept.is_empty() {
             self.tell(Event::TextNotReplaced(lost));
         }
         if distorted {
-            self.tell(Event::StoredDifferently(now.id.clone()));
+            self.tell(Event::TextUnexplained(now.id.clone()));
             if now.enabled {
                 let recorded = self.registered(Registration::disarm);
                 self.turn_off(&now.id)?;
@@ -658,7 +680,7 @@ impl Work<'_> {
             for field in &stored {
                 registration.record(*field, &now);
             }
-            for field in kept.iter().filter(|_| !late) {
+            for field in kept.iter().filter(|_| !late).chain(&unknown) {
                 registration.end_replacing(*field);
             }
         })?;
@@ -666,7 +688,7 @@ impl Work<'_> {
             return Err(Ended);
         }
         self.tell(Event::TextReplaced);
-        if stored_as == Some(Difference::Tolerated) {
+        if stored.iter().map(difference).max() == Some(Difference::Tolerated) {
             self.tell(Event::Tidied);
         }
         Ok(Automation {
@@ -717,8 +739,7 @@ impl Work<'_> {
         self.trial()?;
         let off = self.reread(stored)?;
         let outside = self.installer.outside;
-        let at = outside.clock.now();
-        self.registered(|registration| registration.begin_arming(at))?;
+        self.begin_arming()?;
         let lost = outside.orca.set_enabled(&off.id, true).err();
         let listed = match outside.orca.automations() {
             Ok(listed) => listed,
@@ -730,11 +751,12 @@ impl Work<'_> {
         let now = self.find(listed, &off.id)?;
         self.report.enabled = Some(now.enabled);
         if !now.enabled {
-            let refused = matches!(lost, Some(OrcaError::Refused(_)));
-            self.tell(Event::NotTurnedOn(lost));
-            if refused {
-                self.registered(Registration::disarm)?;
+            if !matches!(lost, Some(OrcaError::Refused(_))) {
+                let id = off.id;
+                return self.end(Event::StartUnanswered { id, error: lost });
             }
+            self.tell(Event::NotTurnedOn(lost));
+            self.registered(Registration::disarm)?;
             return Err(Ended);
         }
         let on = Automation {
@@ -746,6 +768,11 @@ impl Work<'_> {
         }
         self.tell(Event::TurnedOn);
         self.record_armed()
+    }
+
+    fn begin_arming(&mut self) -> Result<(), Ended> {
+        let at = self.installer.outside.clock.now();
+        self.registered(|registration| registration.begin_arming(at))
     }
 
     fn record_armed(&mut self) -> Result<(), Ended> {

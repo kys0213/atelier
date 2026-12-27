@@ -45,9 +45,6 @@ pub enum Event {
     TextEdited,
     /// The user turned it off.
     LeftOff,
-    /// An install that was turning on the one with this ID was cut, or the user
-    /// turned it off.
-    LeftCut(String),
     /// The user removed the automation with this ID.
     Gone(String),
 
@@ -55,6 +52,9 @@ pub enum Event {
     Blocked(Blocked),
     /// The user changed a text before it was armed.
     HeldForText,
+    /// An install that was turning on the one with this ID was cut, or the user
+    /// turned it off.
+    LeftCut(String),
     /// A text of the one with this ID is from Orca or from the user, and the
     /// automation is off.
     TextUnexplained(String),
@@ -91,6 +91,11 @@ pub enum Event {
     BaselineFailed(End),
     TrialFailed(End),
     NotTurnedOn(Option<OrcaError>),
+    /// It was not on, but may still come on.
+    StartUnanswered {
+        id: String,
+        error: Option<OrcaError>,
+    },
     /// The list could not be read after it was turned on.
     TurnOnUnknown(OrcaError),
     /// The automation with this ID should be off.
@@ -107,14 +112,11 @@ impl Event {
             | Event::Baselined
             | Event::TurnedOn
             | Event::Tried => Kind::Done,
-            Event::Tidied
-            | Event::TextEdited
-            | Event::LeftOff
-            | Event::LeftCut(_)
-            | Event::Gone(_) => Kind::Notice,
+            Event::Tidied | Event::TextEdited | Event::LeftOff | Event::Gone(_) => Kind::Notice,
             Event::Stopped(_)
             | Event::Blocked(_)
             | Event::HeldForText
+            | Event::LeftCut(_)
             | Event::TextUnexplained(_)
             | Event::LeftUntried
             | Event::OtherBot { .. }
@@ -133,6 +135,7 @@ impl Event {
             | Event::BaselineFailed(_)
             | Event::TrialFailed(_)
             | Event::NotTurnedOn(_)
+            | Event::StartUnanswered { .. }
             | Event::TurnOnUnknown(_)
             | Event::NotTurnedOff(_)
             | Event::Unrecorded(_) => Kind::Failure,
@@ -142,10 +145,21 @@ impl Event {
     pub fn is_finished(&self) -> bool {
         matches!(self.kind(), Kind::Done | Kind::Notice)
     }
+
+    /// Whether only the user can turn it on from now on.
+    pub fn leaves_to_user(&self) -> bool {
+        matches!(self, Event::LeftCut(_) | Event::StartUnanswered { .. })
+    }
 }
 
 impl JobReport {
     pub fn is_finished(&self) -> bool {
         self.events.iter().all(Event::is_finished)
+    }
+
+    /// Whether another install would do more.
+    pub fn is_to_repeat(&self) -> bool {
+        let mut left = self.events.iter().filter(|event| !event.is_finished());
+        left.any(|event| !event.leaves_to_user())
     }
 }

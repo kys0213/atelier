@@ -6,14 +6,16 @@ use ade_support::dialog::{assert_says, Answers, Said};
 use ade_support::orca::{bot, exited, until_killed, Fault, Meanwhile, World, FAULTS};
 use ade_support::{unrelated, AT};
 use atelier::ade::commands::install::{run, Call, Mode, Options};
-use atelier::ade::commands::output::Ask;
+use atelier::ade::commands::output::{Ask, Output};
 use atelier::ade::core::install::Installer;
 use atelier::ade::core::outside::{Action, End};
+use atelier::ade::core::record::{Field, InstallRecord};
 use atelier::ade::core::texts::texts;
 use atelier::config::core::key::Job;
 use atelier::sources::gh::GhError;
 use atelier::sources::orca::Automation;
 use serde_json::{json, Value};
+use std::io::{self, Write};
 use std::path::PathBuf;
 
 const REPO: &str = "example-org/app";
@@ -579,12 +581,24 @@ fn a_running_automation_is_turned_off_when_its_new_text_is_distorted() {
     world
         .stores
         .set(|a| a.precheck.as_mut().unwrap().command.push(';'));
-    assert_says(&apply(&world, &[], None), 1, &["실패:", "다르게 저장"]);
+    assert_says(&apply(&world, &[], None), 1, &["할 일:", "다르게 저장"]);
     assert_eq!(enabled(&world), on([false, false]));
     assert_eq!(entry(&world, INTAKE)["armed_at"], Value::Null);
+
+    // It may be an edit of the user, so it is neither recorded nor replaced.
+    let stored = world.automations.borrow()[0].clone();
+    let record = world.json("install.json").as_object().unwrap().clone();
+    let record = InstallRecord::from_document(record).unwrap();
+    let registration = record.entry(INTAKE).unwrap().registration().unwrap();
+    assert_eq!(registration.changed(&stored), [Field::Precheck]);
     world.stores.set(|_| {});
+    world.changes();
+    assert_says(&apply(&world, &[], None), 1, &["할 일:", "직접 켜세요"]);
+    assert_eq!(world.changes(), [""; 0]);
+    world.change(INTAKE, |a| a.enabled = true);
+    world.change(HEALTH, |a| a.enabled = true);
     assert_says(&apply(&world, &[], None), 0, &[]);
-    assert_eq!(enabled(&world), on([true, true]));
+    assert_eq!(world.automations.borrow()[0].precheck, stored.precheck);
 }
 
 #[test]
@@ -726,12 +740,17 @@ fn after_each(prepare: fn() -> World, repos: &[&str], fault: Fault) {
         assert_one_each(&world);
         world.recover();
         let said = apply(&world, repos, None);
-        assert_says(&said, 0, &[]);
-        assert_one_each(&world);
         // Nothing tells this from an automation that the user turned off.
         let not_done = [Fault::NotDone, Fault::KilledBefore].contains(&fault);
-        if call.starts_with("on ") && not_done {
-            assert_says(&said, 0, &["켜지 않았습니다", "--enabled"]);
+        let may_be_theirs = call.starts_with("on ") && not_done;
+        let untold = may_be_theirs && fault == Fault::KilledBefore;
+        assert_says(&said, i32::from(untold), &[]);
+        assert_one_each(&world);
+        if untold {
+            assert_says(&said, 1, &["할 일:", "켜지 않았습니다", "--enabled"]);
+        }
+        if may_be_theirs {
+            assert_says(&apply(&world, repos, None), 0, &["끈 것이라"]);
             let mut automations = world.automations.borrow_mut();
             let off = automations.iter_mut().filter(|a| !a.enabled);
             let turned_on: Vec<_> = off.map(|a| a.enabled = true).collect();
@@ -973,6 +992,38 @@ fn an_automation_that_changes_before_its_new_text_is_left_as_it_is() {
     }
 }
 
+/// Runs an install whose report does not reach the user.
+fn assert_unheard(world: &World) {
+    struct Closed;
+    impl Write for Closed {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let before = entry(world, INTAKE);
+    let (outside, files) = (world.outside(), world.files());
+    let call = Call {
+        installer: Installer {
+            outside: &outside,
+            files: &files,
+        },
+        options: options(Mode::Apply, &[], None),
+        gh: None,
+        orca: None,
+    };
+    let (mut out, mut err) = (Closed, Vec::new());
+    let code = run(
+        &call,
+        &mut io::empty(),
+        &mut Output::new(&mut out, &mut err),
+    );
+    assert_eq!(code, 1);
+    assert_eq!(entry(world, INTAKE), before);
+}
+
 #[test]
 fn what_was_turned_off_after_an_unrecorded_start_stays_off() {
     let world = World::new();
@@ -984,9 +1035,15 @@ fn what_was_turned_off_after_an_unrecorded_start_stays_off() {
     assert_eq!(entry(&world, INTAKE)["armed_at"], Value::Null);
     world.change(INTAKE, |a| a.enabled = false);
     world.changes();
-    let said = apply(&world, &[], None);
-    assert_says(&said, 0, &["--enabled", "atelier/intake: 꺼짐"]);
+    let told = ["할 일:", "--enabled", "atelier/intake: 꺼짐"];
+    assert_says(&shown(&world, &[], None), 0, &["할 일:", "--enabled"]);
+    assert_unheard(&world);
     assert!(!world.changes().contains(&"on auto-1".to_string()));
+    assert_says(&apply(&world, &[], None), 1, &told);
+    for _ in 0..2 {
+        assert_says(&apply(&world, &[], None), 0, &["끈 것이라"]);
+    }
+    assert_eq!(world.changes(), [""; 0]);
 
     world.change(INTAKE, |a| a.enabled = true);
     assert_says(&apply(&world, &[], None), 0, &[]);
@@ -1077,4 +1134,48 @@ fn a_command_to_paste_never_holds_a_changed_name() {
     assert!(!said.out.contains("automations create"), "{}", said.out);
     assert!(!said.out.contains("--bot"), "{}", said.out);
     assert!(!said.out.contains('\u{1b}'));
+}
+
+#[test]
+fn an_enabled_automation_that_changes_during_its_test_is_no_success() {
+    let removed: Meanwhile = |world| world.automations.borrow_mut().retain(|a| a.id != "auto-1");
+    for meanwhile in EDITS.into_iter().chain([removed]) {
+        let world = untried();
+        world.after.set(Some(("run intake", meanwhile)));
+        let said = apply(&world, &[], None);
+        assert_says(&said, 1, &["실패:", "atelier/health: 켜짐"]);
+        assert_eq!(said.out.matches("시험했습니다").count(), 1, "{}", said.out);
+        assert_eq!(entry(&world, INTAKE)["armed_at"], Value::Null);
+    }
+}
+
+#[test]
+fn an_untried_automation_that_the_user_turns_off_stays_off() {
+    let off: Meanwhile = |world| world.change(INTAKE, |a| a.enabled = false);
+    let during = untried();
+    during.after.set(Some(("run intake", off)));
+    let after = untried();
+    *after.ends.borrow_mut() = Box::new(|_, _| exited(5));
+    for world in [&during, &after] {
+        assert_says(&apply(world, &[], None), 1, &[]);
+    }
+    off(&after);
+    *after.ends.borrow_mut() = Box::new(|_, _| exited(1));
+    for world in [during, after] {
+        assert_says(&apply(&world, &[], None), 1, &["할 일:", "--enabled"]);
+        assert_says(&apply(&world, &[], None), 0, &["끈 것이라"]);
+        assert_eq!(enabled(&world), on([false, true]));
+    }
+}
+
+#[test]
+fn a_start_without_an_answer_tells_how_to_turn_it_on() {
+    let world = World::new();
+    world.fail_on("on auto-1", Fault::NotDone);
+    let said = apply(&world, &[REPO], None);
+    let command = "orca automations edit 'auto-1' --enabled";
+    assert_says(&said, 1, &["실패:", "Orca에서 켜졌는지", command]);
+    assert!(!said.out.contains("다시 실행하세요"), "{}", said.out);
+    world.recover();
+    assert_says(&apply(&world, &[], None), 0, &["끈 것이라"]);
 }
