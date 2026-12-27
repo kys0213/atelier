@@ -310,25 +310,43 @@ fn lock(target: &Path, deadline: Instant) -> Result<File, StoreError> {
     }
 }
 
-/// Puts `document` in place of `found`, the content that was read. One fixed
-/// temporary name is enough because only the lock holder writes, and it lets
-/// the next write clear what a killed process left.
+/// One fixed temporary name is enough because only the lock holder writes, and
+/// it lets the next write clear what a killed process left.
 fn write(
     target: &Path,
     found: Option<&[u8]>,
     document: Map<String, Value>,
 ) -> Result<(), StoreError> {
-    let temporary = own_file(target, "tmp");
-    remove_if_present(&temporary).map_err(io_error(target))?;
     let content = format!("{:#}\n", Value::Object(document));
-    let written = write_synced(&temporary, content.as_bytes())
+    let private = Permissions::from_mode(0o600);
+    put(
+        &own_file(target, "tmp"),
+        target,
+        found,
+        content.as_bytes(),
+        Some(private),
+    )
+}
+
+/// Puts `content` in place of `found`, the content that was read, or fails with
+/// `FileChanged` when `target` no longer holds it. No other process may use
+/// `temporary`. Without `permissions` the file gets the ones of any new file.
+pub fn put(
+    temporary: &Path,
+    target: &Path,
+    found: Option<&[u8]>,
+    content: &[u8],
+    permissions: Option<Permissions>,
+) -> Result<(), StoreError> {
+    remove_if_present(temporary).map_err(io_error(target))?;
+    let written = write_synced(temporary, content, permissions)
         .map_err(io_error(target))
         .and_then(|()| match found {
-            Some(found) => replace(&temporary, target, found),
-            None => create(&temporary, target, |from, to| fs::hard_link(from, to)),
+            Some(found) => replace(temporary, target, found),
+            None => create(temporary, target, |from, to| fs::hard_link(from, to)),
         });
     if written.is_err() || found.is_none() {
-        let _ = fs::remove_file(&temporary);
+        let _ = fs::remove_file(temporary);
     }
     written
 }
@@ -355,7 +373,7 @@ fn create(
         Err(e) if has_no_hard_links(&e) => {}
         linked => return linked.map_err(taken),
     }
-    new_file(target).map_err(taken)?;
+    new_file(target, 0o600).map_err(taken)?;
     fill(temporary, target)
 }
 
@@ -414,17 +432,21 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
     }
 }
 
-fn write_synced(path: &Path, content: &[u8]) -> io::Result<()> {
-    let mut file = new_file(path)?;
+fn write_synced(path: &Path, content: &[u8], permissions: Option<Permissions>) -> io::Result<()> {
+    let mode = if permissions.is_some() { 0o600 } else { 0o666 };
+    let mut file = new_file(path, mode)?;
+    if let Some(permissions) = permissions {
+        file.set_permissions(permissions)?;
+    }
     file.write_all(content)?;
     file.sync_all()
 }
 
-fn new_file(path: &Path) -> io::Result<File> {
+fn new_file(path: &Path, mode: u32) -> io::Result<File> {
     OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o600)
+        .mode(mode)
         .open(path)
 }
 

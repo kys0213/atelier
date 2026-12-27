@@ -1,144 +1,356 @@
-//! `setup guard` command — the one-shot installer for the branch-guard hooks.
-//! It is deliberately *not* part of `guard`: that surface is the hook runtime
-//! (reads stdin, exit 2 means "block"), whereas this one writes the
-//! registration. Sharing them would make an install failure look like a block
-//! to Claude Code, and would overload `--default-branch` to mean both "the pin
-//! to produce" and "the pin to consume".
-//!
-//! The steps this collapses into one deterministic call — previously markdown
-//! bash an LLM had to reproduce byte-for-byte on every setup:
-//!
-//! 1. warm `origin/HEAD` against the project repo (best effort),
-//! 2. detect the default branch (forge first, then the guard's own read-only
-//!    detection), absorbing every failure into "no pin",
-//! 3. resolve the scope's settings file,
-//! 4. retire stale guard registrations by command prefix,
-//! 5. register both guards in a single write.
+//! `setup guard` command — installs the guard hooks and rewrites the ones an
+//! earlier version registered.
 
-use crate::git::commands::hook::{settings_path, HookCommand};
+use crate::git::commands::hook::{
+    add_hook, drop_empty_groups, groups_mut, settings_path, HookCommand,
+};
 use crate::git::core::git::{GitService, OriginHeadWarmer};
 use crate::git::core::github::RepoDefaultBranch;
+use crate::git::core::guard_command::{mentions_guard, Form, GuardCommand};
+use crate::git::core::installed_cli::InstalledCli;
 use crate::git::types::{
-    CmdResult, DetectedBranch, GuardSetupOutput, HookRegisterManyInput, HookRegistration, HookScope,
+    CmdResult, DetectedBranch, GuardChange, GuardSetupOutput, GuardTargetKind, HookScope,
+    OnFailure, OtherSettings,
 };
+use serde_json::{json, Value};
 
-/// Must reach settings.json **verbatim**: the shell expands it when the hook
-/// fires, so setup expanding it would freeze one session's project path into
-/// every future invocation.
-const PROJECT_DIR_ARG: &str = r#"--project-dir "${CLAUDE_PROJECT_DIR:-.}""#;
-
-/// Hook type both guards register under.
 const HOOK_TYPE: &str = "PreToolUse";
 
-/// The branch-guard targets setup installs, each with the tool matcher it
-/// gates. `guard pr` is absent on purpose — it carries no project-specific
-/// value, so the hook-management flow registers it separately.
-const GUARD_TARGETS: [(&str, &str); 2] = [("write", "Write|Edit"), ("commit", "Bash")];
+/// The guards every setup installs.
+const INSTALLED_GUARDS: [GuardTargetKind; 2] = [GuardTargetKind::Write, GuardTargetKind::Commit];
 
-/// The only place a guard command string is produced. A `None` branch does not
-/// push the flag at all — a bare `--default-branch` makes the hook exit 2 on
-/// clap's usage error, which Claude Code reads as "deny every edit".
-fn guard_command(target: &str, branch: Option<&DetectedBranch>) -> String {
-    let mut command = format!("atelier git guard {target} {PROJECT_DIR_ARG}");
-    if let Some(branch) = branch {
-        command.push_str(" --default-branch ");
-        command.push_str(branch.as_str());
-    }
-    command
-}
-
-/// Prefix identifying *any* generation of a registered branch guard, pinned or
-/// not. Exact-command replacement cannot retire an entry whose trailing
-/// `--default-branch <b>` differs from the command being registered, so without
-/// this purge both would survive and the guard would run twice.
-fn guard_command_prefix(target: &str) -> String {
-    format!("atelier git guard {target} ")
-}
+/// Hook fields that do not narrow when the hook runs or what its failure does.
+const HARMLESS_FIELDS: [&str; 5] = ["type", "command", "timeout", "onFailure", "statusMessage"];
 
 pub struct GuardSetupDeps<'a> {
     pub warmer: &'a dyn OriginHeadWarmer,
     pub git: &'a dyn GitService,
     pub gh: &'a dyn RepoDefaultBranch,
+    pub installed: &'a dyn InstalledCli,
     pub hook: &'a HookCommand<'a>,
 }
 
 pub struct GuardSetupInput {
-    /// The repository the guards protect — also the anchor for the warm-up and
-    /// for detection, which must not follow the process cwd.
+    /// The repository the guards protect.
     pub project_dir: String,
     pub scope: HookScope,
+    /// Rewrite the registrations that are there, arguments included as they are,
+    /// and add none.
+    pub existing_only: bool,
     pub dry_run: bool,
 }
 
-/// Forge answer first (authoritative, and the only source that knows a default
-/// like `trunk` without a warmed ref), then the guard's own read-only
-/// detection. Both failing collapses to `None`: setup registers unpinned rather
-/// than aborting, and the warm-up above covers the runtime case.
+pub fn run(deps: &GuardSetupDeps, input: &GuardSetupInput) -> CmdResult<GuardSetupOutput> {
+    match set_up(deps, input) {
+        Ok(output) => CmdResult::Ok(output),
+        Err(e) => CmdResult::Err(e),
+    }
+}
+
+fn set_up(deps: &GuardSetupDeps, input: &GuardSetupInput) -> Result<GuardSetupOutput, String> {
+    if let Err(why) = deps.installed.check() {
+        return Err(format!(
+            "~/.local/bin/atelier 를 실행할 수 없어서 guard 를 등록하지 않았습니다: {why}\n\
+             등록한 guard 는 이 파일만 실행하고, 실행하지 못하면 편집과 Bash 를 막습니다.\n\
+             - 설치: https://github.com/kys0213/atelier 의 설치 절을 따르세요.\n\
+             - 다른 곳에 설치했으면 링크를 두세요: mkdir -p ~/.local/bin && ln -s <설치한 파일의 절대 경로> ~/.local/bin/atelier"
+        ));
+    }
+
+    let origin_head_warmed = (!input.existing_only).then(|| deps.warmer.warm_origin_head());
+    let detected = if !input.existing_only && input.scope.pins_default_branch() {
+        detect_branch(deps)
+    } else {
+        None
+    };
+    let pin = match (&detected, input.scope) {
+        _ if input.existing_only => Pin::Keep,
+        (Some(branch), _) => Pin::Set(branch),
+        (None, HookScope::Project) => Pin::Keep,
+        (None, HookScope::User) => Pin::Remove,
+    };
+
+    let settings_dir = input.scope.settings_dir(&input.project_dir)?;
+    let outcome = deps.hook.edit(&settings_dir, input.dry_run, |settings| {
+        rewrite(settings, input, &pin)
+    })?;
+
+    let removed = outcome
+        .changes
+        .iter()
+        .filter_map(|change| command_of(change.before.as_ref()?))
+        .filter(|command| !outcome.commands.iter().any(|kept| kept == command))
+        .map(str::to_string)
+        .collect();
+    let settings_path = settings_path(&settings_dir);
+    Ok(GuardSetupOutput {
+        scope: input.scope,
+        elsewhere: elsewhere(deps.hook, &input.project_dir, &settings_path),
+        settings_path,
+        default_branch: detected.map(|branch| branch.as_str().to_string()),
+        origin_head_warmed,
+        commands: outcome.commands,
+        removed,
+        changes: outcome.changes,
+        left_as_is: outcome.left_as_is,
+        dry_run: input.dry_run,
+    })
+}
+
 fn detect_branch(deps: &GuardSetupDeps) -> Option<DetectedBranch> {
     deps.gh.default_branch().or_else(|| {
         deps.git
             .detect_default_branch()
             .ok()
+            .flatten()
             .as_deref()
             .and_then(DetectedBranch::new)
     })
 }
 
-pub fn run(deps: &GuardSetupDeps, input: &GuardSetupInput) -> CmdResult<GuardSetupOutput> {
-    // 1. Warm-up runs first and unconditionally: even a scope that never pins
-    //    benefits, because it is what lets the guard's runtime detection find a
-    //    non-standard default. A failure here is reported, never fatal.
-    let origin_head_warmed = deps.warmer.warm_origin_head();
+/// What happens to `--default-branch` in the registrations.
+enum Pin<'a> {
+    Keep,
+    Set(&'a DetectedBranch),
+    Remove,
+}
 
-    // 2. Only detect where a pin is allowed — under user scope the answer could
-    //    not be used, and asking would spend a network round-trip to discard it.
-    let branch = if input.scope.pins_default_branch() {
-        detect_branch(deps)
-    } else {
-        None
-    };
-
-    // 3. Scope decides which settings.json is written.
-    let settings_dir = match input.scope.settings_dir(&input.project_dir) {
-        Ok(dir) => dir,
-        Err(e) => return CmdResult::Err(e),
-    };
-
-    // 4 + 5. Purge stale generations and register both guards in one write, so
-    //        the install can never land half-migrated or half-registered.
-    let commands: Vec<String> = GUARD_TARGETS
-        .iter()
-        .map(|(target, _)| guard_command(target, branch.as_ref()))
-        .collect();
-    let batch = HookRegisterManyInput {
-        hooks: GUARD_TARGETS
-            .iter()
-            .zip(&commands)
-            .map(|((_, matcher), command)| HookRegistration {
-                hook_type: HOOK_TYPE.to_string(),
-                matcher: matcher.to_string(),
-                command: command.clone(),
-                timeout: None,
-            })
-            .collect(),
-        remove_command_prefixes: GUARD_TARGETS
-            .iter()
-            .map(|(target, _)| guard_command_prefix(target))
-            .collect(),
-        project_dir: Some(settings_dir.clone()),
-        dry_run: input.dry_run,
-    };
-
-    match deps.hook.register_many(&batch) {
-        Ok(CmdResult::Ok(result)) => CmdResult::Ok(GuardSetupOutput {
-            scope: input.scope,
-            settings_path: settings_path(&settings_dir),
-            default_branch: branch.map(|b| b.as_str().to_string()),
-            origin_head_warmed,
-            commands,
-            removed: result.removed,
-            dry_run: input.dry_run,
-        }),
-        Ok(CmdResult::Err(e)) | Err(e) => CmdResult::Err(e),
+impl Pin<'_> {
+    fn apply(&self, command: &mut GuardCommand) {
+        match self {
+            Pin::Keep => {}
+            Pin::Set(branch) => command.set_default_branch(Some(branch.as_str())),
+            Pin::Remove => command.set_default_branch(None),
+        }
     }
+}
+
+struct Outcome {
+    commands: Vec<String>,
+    changes: Vec<GuardChange>,
+    left_as_is: Vec<String>,
+}
+
+/// A guard atelier registered, and where it stands in the settings.
+struct Registered {
+    group: usize,
+    index: usize,
+    matcher: Option<String>,
+    before: Value,
+    after: Value,
+    command: GuardCommand,
+    dropped: bool,
+}
+
+fn rewrite(settings: &mut Value, input: &GuardSetupInput, pin: &Pin) -> Result<Outcome, String> {
+    let (mut found, left_as_is) = find_guards(settings);
+    for guard in &mut found {
+        pin.apply(&mut guard.command);
+        guard.after["command"] = json!(guard.command.render(input.scope));
+        guard.after["onFailure"] = json!(OnFailure::Block);
+    }
+    drop_redundant(&mut found);
+
+    let mut changes: Vec<GuardChange> = found
+        .iter()
+        .filter(|guard| guard.dropped || guard.before != guard.after)
+        .map(|guard| GuardChange {
+            guard: guard.command.target,
+            matcher: guard.matcher.clone(),
+            before: Some(guard.before.clone()),
+            after: (!guard.dropped).then(|| guard.after.clone()),
+        })
+        .collect();
+
+    if !found.is_empty() {
+        let groups = groups_mut(settings, HOOK_TYPE)?;
+        for guard in found.iter().rev() {
+            let hooks = groups[guard.group]["hooks"].as_array_mut();
+            let hooks = hooks.ok_or("hooks is not an array")?;
+            if guard.dropped {
+                hooks.remove(guard.index);
+            } else {
+                hooks[guard.index] = guard.after.clone();
+            }
+        }
+        if found.iter().any(|guard| guard.dropped) {
+            drop_empty_groups(groups);
+        }
+    }
+
+    if !input.existing_only {
+        for target in INSTALLED_GUARDS {
+            if found.iter().any(|guard| guard.command.target == target) {
+                continue;
+            }
+            let mut command = GuardCommand::new(target);
+            pin.apply(&mut command);
+            let hook = json!({
+                "type": "command",
+                "command": command.render(input.scope),
+                "onFailure": OnFailure::Block,
+            });
+            let matcher = own_matcher(target);
+            add_hook(groups_mut(settings, HOOK_TYPE)?, matcher, hook.clone())?;
+            changes.push(GuardChange {
+                guard: target,
+                matcher: Some(matcher.to_string()),
+                before: None,
+                after: Some(hook),
+            });
+        }
+    }
+
+    let (now, _) = find_guards(settings);
+    Ok(Outcome {
+        commands: now
+            .iter()
+            .filter_map(|guard| command_of(&guard.after))
+            .map(str::to_string)
+            .collect(),
+        changes,
+        left_as_is,
+    })
+}
+
+fn own_matcher(target: GuardTargetKind) -> &'static str {
+    match target {
+        GuardTargetKind::Write => "Write|Edit",
+        GuardTargetKind::Commit | GuardTargetKind::Pr => "Bash",
+    }
+}
+
+fn command_of(hook: &Value) -> Option<&str> {
+    hook.get("command").and_then(Value::as_str)
+}
+
+/// The guards atelier registered, in file order, and the commands that run a
+/// guard in another way.
+fn find_guards(settings: &Value) -> (Vec<Registered>, Vec<String>) {
+    let mut found = Vec::new();
+    let mut others = Vec::new();
+    let groups = settings["hooks"][HOOK_TYPE].as_array();
+    for (group, entry) in groups.into_iter().flatten().enumerate() {
+        let hooks = entry.get("hooks").and_then(Value::as_array);
+        for (index, hook) in hooks.into_iter().flatten().enumerate() {
+            let Some(text) = command_of(hook) else {
+                continue;
+            };
+            // With `args`, `command` is a program and not shell text.
+            let shell_text = hook["type"] == "command" && hook.get("args").is_none();
+            match GuardCommand::parse(text).filter(|_| shell_text) {
+                Some(command) => found.push(Registered {
+                    group,
+                    index,
+                    matcher: entry
+                        .get("matcher")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    before: hook.clone(),
+                    after: hook.clone(),
+                    command,
+                    dropped: false,
+                }),
+                None if mentions_guard(text) => others.push(text.to_string()),
+                None => {}
+            }
+        }
+    }
+    (found, others)
+}
+
+/// Drops the registrations nobody changed whose calls another one covers. Later
+/// ones go first: a setup run by an older version appends its own.
+fn drop_redundant(found: &mut [Registered]) {
+    for at in (0..found.len()).rev() {
+        let redundant = is_untouched(&found[at])
+            && found
+                .iter()
+                .enumerate()
+                .any(|(other, guard)| other != at && !guard.dropped && covers(guard, &found[at]));
+        found[at].dropped = redundant;
+    }
+}
+
+fn is_untouched(guard: &Registered) -> bool {
+    let fields_are_own = guard.before.as_object().is_some_and(|hook| {
+        hook.iter().all(|(field, value)| match field.as_str() {
+            "type" | "command" => true,
+            "onFailure" => *value == json!(OnFailure::Block),
+            "timeout" => guard.command.target == GuardTargetKind::Pr && *value == json!(10),
+            _ => false,
+        })
+    });
+    fields_are_own
+        && guard.matcher.as_deref() == Some(own_matcher(guard.command.target))
+        && guard.command.has_only_own_args()
+}
+
+fn covers(kept: &Registered, dropped: &Registered) -> bool {
+    let pin = dropped.command.default_branch();
+    let runs_always = kept.before.as_object().is_some_and(|hook| {
+        hook.keys()
+            .all(|field| HARMLESS_FIELDS.contains(&field.as_str()))
+    });
+    kept.command.target == dropped.command.target
+        && runs_always
+        && (pin.is_none() || pin == kept.command.default_branch())
+        && matches_every_tool_of(kept.matcher.as_deref(), dropped.matcher.as_deref())
+}
+
+/// Compares matchers that are plain tool names joined by `|`; any other pattern
+/// has to be the same text.
+fn matches_every_tool_of(wide: Option<&str>, narrow: Option<&str>) -> bool {
+    let (Some(wide), Some(narrow)) = (wide, narrow) else {
+        return wide.is_none();
+    };
+    let plain = |matcher: &str| {
+        matcher
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_|".contains(c))
+    };
+    wide == narrow
+        || (plain(wide)
+            && plain(narrow)
+            && narrow
+                .split('|')
+                .all(|tool| wide.split('|').any(|other| other == tool)))
+}
+
+/// The guards not in the current form in the other files Claude Code reads for
+/// this user and project.
+fn elsewhere(hook: &HookCommand, project_dir: &str, written: &str) -> Vec<OtherSettings> {
+    let mut paths: Vec<String> = [HookScope::User, HookScope::Project]
+        .iter()
+        .filter_map(|scope| scope.settings_dir(project_dir).ok())
+        .map(|dir| settings_path(&dir))
+        .collect();
+    paths.push(format!("{project_dir}/.claude/settings.local.json"));
+    paths.dedup();
+    paths
+        .into_iter()
+        .filter(|path| path != written)
+        .filter_map(|settings_path| {
+            let (commands, error) = match hook.read_file(&settings_path) {
+                Ok(settings) => (old_guards(&settings?), None),
+                Err(e) => (Vec::new(), Some(e)),
+            };
+            (error.is_some() || !commands.is_empty()).then_some(OtherSettings {
+                settings_path,
+                commands,
+                error,
+            })
+        })
+        .collect()
+}
+
+fn old_guards(settings: &Value) -> Vec<String> {
+    let (found, others) = find_guards(settings);
+    found
+        .iter()
+        .filter(|guard| guard.command.form == Form::OnPath)
+        .filter_map(|guard| command_of(&guard.before))
+        .map(str::to_string)
+        .chain(others)
+        .collect()
 }

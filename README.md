@@ -43,7 +43,19 @@ macOS arm64 와 Linux x86_64 에서 `~/.local/bin/atelier` 에 설치해요.
 
 - **proxy**: `install.sh` 는 `~/.curlrc` 를 읽지 않아요. proxy 는 `HTTPS_PROXY` 환경 변수로 지정하세요.
 - **옛 플러그인 확인**: `atelier status` 가 갱신할 플러그인과 명령을 보여 줘요.
-- **제거**: `rm ~/.local/bin/atelier`
+
+### 제거와 0.68.1 로 돌아가기
+
+> **guard 를 등록했으면 CLI 보다 등록을 먼저 지워요.** CLI 를 먼저 지우면 개인 설정에 등록한 guard 가 모든 편집과 Bash 를 막아요.
+
+1. 편집기로 `~/.claude/settings.json` 을 열어 `hooks.PreToolUse` 에서 `atelier git guard` 가 든 항목을 지워요. 프로젝트에 등록했으면 그 저장소의 `.claude/settings.json` 과 `.claude/settings.local.json` 에서도 지워요.
+2. CLI 를 지워요.
+
+   ```bash
+   rm ~/.local/bin/atelier
+   ```
+
+3. 0.68.1 로 돌아가려면 옛 플러그인에서 `/atelier:setup` 을 실행해요. CLI 를 다시 빌드하고, guard 를 고르면 옛 방식으로 등록해요.
 
 ## 빌드
 

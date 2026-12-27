@@ -1,35 +1,32 @@
-//! Git reads consumed by the branch guard. The guard is the only consumer of
-//! `GitService`, so the trait exposes just the three reads it needs;
-//! `RealGitService` shells out via `shared::shell`. Commit/branch/PR flows
-//! run as plain git/gh, not through here.
+//! The git reads the guards and `session push-check` need.
 
+use crate::git::core::repo_layout::nearest_repository;
 use crate::git::types::{Divergence, GitSpecialState};
-use crate::shared::shell::{exec, ExecOptions};
-use std::path::Path;
+use crate::shared::shell::{exec, ExecOptions, ExecResult};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
-/// The one repo mutation the git subsystem performs, kept off `GitService` on
-/// purpose: that trait's contract forbids mutation because the guard calls it
-/// on every PreToolUse invocation. Warming `origin/HEAD` is a setup-time
-/// act — once, deliberately — so it gets its own trait and only setup depends
-/// on it (ISP).
+/// The one repo mutation, kept off the read-only `GitService`.
 pub trait OriginHeadWarmer {
-    /// Fills the cached `refs/remotes/origin/HEAD` so the guard's read-only
-    /// detection resolves non-standard defaults (`trunk`, …) later. Returns
-    /// whether it succeeded; failure (offline, no remote, no auth) is reported,
-    /// not fatal — setup continues without it.
+    /// Fills the cached `refs/remotes/origin/HEAD`. Returns whether it succeeded.
     fn warm_origin_head(&self) -> bool;
 }
 
+/// git did not tell what the guards need to know about a repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitFailure {
+    /// It was not found, could not start, or was killed. Holds the reason.
+    NotRun(String),
+    /// It ran and refused to work with `repository`.
+    Refused { error: String, repository: PathBuf },
+}
+
 pub trait GitService {
-    /// Detects the repository's default branch. MUST NOT mutate repo state
-    /// (no `git remote set-head`): the branch guard calls this on every
-    /// PreToolUse invocation, so it has to stay a pure read. Method 1
-    /// reads the cached `refs/remotes/origin/HEAD`; Method 3 probes common
-    /// branch names. (Setup warms `origin/HEAD` once so Method 1 resolves
-    /// non-standard defaults.)
-    fn detect_default_branch(&self) -> Result<String, String>;
-    fn is_inside_work_tree(&self) -> bool;
-    fn get_special_state(&self) -> GitSpecialState;
+    /// Must not change the repository: it runs on every tool call.
+    fn detect_default_branch(&self) -> Result<Option<String>, GitFailure>;
+    /// `false` only when the folder is certainly outside any repository.
+    fn is_inside_work_tree(&self) -> Result<bool, GitFailure>;
+    fn get_special_state(&self) -> Result<GitSpecialState, GitFailure>;
     /// Drift against `@{upstream}`. `None` whenever the read cannot answer at
     /// all — no upstream configured, an empty repo, a detached HEAD, a
     /// directory outside any work tree. Absence is "unknown", never zero drift.
@@ -42,7 +39,6 @@ pub trait GitServiceFactory {
     fn at(&self, root: &Path) -> Box<dyn GitService>;
 }
 
-/// Factory of `RealGitService`s pinned to the requested root.
 pub struct RealGitServiceFactory;
 
 impl GitServiceFactory for RealGitServiceFactory {
@@ -60,126 +56,173 @@ fn parse_divergence(raw: &str) -> Option<Divergence> {
     Some(Divergence { behind, ahead })
 }
 
-/// Real `GitService` bound to an optional working directory.
 pub struct RealGitService {
     cwd: Option<String>,
 }
 
-/// Constructs the real git service, optionally pinned to `cwd`.
 pub fn create_git_service(cwd: Option<String>) -> RealGitService {
     RealGitService { cwd }
 }
 
-const NO_DEFAULT_BRANCH: &str =
-    "Could not detect default branch. Make sure you have a remote configured.";
+/// What git ends with when it refuses to work, for example outside a repository.
+const GIT_FATAL: i32 = 128;
+
+/// git's answer when its search found nothing. A `.git` that leads nowhere is
+/// "not a git repository: <path>" instead.
+const NOTHING_FOUND: &str = "not a git repository (or any ";
+
+/// What `exec` reports for a program that did not start or was killed.
+const NO_EXIT_CODE: i32 = -1;
 
 impl RealGitService {
-    fn opts(&self) -> Option<ExecOptions> {
-        self.cwd.as_ref().map(|cwd| ExecOptions {
-            cwd: Some(cwd.clone()),
-            env: None,
-        })
-    }
-
-    /// `exec(['git', ...args])` returning (stdout, exit_code).
-    fn git_safe(&self, args: &[&str]) -> (String, i32) {
+    fn git(&self, args: &[&str]) -> ExecResult {
         let mut full = vec!["git"];
         full.extend_from_slice(args);
-        let r = exec(&full, self.opts().as_ref());
-        (r.stdout, r.exit_code)
+        // git translates its errors. gettext ignores LANGUAGE under LC_ALL=C.
+        let english = HashMap::from([("LC_ALL".to_string(), "C".to_string())]);
+        let options = ExecOptions {
+            cwd: self.cwd.clone(),
+            env: Some(english),
+        };
+        exec(&full, Some(&options))
     }
 
-    /// Method 1: read the cached `refs/remotes/origin/HEAD` symbolic ref.
-    /// Pure read — never mutates repo state.
-    fn read_origin_head(&self) -> Option<String> {
-        let (head, exit) = self.git_safe(&["symbolic-ref", "refs/remotes/origin/HEAD"]);
-        if exit == 0 && !head.is_empty() {
-            Some(head.replace("refs/remotes/origin/", ""))
-        } else {
-            None
+    /// The trimmed stdout of a command that cannot end with "no".
+    fn read(&self, args: &[&str]) -> Result<String, GitFailure> {
+        let result = self.git(args);
+        match result.exit_code {
+            0 => Ok(result.stdout),
+            _ => Err(self.failure(result)),
         }
     }
 
-    /// Method 3: probe common default-branch names on the remote. Pure read.
-    fn probe_common_default(&self) -> Option<String> {
+    /// Like `read`, for commands that end with 1 when the ref does not exist.
+    fn read_ref(&self, args: &[&str]) -> Result<Option<String>, GitFailure> {
+        let result = self.git(args);
+        match result.exit_code {
+            0 => Ok(Some(result.stdout)),
+            1 => Ok(None),
+            _ => Err(self.failure(result)),
+        }
+    }
+
+    fn failure(&self, result: ExecResult) -> GitFailure {
+        if result.exit_code != GIT_FATAL {
+            return not_run(result);
+        }
+        GitFailure::Refused {
+            error: result.stderr,
+            repository: self.repository().unwrap_or_else(|| self.folder()),
+        }
+    }
+
+    /// The repository on disk, found without git.
+    fn repository(&self) -> Option<PathBuf> {
+        if std::env::var_os("GIT_DIR").is_some() {
+            return Some(self.folder());
+        }
+        nearest_repository(&self.folder())
+    }
+
+    fn read_origin_head(&self) -> Result<Option<String>, GitFailure> {
+        let head = self.read_ref(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])?;
+        Ok(head
+            .filter(|head| !head.is_empty())
+            .map(|head| head.replace("refs/remotes/origin/", "")))
+    }
+
+    fn probe_common_default(&self) -> Result<Option<String>, GitFailure> {
         for name in ["main", "develop", "master"] {
-            let (_, exit) = self.git_safe(&[
-                "show-ref",
-                "--verify",
-                "--quiet",
-                &format!("refs/remotes/origin/{name}"),
-            ]);
-            if exit == 0 {
-                return Some(name.to_string());
+            let remote = format!("refs/remotes/origin/{name}");
+            let found = self.read_ref(&["show-ref", "--verify", "--quiet", &remote])?;
+            if found.is_some() {
+                return Ok(Some(name.to_string()));
             }
         }
-        None
+        Ok(None)
     }
 
-    /// Current branch name, empty on detached HEAD. Private helper for
-    /// `get_special_state` (the guard reads the branch off the state snapshot).
-    fn current_branch(&self) -> String {
-        let (stdout, exit) = self.git_safe(&["branch", "--show-current"]);
-        if exit != 0 {
-            return String::new();
+    fn folder(&self) -> PathBuf {
+        match &self.cwd {
+            Some(cwd) => PathBuf::from(cwd),
+            None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         }
-        stdout
     }
+}
+
+fn not_run(result: ExecResult) -> GitFailure {
+    GitFailure::NotRun(match (result.exit_code, result.stderr.as_str()) {
+        (NO_EXIT_CODE, "") => "git 이 신호를 받고 끝났습니다".to_string(),
+        (NO_EXIT_CODE, stderr) => stderr.to_string(),
+        (code, stderr) => format!("git 이 종료 코드 {code} 로 끝났습니다 {stderr}")
+            .trim_end()
+            .to_string(),
+    })
 }
 
 impl OriginHeadWarmer for RealGitService {
     fn warm_origin_head(&self) -> bool {
-        // Runs in the service's pinned cwd, so setup warms the project repo
-        // rather than whatever directory the session happens to sit in.
-        let (_, exit) = self.git_safe(&["remote", "set-head", "origin", "--auto"]);
-        exit == 0
+        self.git(&["remote", "set-head", "origin", "--auto"])
+            .exit_code
+            == 0
     }
 }
 
 impl GitService for RealGitService {
-    fn detect_default_branch(&self) -> Result<String, String> {
-        // Method 1 + Method 3 only — no `set-head` write.
-        self.read_origin_head()
-            .or_else(|| self.probe_common_default())
-            .ok_or_else(|| NO_DEFAULT_BRANCH.to_string())
-    }
-
-    fn is_inside_work_tree(&self) -> bool {
-        let (_, exit) = self.git_safe(&["rev-parse", "--is-inside-work-tree"]);
-        exit == 0
-    }
-
-    fn get_special_state(&self) -> GitSpecialState {
-        let (git_dir, _) = self.git_safe(&["rev-parse", "--git-dir"]);
-        // git-dir is relative to cwd; resolve against the configured cwd so
-        // `exists` checks hit the right path regardless of process cwd.
-        let base = self.cwd.clone();
-        let resolve = |suffix: &str| -> std::path::PathBuf {
-            let p = std::path::Path::new(&git_dir).join(suffix);
-            if p.is_absolute() {
-                p
-            } else if let Some(base) = &base {
-                std::path::Path::new(base).join(&p)
-            } else {
-                p
-            }
-        };
-        let rebase = resolve("rebase-merge").exists() || resolve("rebase-apply").exists();
-        let merge = resolve("MERGE_HEAD").exists();
-        GitSpecialState {
-            rebase,
-            merge,
-            current_branch: self.current_branch(),
+    fn detect_default_branch(&self) -> Result<Option<String>, GitFailure> {
+        match self.read_origin_head()? {
+            Some(branch) => Ok(Some(branch)),
+            None => self.probe_common_default(),
         }
+    }
+
+    fn is_inside_work_tree(&self) -> Result<bool, GitFailure> {
+        // Starting a program in a missing folder fails like a missing program.
+        if !self.folder().is_dir() {
+            return Ok(false);
+        }
+        let question = ["rev-parse", "--is-inside-work-tree"];
+        let result = self.git(&question);
+        if result.exit_code == 0 {
+            return Ok(true);
+        }
+        let Some(repository) = self.repository() else {
+            return Ok(false);
+        };
+        // git stops its search at GIT_CEILING_DIRECTORIES and at another file
+        // system, but not at the folder it starts in.
+        let stopped_before = result.stderr.contains(NOTHING_FOUND)
+            && create_git_service(Some(repository.to_string_lossy().into()))
+                .git(&question)
+                .exit_code
+                == 0;
+        if stopped_before {
+            return Ok(false);
+        }
+        Err(self.failure(result))
+    }
+
+    fn get_special_state(&self) -> Result<GitSpecialState, GitFailure> {
+        let git_dir = self.read(&["rev-parse", "--git-dir"])?;
+        // git prints a git-dir relative to its own cwd.
+        let git_dir = match &self.cwd {
+            Some(cwd) => Path::new(cwd).join(git_dir),
+            None => PathBuf::from(git_dir),
+        };
+        let holds = |name: &str| git_dir.join(name).exists();
+        Ok(GitSpecialState {
+            rebase: holds("rebase-merge") || holds("rebase-apply"),
+            merge: holds("MERGE_HEAD"),
+            current_branch: self.read(&["branch", "--show-current"])?,
+        })
     }
 
     fn upstream_divergence(&self) -> Option<Divergence> {
-        let (stdout, exit) =
-            self.git_safe(&["rev-list", "--left-right", "--count", "@{upstream}...HEAD"]);
-        if exit != 0 {
+        let result = self.git(&["rev-list", "--left-right", "--count", "@{upstream}...HEAD"]);
+        if result.exit_code != 0 {
             return None;
         }
-        parse_divergence(&stdout)
+        parse_divergence(&result.stdout)
     }
 }
 
@@ -213,9 +256,6 @@ mod tests {
         assert_eq!(parse_divergence("a\tb"), None);
     }
 
-    /// A branch name is what `detect_default_branch` / `gh` hand back, so the
-    /// constructor guarding this type is what stops a blank detection from
-    /// becoming a value-less `--default-branch` in settings.json.
     #[test]
     fn detected_branch_rejects_empty_and_whitespace() {
         assert_eq!(DetectedBranch::new(""), None);
