@@ -1,23 +1,49 @@
 #!/usr/bin/env python3
 """Check a pull request that may change the version, and decide whether a commit on main releases one."""
 import argparse
+import os
 import subprocess
 import sys
 import tomllib
+from dataclasses import dataclass
 
-from common import Version, git, list_releases, published, releases_of, version_of_tag, write_output
+from common import (
+    Version, git, list_releases, plain, published, releases_of, run_script, say, version_of_tag, write_output,
+)
 
 VERSION_FILES = {"Cargo.toml", "Cargo.lock"}
 TITLE = "chore(release):"
+BRANCH = "release/"
 USE_DISPATCH = "to release this version, run the Release workflow on main with its number"
+
+
+@dataclass(frozen=True)
+class PullRequest:
+    title: str
+    branch: str
+    source: str
+    target: str
+    repo: str
+
+    @classmethod
+    def from_environment(cls):
+        names = ("TITLE", "HEAD_BRANCH", "HEAD_REPO", "BASE_BRANCH", "GITHUB_REPOSITORY")
+        return cls(*(os.environ[name] for name in names))
 
 
 def holds(*args):
     return subprocess.run(["git", *args], stderr=subprocess.DEVNULL).returncode == 0
 
 
+def read_toml(commit, file):
+    try:
+        return tomllib.loads(git("show", f"{commit}:{file}"))
+    except tomllib.TOMLDecodeError as error:
+        sys.exit(f"cannot read {file} at {commit}: {error}")
+
+
 def cargo_version(commit):
-    return tomllib.loads(git("show", f"{commit}:Cargo.toml"))["package"]["version"]
+    return read_toml(commit, "Cargo.toml")["package"]["version"]
 
 
 def tagged_commit(version):
@@ -26,7 +52,7 @@ def tagged_commit(version):
 
 
 def check_lock(commit, version):
-    packages = tomllib.loads(git("show", f"{commit}:Cargo.lock"))["package"]
+    packages = read_toml(commit, "Cargo.lock")["package"]
     locked = [p["version"] for p in packages if p["name"] == "atelier" and "source" not in p]
     if locked != [version.text]:
         sys.exit(f"Cargo.lock has atelier {', '.join(locked) or 'nowhere'}, but Cargo.toml has {version.text}")
@@ -39,23 +65,34 @@ def check_new(commit, version):
             sys.exit(f"{version.text} is not higher than the existing tag {tag}")
 
 
-def check_pull_request(base, head, base_branch, title):
+def check_pull_request(base, head, pull_request):
     before, after = cargo_version(base), cargo_version(head)
     if before == after:
-        if title.startswith(TITLE):
+        if pull_request.branch.startswith(BRANCH):
+            sys.exit(
+                f"{BRANCH} branches are only for releases, but the version is still {after}: "
+                f"raise the version or rename the branch {pull_request.branch!r}"
+            )
+        if pull_request.title.startswith(TITLE):
             sys.exit(f"the title starts with {TITLE!r}, but the version is still {after}")
-        print(f"the version stays {after}")
+        say(f"the version stays {after}")
         return
     version = Version.parse(after)
-    if base_branch != "main":
-        sys.exit(f"a version pull request goes to main, not to {base_branch}")
-    if title != f"{TITLE} {after}":
-        sys.exit(f"the version changes from {before} to {after}, so the title must be '{TITLE} {after}'")
+    if pull_request.source != pull_request.repo:
+        source = repr(pull_request.source) if pull_request.source else "a deleted repository"
+        sys.exit(f"only a branch of {pull_request.repo} may change the version, not a branch of {source}")
+    if pull_request.target != "main":
+        sys.exit(f"a version pull request goes to main, not to {pull_request.target!r}")
+    changes = f"the version changes from {before} to {after}"
+    if pull_request.branch != f"{BRANCH}{after}":
+        sys.exit(f"{changes}, so the branch must be '{BRANCH}{after}', not {pull_request.branch!r}")
+    if pull_request.title != f"{TITLE} {after}":
+        sys.exit(f"{changes}, so the title must be '{TITLE} {after}', not {pull_request.title!r}")
     others = set(git("diff", "--name-only", "--no-renames", base, head).splitlines()) - VERSION_FILES
     if others:
         sys.exit(f"a version pull request changes only Cargo.toml and Cargo.lock, not {', '.join(sorted(others))}")
     check_new(head, version)
-    print(f"merging this releases {after}")
+    say(f"merging this releases {after}")
 
 
 def plan(version, commit, main, repo):
@@ -79,7 +116,7 @@ def plan(version, commit, main, repo):
 
 
 def no_release(reason, level="notice"):
-    print(f"::{level}::no release: {reason}")
+    print(f"::{level}::no release: {plain(reason)}")
     write_output("release", "false")
 
 
@@ -111,8 +148,6 @@ def main():
     pull_request = commands.add_parser("pull-request")
     pull_request.add_argument("--base", required=True)
     pull_request.add_argument("--head", required=True)
-    pull_request.add_argument("--base-branch", required=True)
-    pull_request.add_argument("--title", required=True)
     push = commands.add_parser("push")
     push.add_argument("--before", required=True)
     dispatch = commands.add_parser("dispatch")
@@ -123,7 +158,7 @@ def main():
         command.add_argument("--repo", required=True)
     args = parser.parse_args()
     if args.command == "pull-request":
-        check_pull_request(args.base, args.head, args.base_branch, args.title)
+        check_pull_request(args.base, args.head, PullRequest.from_environment())
     elif args.command == "push":
         plan_push(args.before, args.sha, args.repo)
     else:
@@ -131,4 +166,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    run_script(main)

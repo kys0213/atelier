@@ -5,7 +5,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-from common import SUMS, Version, assets, gh, git, list_releases, published, releases_of, version_of_tag
+from common import (
+    SUMS, Version, assets, gh, git, list_releases, published, releases_of, run_script, say, version_of_tag,
+)
 from package import checksums
 
 WORKFLOW = ".github/workflows/release.yml"
@@ -33,7 +35,7 @@ def make_tag(version, sha, repo):
 
 def is_published(version, releases):
     if releases_of(published(releases), version):
-        print(f"{version.tag} is already published; nothing changes")
+        say(f"{version.tag} is already published; nothing changes")
         return True
     return False
 
@@ -86,7 +88,7 @@ def publish(version, sha, repo, run_sha):
         check_attestations(folder, repo, run_sha)
     gh("release", "edit", version.tag, "--repo", repo, "--draft=false",
        f"--prerelease={str(version.prerelease).lower()}", f"--latest={str(is_latest(version, releases)).lower()}")
-    print(f"published {version.tag}")
+    say(f"published {version.tag}")
 
 
 def main():
@@ -111,4 +113,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    run_script(main)

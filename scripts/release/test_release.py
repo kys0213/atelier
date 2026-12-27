@@ -217,62 +217,132 @@ class PlanDispatch(ReleaseTest):
         self.git("checkout", "-q", "main")
         self.fails("not on main", *self.dispatch("1.0.0"))
 
+    def test_never_prints_the_given_version_as_a_workflow_command(self):
+        self.fails("## [error]stop", *self.dispatch("1.0.0\n##[error]stop"))
+
     def test_rejects_another_branch(self):
         self.fails("run this workflow on main", *self.dispatch("0.68.1", ref="refs/heads/side"))
 
 
 class PullRequest(ReleaseTest):
-    def check(self, title, base="", branch="main"):
-        commits = "--base", base or self.first, "--head", "HEAD"
-        return "version.py", "pull-request", *commits, "--base-branch", branch, "--title", title
+    COMMAND = "version.py", "pull-request", "--head", "HEAD", "--base"
+
+    def described(self, title="chore(release): 1.0.0", branch="release/1.0.0", source=REPO, target="main"):
+        return {"TITLE": title, "HEAD_BRANCH": branch, "HEAD_REPO": source, "BASE_BRANCH": target, "GITHUB_REPOSITORY": REPO}
+
+    def accepts(self, base=None, **described):
+        self.passes(*self.COMMAND, base or self.first, **self.described(**described))
+
+    def rejects(self, message, **described):
+        self.fails(message, *self.COMMAND, self.first, **self.described(**described))
 
     def test_accepts_a_version_pull_request(self):
-        self.set_version("1.0.0")
-        self.passes(*self.check("chore(release): 1.0.0"))
+        for version in ("1.0.0-rc.1", "1.0.0"):
+            with self.subTest(version):
+                self.set_version(version)
+                self.accepts(title=f"chore(release): {version}", branch=f"release/{version}")
 
-    def test_accepts_another_pull_request(self):
+    def test_accepts_other_pull_requests(self):
         self.write("main.rs", "code")
         self.commit()
-        self.passes(*self.check("feat(git): add $(false) `x`"))
-
-    def test_rejects_a_version_pull_request_to_another_branch(self):
-        self.set_version("1.0.0")
-        self.fails("goes to main, not to feat/x", *self.check("chore(release): 1.0.0", branch="feat/x"))
+        for described in (
+            {"title": "feat(git): add a thing", "branch": "feat/thing"},
+            {"title": "feat(git): add a thing", "branch": "feat/thing", "source": "other/atelier"},
+            {"title": "feat(git): add a thing", "branch": "feat/thing", "target": "feat/base"},
+            {"title": "ci(release): add a thing", "branch": "ci/release"},
+            {"title": "--head $(false) `x`", "branch": "-x;$(false)", "source": ""},
+        ):
+            with self.subTest(described):
+                self.accepts(**described)
 
     def test_accepts_a_pull_request_stacked_on_a_version_pull_request(self):
         version_branch = self.set_version("1.0.0")
         self.write("main.rs", "code")
         self.commit()
-        self.passes(*self.check("feat(git): add a thing", version_branch, "chore/release"))
+        self.accepts(version_branch, title="feat(git): add a thing", branch="feat/thing", target="release/1.0.0")
+
+    def test_rejects_a_version_pull_request_to_another_branch(self):
+        self.set_version("1.0.0")
+        self.rejects("goes to main, not to 'feat/x'", target="feat/x")
+
+    def test_rejects_a_version_change_from_another_branch(self):
+        self.set_version("1.0.0")
+        for branch in (
+            "feat/thing", "release", "release/", "release/1.0.1", "release/v1.0.0", "release/1.0.0/x", "release/1.0.0\n",
+            "Release/1.0.0", "release/1.0.0;$(false)",
+        ):
+            with self.subTest(branch):
+                self.rejects("the branch must be 'release/1.0.0'", branch=branch)
+
+    def test_rejects_a_release_branch_without_a_new_version(self):
+        for branch in ("release/", "release/0.68.1", "release/1.0.0"):
+            with self.subTest(branch):
+                self.rejects("raise the version or rename the branch", title="docs: fix a typo", branch=branch)
+
+    def test_rejects_a_version_change_from_another_repository(self):
+        self.set_version("1.0.0")
+        self.rejects("not a branch of 'other/atelier'", source="other/atelier")
+        self.rejects("not a branch of a deleted repository", source="")
 
     def test_rejects_a_version_change_under_another_title(self):
         self.set_version("1.0.0")
-        for title in ("feat(git): add a thing", "chore(release): 1.0.1", "chore(release): 1.0.0 now"):
+        for title in (
+            "feat(git): add a thing", "chore(release): 1.0.1", "chore(release): 1.0.0 now", "chore(release): 1.0.0\n",
+            "chore(release): $(echo 1.0.0)",
+        ):
             with self.subTest(title):
-                self.fails("the title must be", *self.check(title))
+                self.rejects("the title must be", title=title)
+
+    def test_never_prints_a_workflow_command(self):
+        def assert_plain(**described):
+            done = self.run_script(*self.COMMAND, self.first, **self.described(**described))
+            self.assertEqual(done.returncode, 1)
+            self.assertIn("stop", done.stderr)
+            for line in (done.stdout + done.stderr).splitlines():
+                self.assertFalse(line.lstrip().startswith("::") or "##[" in line, line)
+
+        attacks = [f"x{end}{command}" for end in ("\n", "\r", "\r\n  ", "") for command in ("::error::stop", "##[error]stop")]
+        for text in attacks:
+            with self.subTest(text, version="same"):
+                assert_plain(branch=f"release/{text}")
+        self.set_version("1.0.0")
+        for text in attacks:
+            for name in ("title", "branch", "source", "target"):
+                with self.subTest(text, name=name):
+                    assert_plain(**{name: text})
+        self.write("##[error]stop", "code")
+        self.commit()
+        assert_plain()
+        self.set_version("##[error]stop")
+        assert_plain()
+        self.write("Cargo.toml", 'a = {"##[error]stop" = 1, "##[error]stop" = 1}')
+        self.commit()
+        done = self.run_script(*self.COMMAND, self.first, **self.described())
+        self.assertIn("cannot read Cargo.toml", done.stderr)
+        self.assertNotIn("##[", done.stderr)
 
     def test_rejects_other_files(self):
         self.write("main.rs", "code")
         self.set_version("1.0.0")
-        self.fails("not main.rs", *self.check("chore(release): 1.0.0"))
+        self.rejects("not main.rs")
 
     def test_rejects_a_release_title_without_a_new_version(self):
-        self.fails("the version is still 0.68.1", *self.check("chore(release): 1.0.0"))
+        self.rejects("the version is still 0.68.1", branch="docs/typo")
 
     def test_rejects_a_bad_format(self):
         self.set_version("1.0.0-beta.1")
-        self.fails("is not a version", *self.check("chore(release): 1.0.0-beta.1"))
+        self.rejects("is not a version", title="chore(release): 1.0.0-beta.1", branch="release/1.0.0-beta.1")
 
     def test_rejects_a_version_that_is_not_higher_than_every_tag(self):
         self.tag("1.0.0-rc.10", self.first)
         for version in ("1.0.0-rc.2", "1.0.0-rc.10"):
             with self.subTest(version):
                 self.set_version(version)
-                self.fails("is not higher", *self.check(f"chore(release): {version}"))
+                self.rejects("is not higher", title=f"chore(release): {version}", branch=f"release/{version}")
 
     def test_rejects_a_lock_file_with_another_version(self):
         self.set_version("1.0.0", locked="0.68.1")
-        self.fails("Cargo.lock has", *self.check("chore(release): 1.0.0"))
+        self.rejects("Cargo.lock has")
 
 
 class Package(ReleaseTest):

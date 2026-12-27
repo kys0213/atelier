@@ -40,9 +40,9 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = push ]; then
-            set -- push --before "$BEFORE"
+            set -- push "--before=$BEFORE"
           else
-            set -- dispatch --version "$VERSION" --ref "$GITHUB_REF"
+            set -- dispatch "--version=$VERSION" --ref "$GITHUB_REF"
           fi
           python3 scripts/release/version.py "$@" --sha "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY"
 

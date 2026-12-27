@@ -11,6 +11,25 @@ SUMS = "SHA256SUMS"
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-rc\.(0|[1-9][0-9]*))?")
 
 
+def plain(text):
+    """GitHub Actions runs '::name::' at the start of an output line and '##[name]' anywhere in it as a command."""
+    line = "".join(char if char.isprintable() else repr(char)[1:-1] for char in text)
+    return line.replace("::", ": :").replace("##[", "## [")
+
+
+def say(text):
+    print(plain(text))
+
+
+def run_script(main):
+    try:
+        main()
+    except SystemExit as stop:
+        if isinstance(stop.code, str):
+            sys.exit(plain(stop.code))
+        raise
+
+
 def run(*command):
     done = subprocess.run([str(part) for part in command], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
     if done.returncode:
@@ -85,7 +104,7 @@ def assets():
 
 
 def write_output(name, value):
-    print(f"{name}={value}")
+    say(f"{name}={value}")
     if "GITHUB_OUTPUT" in os.environ:
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             output.write(f"{name}<<END_OF_VALUE\n{value}\nEND_OF_VALUE\n")

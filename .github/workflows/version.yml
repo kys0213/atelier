@@ -16,8 +16,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Check the version, the title and the changed files
+      - name: Check the version, the branch, the title and the changed files
         env:
           TITLE: ${{ github.event.pull_request.title }}
+          HEAD_BRANCH: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           BASE_BRANCH: ${{ github.base_ref }}
-        run: python3 scripts/release/version.py pull-request --base HEAD^1 --head HEAD --base-branch "$BASE_BRANCH" --title "$TITLE"
+        run: python3 scripts/release/version.py pull-request --base HEAD^1 --head HEAD

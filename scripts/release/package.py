@@ -9,7 +9,7 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-from common import SUMS, assets, run, write_output
+from common import SUMS, assets, run, run_script, say, write_output
 
 DOCUMENTS = ("LICENSE", "THIRD-PARTY-LICENSES.md")
 
@@ -65,7 +65,7 @@ def check(target, folder, images):
         for image in images:
             mount = ("--platform", "linux/amd64", "--volume", f"{temporary}:/release:ro")
             check_version(f"in {image}", "docker", "run", "--rm", "--network", "none", *mount, image, "/release/atelier")
-    print(f"{archive_name(target)}: ok")
+    say(f"{archive_name(target)}: ok")
 
 
 def assemble(archives, out):
@@ -102,4 +102,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    run_script(main)
