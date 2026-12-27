@@ -8,11 +8,13 @@ from pathlib import Path
 
 from common import run_script, say
 
-DIVISION = {"__udivti3", "__umodti3", "__divti3", "__modti3"}
+DIVISION = re.compile(r"__(?:u?div|u?mod|u?divmod)ti[34]|u128_div_rem")
 CRATE = "compiler_builtins"
 NEEDED = {"main": "atelier-", "__libc_start_main": "libc.a("}
 MEMORY_MAP = "\nLinker script and memory map\n"
-TEXT = re.compile(r"^\.text +0x[0-9a-f]+ +0x([0-9a-f]+)\n((?: .*\n|\n)*)", re.M)
+OUTPUT_SECTION = re.compile(
+    r"^(?P<name>\S+)\s+0x(?P<address>[0-9a-f]+) +0x(?P<size>[0-9a-f]+).*\n(?P<body>(?: .*\n|\n)*)", re.M
+)
 OUTPUT = re.compile(r"^OUTPUT\((.+) elf64-x86-64\)$", re.M)
 ENTRY = re.compile(
     r"^ (?P<section>\S+)\s+0x[0-9a-f]+ +0x(?P<size>[0-9a-f]+) (?P<file>\S.*)$"
@@ -31,27 +33,35 @@ class Section:
 
 
 def linked_code(path):
-    """Read the input sections that are in .text of the output, and the path of the output."""
+    """Read the input sections in .text of the output, those in its other loaded sections, and the path of the output."""
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError as error:
         sys.exit(f"cannot read {path}: {error.strerror}")
     memory_map = text.partition(MEMORY_MAP)[2]
-    code, output = TEXT.search(memory_map), OUTPUT.search(memory_map)
+    # GNU ld gives address 0 to the sections that are not loaded, such as .comment.
+    loaded = [match for match in OUTPUT_SECTION.finditer(memory_map) if int(match["address"], 16)]
+    code, output = next((match for match in loaded if match["name"] == ".text"), None), OUTPUT.search(memory_map)
     if not code or not output:
         sys.exit(f"cannot read {path}: it is not a complete map of GNU ld")
+    sections, filled = input_sections(code["body"])
+    found, total = sum(section.size for section in sections) + filled, int(code["size"], 16)
+    if found != total:
+        sys.exit(f"cannot read {path}: its .text has {total} bytes, but the sections in it have {found}")
+    others = [section for match in loaded if match is not code for section in input_sections(match["body"])[0]]
+    return [section for section in sections if section.size], [section for section in others if section.size], Path(output[1])
+
+
+def input_sections(body):
     sections, filled = [], 0
-    for entry in ENTRY.finditer(code[2]):
+    for entry in ENTRY.finditer(body):
         if entry["section"]:
             sections.append(Section(entry["section"], int(entry["size"], 16), entry["file"], []))
         elif entry["fill"]:
             filled += int(entry["fill"], 16)
         elif sections:
             sections[-1].symbols.append(entry["symbol"])
-    found, total = sum(section.size for section in sections) + filled, int(code[1], 16)
-    if found != total:
-        sys.exit(f"cannot read {path}: its .text has {total} bytes, but the sections in it have {found}")
-    return [section for section in sections if section.size], Path(output[1])
+    return sections, filled
 
 
 def check_needed(path, sections):
@@ -60,19 +70,22 @@ def check_needed(path, sections):
             sys.exit(f"{path} does not show {symbol}, which is in every build")
 
 
+def division(section):
+    return {match[0] for name in (section.name, *section.symbols) for match in DIVISION.finditer(name)}
+
+
 def unconfirmed(section):
-    names = {*section.symbols, section.name.rpartition(".")[2]}
-    return sorted(names & DIVISION) or ([section.name] if CRATE in section.name + section.file else [])
+    return division(section) or ({section.name} if CRATE in section.name + section.file else set())
 
 
 def check(path, binary):
-    sections, output = linked_code(path)
+    sections, others, output = linked_code(path)
     check_needed(path, sections)
     if not output.is_file() or output.read_bytes() != binary.read_bytes():
         sys.exit(f"{path} is for another binary: {output}")
-    found = sorted({name for section in sections for name in unconfirmed(section)})
+    found = set().union(*map(unconfirmed, sections), *map(division, others))
     if found:
-        sys.exit(f"the binary has {CRATE} code whose license is not confirmed: {', '.join(found)}")
+        sys.exit(f"the binary has 128-bit division or {CRATE} code whose license is not confirmed: {', '.join(sorted(found))}")
     say(f"{path}: ok, {len(sections)} sections of code and none from {CRATE}")
 
 

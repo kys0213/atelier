@@ -670,7 +670,7 @@ class LinkMap(ReleaseTest):
         line = f"{start}0x{address:016x} {size:#10x} {file}\n"
         return line + (f"{'':16}0x{address:016x}{'':16}{symbol}\n" if symbol else "")
 
-    def link_map(self, *linked, discarded=(), total=None):
+    def link_map(self, *linked, discarded=(), other="", total=None):
         self.output = self.repo / self.DEPS / "atelier-b9a5"
         self.output.parent.mkdir(parents=True, exist_ok=True)
         self.output.write_text("binary")
@@ -689,6 +689,7 @@ class LinkMap(ReleaseTest):
             f"\n.text           0x0000000000001000 {total:#10x}\n *(.text.unlikely .text.*_unlikely .text.unlikely.*)\n",
             *(self.section(*entry) for entry in linked),
             " *fill*         0x0000000000001800        0x7 \n *(.gnu.warning)\n",
+            other,
             "\n.comment        0x0000000000000000       0x3d\n *(.comment)\n",
             self.section(".comment", 0x2D, self.BUILTINS.format(1)),
             f"\n/DISCARD/\n *(.note.GNU-stack)\nOUTPUT({self.output} elf64-x86-64)\n",
@@ -712,6 +713,36 @@ class LinkMap(ReleaseTest):
                 for entry in ((f".text.{name}", 0x71, file, name), (f".text.{name}", 0x71, file), (".text", 0x71, file, name)):
                     with self.subTest(entry):
                         self.fails(name, *self.check(self.link_map(*self.NEEDED, entry)))
+
+    def test_rejects_other_names_of_the_division_code(self):
+        libgcc = "/usr/lib/gcc/x86_64-linux-gnu/14/libgcc.a(_udivmodti4.o)"
+        for name, *entry in (
+            ("__udivti3", ".text.__udivti3.llvm.12", 0x71, self.OBJECT),
+            ("u128_div_rem", ".text.u128_div_rem", 0xE7, self.OBJECT),
+            ("__udivti3", ".text", 0x71, self.OBJECT, "__udivti3@@V"),
+            ("__udivmodti4", ".text", 0x71, libgcc, "__udivmodti4"),
+            ("__divmodti4", ".text", 0x71, libgcc, "__divmodti4"),
+            ("__udivti3", ".text.my__udivti3_helper", 0x71, self.OBJECT),
+        ):
+            with self.subTest(entry):
+                self.fails(name, *self.check(self.link_map(*self.NEEDED, entry)))
+
+    def test_rejects_division_code_in_another_section_of_the_binary(self):
+        for header in ("mytext          0x0000000000003000", f".text_of_startup\n{'':16}0x0000000000003000"):
+            for entry in ((".mytext.__udivti3", 0x71, self.OBJECT), (".mytext", 0x71, self.OBJECT, "__udivti3")):
+                with self.subTest((header, entry)):
+                    other = f"\n{header}       0x71\n *(.mytext)\n{self.section(*entry, address=0x3000)}"
+                    self.fails("__udivti3", *self.check(self.link_map(*self.NEEDED, other=other)))
+
+    def test_accepts_names_in_sections_that_are_not_loaded(self):
+        entry = self.section(".debug.__udivti3", 0x71, self.OBJECT, address=0x40)
+        other = f"\n.debug          0x0000000000000000       0xb1\n *(.debug)\n{entry}"
+        self.passes(*self.check(self.link_map(*self.NEEDED, other=other)))
+
+    def test_accepts_empty_sections_with_a_name_of_the_division_code(self):
+        entry = self.section(".data.__udivti3", 0, self.OBJECT, address=0x3000)
+        other = f"\n.data           0x0000000000003000       0x10\n *(.data)\n{entry}"
+        self.passes(*self.check(self.link_map(*self.NEEDED, (".text.__udivti3", 0, self.OBJECT), other=other)))
 
     def test_rejects_a_map_without_the_path_of_the_output(self):
         text = self.link_map(*self.NEEDED)
