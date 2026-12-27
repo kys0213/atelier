@@ -45,7 +45,7 @@ impl Clock for FakeClock {
 
 type Read<'a> = Box<dyn Fn(&str, &ScanContext) -> Result<Scan, Failure> + 'a>;
 
-type Mark<'a> = Box<dyn Fn(&ScanContext) -> Result<Option<Value>, Failure> + 'a>;
+type Mark<'a> = Box<dyn Fn(&str, &ScanContext) -> Result<Option<Value>, Failure> + 'a>;
 
 struct FakeRule<'a> {
     rule: Rule,
@@ -67,7 +67,7 @@ impl<'a> FakeRule<'a> {
             units: units.to_vec(),
             needs_baseline: false,
             read: Box::new(read),
-            mark: Box::new(|_| unreachable!("a round does not mark baselines")),
+            mark: Box::new(|_, _| unreachable!("a round does not mark baselines")),
             asked: RefCell::default(),
             memos: RefCell::default(),
         }
@@ -100,7 +100,7 @@ impl CheckRule for FakeRule<'_> {
 
     fn baseline(&self, unit: &str, context: &ScanContext) -> Result<Seen, Failure> {
         self.asked.borrow_mut().push(unit.to_string());
-        let memo = (self.mark)(context)?;
+        let memo = (self.mark)(unit, context)?;
         Ok(Seen { memo, amount: None })
     }
 
@@ -719,6 +719,53 @@ fn a_panic_in_a_baseline_fails_its_unit_and_marks_the_others() {
     assert_eq!(at(&document, OTHER)["memo"], json!({"floor": "7"}));
 }
 
+#[test]
+fn units_that_are_always_slow_do_not_keep_the_others_from_a_baseline() {
+    for run_between in [false, true] {
+        let fx = Fixture::new();
+        let units = ["example-org/a", "example-org/b", "example-org/c", OTHER];
+        let mut rule = marking(&units, |_| unreachable!());
+        rule.mark = Box::new(|unit, context| {
+            let needed = if units[..2].contains(&unit) { 60 } else { 8 };
+            let limit = context.deadline.remaining().unwrap().as_secs().min(20);
+            fx.clock.advance(needed.min(limit));
+            if needed > limit {
+                return Err(failure("timeout"));
+            }
+            Ok(Some(json!({"floor": "7"})))
+        });
+        for _ in 0..3 {
+            fx.runner(&[&rule]).baseline().result.unwrap();
+            if run_between {
+                fx.run(&rule).result.unwrap();
+            }
+        }
+        let document = fx.json();
+        let marked = units.map(|unit| at(&document, unit)["baseline"] != Value::Null);
+        assert_eq!(marked, [false, false, true, true], "{run_between}");
+    }
+}
+
+#[test]
+fn a_unit_without_a_baseline_does_not_count_as_the_first_one_read() {
+    let fx = Fixture::new();
+    fx.write(
+        &json!({"schema": 1, "scopes": {"new.issue":
+            {OTHER: {"baseline": {"at": NOW - DAY}}}}})
+        .to_string(),
+    );
+    let mut rule = FakeRule::new(&[APP, OTHER], |_, _| {
+        fx.clock.advance(45);
+        Err(failure("timeout"))
+    });
+    rule.needs_baseline = true;
+    assert_eq!(fx.finish(&rule).0, 5);
+    let document = fx.json();
+    assert_eq!(at(&document, APP)["fail"]["code"], "baseline_required");
+    assert_eq!(at(&document, OTHER)["fail"]["code"], "timeout");
+    assert_ne!(at(&document, OTHER)["gen"], 0);
+}
+
 /// Panics outside the reading of a unit.
 struct PanicsBetweenUnits;
 
@@ -769,7 +816,7 @@ fn marking<'a>(
 ) -> FakeRule<'a> {
     let mut rule = FakeRule::new(units, |_, _| holds(&[]));
     rule.needs_baseline = true;
-    rule.mark = Box::new(mark);
+    rule.mark = Box::new(move |_, context| mark(context));
     rule
 }
 

@@ -7,6 +7,8 @@ use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 pub(super) const LEASE: u64 = 60 * 60;
+/// The code of a unit that was not tried because the time ended.
+pub(super) const OUT_OF_TIME: &str = "budget_exhausted";
 const KEEP_DONE: u64 = 30 * 24 * 60 * 60;
 const KEEP_OPEN: u64 = 24 * 60 * 60;
 
@@ -97,6 +99,9 @@ pub enum Outcome {
     Failed(Failure),
     /// Never tried. The scope keeps its turn in the next round.
     NotTried(Failure),
+    /// Not tried before its baseline is marked. The scope keeps its turn in the
+    /// next baseline.
+    NoBaseline(Failure),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,9 +196,11 @@ impl Ledger {
             let outcome = outcomes.remove(&before.id);
             let code = match &outcome {
                 Some(Outcome::Complete(_)) => None,
-                Some(Outcome::Failed(failure) | Outcome::NotTried(failure)) => {
-                    Some(failure.code.clone())
-                }
+                Some(
+                    Outcome::Failed(failure)
+                    | Outcome::NotTried(failure)
+                    | Outcome::NoBaseline(failure),
+                ) => Some(failure.code.clone()),
                 None => Some("unknown".to_string()),
             };
             let mut scope = self.scopes.known.get_mut(&before.id);
@@ -201,7 +208,7 @@ impl Ledger {
                 .as_mut()
                 .filter(|scope| ticket.gen > scope.gen && before.baseline == scope.baseline);
             if let (Some(scope), Some(outcome)) = (current, outcome) {
-                if !matches!(outcome, Outcome::NotTried(_)) {
+                if matches!(outcome, Outcome::Complete(_) | Outcome::Failed(_)) {
                     scope.gen = ticket.gen;
                 }
                 added += scope.apply(outcome, now);
@@ -264,6 +271,15 @@ impl Ledger {
         Ok(BaselineMark::Marked)
     }
 
+    /// Puts a scope whose baseline could not be read behind the others.
+    pub fn pass_turn(&mut self, ticket: &Ticket, id: &ScopeId) -> Result<(), UnknownRound> {
+        self.expect_open(ticket)?;
+        if let Some(scope) = self.scopes.known.get_mut(id) {
+            scope.gen = scope.gen.max(ticket.gen);
+        }
+        Ok(())
+    }
+
     /// Ends a round that only marked baselines.
     pub fn finish_baseline(&mut self, ticket: &Ticket) -> Result<(), UnknownRound> {
         self.expect_open(ticket)?;
@@ -317,7 +333,9 @@ impl Scope {
     /// Returns the number of items not seen before.
     fn apply(&mut self, outcome: Outcome, now: u64) -> usize {
         match outcome {
-            Outcome::Failed(failure) | Outcome::NotTried(failure) => {
+            Outcome::Failed(failure)
+            | Outcome::NotTried(failure)
+            | Outcome::NoBaseline(failure) => {
                 self.record_failure(failure, now);
                 0
             }
@@ -338,7 +356,7 @@ impl Scope {
             extra: Map::new(),
         });
         fail.count = fail.count.saturating_add(1);
-        if failure.class == Class::Fix {
+        if failure.class == Class::Fix || fail.code == OUT_OF_TIME {
             fail.code = failure.code;
             fail.class = RecordedClass::Known(failure.class);
         }

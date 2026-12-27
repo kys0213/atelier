@@ -269,11 +269,13 @@ fn a_second_baseline_keeps_an_issue_opened_since_the_first() {
         first.stdout,
         "new.issue Example-Org/App: 지금 있는 것을 확인한 것으로 표시했습니다 (기준 번호 10, 열린 이슈 1건)\n"
     );
+    let next = "`atelier check preview intake`";
+    assert!(first.stderr.contains(next), "{}", first.stderr);
 
     home.lists(APP, "all", &[issue(APP, 11), issue(APP, 10)]);
     home.lists(APP, "open", &[issue(APP, 11), issue(APP, 10)]);
     let second = home.run(&["baseline", "intake"]);
-    assert_eq!((second.code, second.stderr.as_str()), (0, ""));
+    assert_eq!(second.code, 0);
     assert_eq!(
         second.stdout,
         "new.issue Example-Org/App: 이미 표시되어 있습니다 (기준 번호 10)\n"
@@ -340,7 +342,8 @@ fn work_forgotten_with_its_repo_is_told_once() {
         let line = "new.issue example-org/app (대기 1건, 받아 간 뒤 완료하지 않은 건 1건)";
         assert!(told.stderr.contains(line), "{}", told.stderr);
         assert!(!told.stderr.contains("TITLE"));
-        assert_eq!(home.run(&[command, "intake"]).stderr, "");
+        let again = home.run(&[command, "intake"]).stderr;
+        assert!(!again.contains("example-org/app"), "{again}");
     }
 }
 
@@ -689,7 +692,9 @@ fn a_new_ledger_is_announced_and_a_baseline_says_what_that_can_hide() {
         baseline.stderr
     );
     assert!(baseline.stderr.contains(hidden));
-    assert_eq!(home.run(&["baseline", "intake"]).stderr, "");
+    let again = home.run(&["baseline", "intake"]).stderr;
+    assert_eq!(again.lines().count(), 1, "{again}");
+    assert!(again.contains("`atelier check preview intake`"));
 
     fs::remove_file(home.ledger_path()).unwrap();
     let run = home.run(&["run", "intake"]);

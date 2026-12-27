@@ -253,6 +253,26 @@ fn every_unit_gets_its_turn_when_a_round_can_only_read_one() {
 }
 
 #[test]
+fn a_real_failure_is_not_hidden_by_the_time_that_ended_before() {
+    let timeout = || failed("timeout", Class::Transient);
+    let later = || failed("a_later_code", Class::Fix);
+    for (outcomes, code, class) in [
+        ([not_tried(), timeout()], "timeout", "transient"),
+        ([timeout(), not_tried()], "timeout", "transient"),
+        ([not_tried(), later()], "a_later_code", "fix"),
+        ([later(), not_tried()], "a_later_code", "fix"),
+        ([not_tried(), not_tried()], "budget_exhausted", "transient"),
+    ] {
+        let mut ledger = load(json!({"schema": 1}), NOW);
+        for (outcome, now) in outcomes.into_iter().zip([NOW, NOW + HOUR]) {
+            round(&mut ledger, outcome, now);
+        }
+        let fail = json!({"code": code, "class": class, "since": NOW, "count": 2});
+        assert_eq!(at(&json_of(&ledger), APP)["fail"], fail);
+    }
+}
+
+#[test]
 fn a_round_that_did_not_try_a_unit_outdates_nothing() {
     let start = with_items(json!({"k": item(json!({"state": "pending"}))}));
 

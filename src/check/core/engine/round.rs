@@ -1,7 +1,7 @@
 use super::ledger::{Ledger, ScopeId};
 use super::transitions::{
     BaselineMark, Class, CommitReport, Failure, Forgotten, Outcome, Ticket, TicketScope,
-    UnknownRound,
+    UnknownRound, OUT_OF_TIME,
 };
 use crate::check::core::rules::{CheckRule, ScanContext, Seen};
 use crate::shared::clock::{Clock, Deadline};
@@ -122,8 +122,12 @@ impl Runner<'_> {
                         BaselineRead::AlreadyMarked(memo) => {
                             Ok((BaselineMark::AlreadyMarked, memo))
                         }
-                        BaselineRead::Failed(failure) => Err(failure),
-                        BaselineRead::Read(seen) => {
+                        BaselineRead::Tried(Attempt::NotTried(failure)) => Err(failure),
+                        BaselineRead::Tried(Attempt::Failed(failure)) => {
+                            ledger.pass_turn(ticket, &scope)?;
+                            Err(failure)
+                        }
+                        BaselineRead::Tried(Attempt::Read(seen)) => {
                             let mark = ledger.mark_baseline(ticket, &scope, seen.memo, now)?;
                             amount = seen.amount.filter(|_| mark == BaselineMark::Marked);
                             Ok((mark, ledger.memo(&scope).cloned()))
@@ -190,18 +194,17 @@ impl Runner<'_> {
 
     fn read_baselines(&self, ticket: &Ticket) -> Vec<(ScopeId, BaselineRead)> {
         let deadline = Deadline::after(BUDGET, self.clock);
+        let mut had_all_the_time = true;
         let scopes = ticket.scopes().iter();
         let needing = scopes.filter(|scope| self.rule_of(scope).needs_baseline());
         let read = needing.map(|scope| {
             let read = if scope.has_baseline() {
                 BaselineRead::AlreadyMarked(scope.memo().cloned())
             } else {
-                self.context(&deadline)
-                    .and_then(|context| {
-                        let rule = self.rule_of(scope);
-                        unless_it_panics(|| rule.baseline(scope.id().unit(), &context))?
-                    })
-                    .map_or_else(BaselineRead::Failed, BaselineRead::Read)
+                let rule = self.rule_of(scope);
+                BaselineRead::Tried(self.attempt(&deadline, &mut had_all_the_time, |context| {
+                    rule.baseline(scope.id().unit(), context)
+                }))
             };
             (scope.id().clone(), read)
         });
@@ -216,7 +219,7 @@ impl Runner<'_> {
 
     fn context<'a>(&self, deadline: &'a Deadline<'a>) -> Result<ScanContext<'a>, Failure> {
         if deadline.remaining().is_none() {
-            return Err(failure("budget_exhausted", Class::Transient));
+            return Err(failure(OUT_OF_TIME, Class::Transient));
         }
         Ok(ScanContext {
             now: self.clock.now(),
@@ -235,9 +238,6 @@ impl Runner<'_> {
         outcomes.collect()
     }
 
-    /// A scope that failed when the time ended keeps its turn, unless it
-    /// `had_all_the_time`: it would take the time of the others in every round.
-    /// A panic is never put down to the time.
     fn read_scope(
         &self,
         scope: &TicketScope,
@@ -246,19 +246,38 @@ impl Runner<'_> {
     ) -> Outcome {
         let rule = self.rule_of(scope);
         if rule.needs_baseline() && !scope.has_baseline() {
-            return Outcome::Failed(failure("baseline_required", Class::Fix));
+            return Outcome::NoBaseline(failure("baseline_required", Class::Fix));
         }
+        let attempt = self.attempt(deadline, had_all_the_time, |context| {
+            rule.scan(scope.id().unit(), scope.memo(), context)
+        });
+        match attempt {
+            Attempt::Read(scan) => Outcome::Complete(scan),
+            Attempt::Failed(failure) => Outcome::Failed(failure),
+            Attempt::NotTried(failure) => Outcome::NotTried(failure),
+        }
+    }
+
+    /// A unit that failed when the time ended keeps its turn, unless it
+    /// `had_all_the_time`: it would take the time of the others in every round.
+    /// A panic is never put down to the time.
+    fn attempt<T>(
+        &self,
+        deadline: &Deadline,
+        had_all_the_time: &mut bool,
+        ask: impl FnOnce(&ScanContext) -> Result<T, Failure>,
+    ) -> Attempt<T> {
         let context = match self.context(deadline) {
             Ok(context) => context,
-            Err(failure) => return Outcome::NotTried(failure),
+            Err(failure) => return Attempt::NotTried(failure),
         };
         let was_first = std::mem::replace(had_all_the_time, false);
-        match unless_it_panics(|| rule.scan(scope.id().unit(), scope.memo(), &context)) {
-            Err(Panicked) => Outcome::Failed(Panicked.into()),
-            Ok(Ok(scan)) => Outcome::Complete(scan),
+        match unless_it_panics(|| ask(&context)) {
+            Err(Panicked) => Attempt::Failed(Panicked.into()),
+            Ok(Ok(read)) => Attempt::Read(read),
             Ok(Err(failure)) => match self.context(deadline) {
-                Err(out_of_time) if !was_first => Outcome::NotTried(out_of_time),
-                _ => Outcome::Failed(failure),
+                Err(out_of_time) if !was_first => Attempt::NotTried(out_of_time),
+                _ => Attempt::Failed(failure),
             },
         }
     }
@@ -292,8 +311,14 @@ impl Runner<'_> {
 
 enum BaselineRead {
     AlreadyMarked(Option<Value>),
-    Read(Seen),
+    Tried(Attempt<Seen>),
+}
+
+enum Attempt<T> {
+    Read(T),
     Failed(Failure),
+    /// The unit keeps its turn in the next round.
+    NotTried(Failure),
 }
 
 /// A mistake in reading one unit, which text from outside can set off, does not

@@ -223,5 +223,9 @@ fn baseline(session: &Session, output: &mut Output) -> Exit {
         let amount: String = amount.collect();
         output.answer(&format!("{}: {done} ({seen}{amount})\n", unit.label));
     }
+    output.say(&format!(
+        "다음 `run`의 결과는 `atelier check preview {}`로 미리 볼 수 있습니다",
+        session.checks.job.name()
+    ));
     exit
 }
