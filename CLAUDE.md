@@ -28,7 +28,7 @@
 
 ## 코드 품질 게이트
 
-lint, format, test 가 실패하면 변경한 부분이 아니더라도 고친 뒤 push 합니다. 실행할 명령은 README 의 검사 절에 있습니다. `Cargo.lock` 이 바뀌면 `python3 scripts/third-party-licenses.py` 로 고지를 다시 만듭니다.
+lint, format, test 가 실패하면 변경한 부분이 아니더라도 고친 뒤 push 합니다. 실행할 명령은 README 의 검사 절에 있습니다. `Cargo.lock` 이 바뀌면 `python3 scripts/third-party-licenses.py` 로 고지를 다시 만듭니다. `rust-toolchain.toml` 의 버전이 바뀌면 `LICENSES/rust-<버전>/` 도 새 버전의 원문으로 다시 모읍니다: Rust 저장소의 그 태그에서 musl 버전은 `src/ci/docker/scripts/musl-toolchain.sh`, LLVM 은 `src/llvm-project`, crate 는 `library/Cargo.lock` 에 있고, `COPYRIGHT-library.html` 에 없는 것만 넣습니다.
 
 ## PR 과 커밋
 

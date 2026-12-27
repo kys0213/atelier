@@ -2,9 +2,9 @@
 
 atelier is released under the MIT License (see `LICENSE`). It contains material from the works below.
 
-## Rust crates
+## Rust crates, standard library and C runtime
 
-See `THIRD-PARTY-LICENSES.md`.
+See `THIRD-PARTY-LICENSES.md`. It covers what goes into the released binary.
 
 ## Google Style Guides
 
