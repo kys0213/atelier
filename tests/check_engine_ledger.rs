@@ -74,8 +74,11 @@ fn an_issue_only_a_dropped_round_saw_is_left_for_the_next_round() {
             memo: Some(json!({"cursor": cursor})),
         })
     };
-    let newer_rounds = [(read(&[], 4), 1), (failed("network", Class::Transient), 5)];
-    for (outcome, exit) in newer_rounds {
+    let newer_rounds = [
+        (read(&[], 4), 1, vec![]),
+        (failed("network", Class::Transient), 5, vec!["network"]),
+    ];
+    for (outcome, exit, left) in newer_rounds {
         let mut ledger = with_items(json!({}));
         round(&mut ledger, read(&[], 4), NOW);
         let older = ledger.begin(&[scope(APP)], NOW);
@@ -83,8 +86,11 @@ fn an_issue_only_a_dropped_round_saw_is_left_for_the_next_round() {
         commit(&mut ledger, &newer, outcome, NOW);
         let applied = at(&json_of(&ledger), APP).clone();
 
-        let dropped = commit(&mut ledger, &older, read(&["issue-5"], 5), NOW);
-        assert_eq!(Exit::of_round(&dropped).code(), exit);
+        let outcomes = BTreeMap::from([(scope(APP), read(&["issue-5"], 5))]);
+        let dropped = ledger.commit(&older, outcomes, NOW).unwrap();
+        assert_eq!(Exit::of_round(&dropped.verdict).code(), exit);
+        let codes = dropped.failures.iter().map(|failure| &failure.code);
+        assert_eq!(codes.collect::<Vec<_>>(), left);
         let document = json_of(&ledger);
         assert_eq!(at(&document, APP), &applied);
         assert_eq!(
