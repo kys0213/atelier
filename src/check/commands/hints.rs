@@ -25,7 +25,7 @@ pub fn hint(code: &str, job: Job, unit: &str) -> String {
                 "열린 이슈가 1,000건을 넘는 저장소는 1.0에서는 지원하지 않습니다. 점검 목록에서 빼려면 `atelier config set repos $(atelier config get repos | grep -vixF '{unit}')`를, 저장소가 이것 하나뿐이면 `atelier config set repos --unset`을 실행하세요"
             )
         }
-        "internal_error" => "atelier의 결함입니다. 저장소 이름과 `atelier --version`에 나오는 버전을 https://github.com/kys0213/atelier/issues 에 알려 주세요",
+        "internal_error" => "atelier의 결함입니다. `atelier --version`에 나오는 버전과 표준 오류에 나온 소스의 위치만 https://github.com/kys0213/atelier/issues 에 적어 주세요. 누구나 볼 수 있으니 저장소 이름과 이슈의 글은 적지 마세요",
         "budget_exhausted" => "시간이 모자라 읽지 못했습니다. 다시 실행하면 이어서 읽습니다",
         "baseline_required" => {
             return format!(
