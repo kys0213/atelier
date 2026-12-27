@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Made-up tokens in deleted kanban tests that check secret masking"
+paths = ['''^cli/tests/kanban_(ledger|wait)\.rs$''']
