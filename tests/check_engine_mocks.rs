@@ -16,10 +16,7 @@ pub const DAY: u64 = 24 * HOUR;
 pub const APP: &str = "example-org/app";
 
 pub fn scope(unit: &str) -> ScopeId {
-    ScopeId {
-        rule: Rule::NewIssue,
-        unit: unit.to_string(),
-    }
+    ScopeId::new(Rule::NewIssue, unit)
 }
 
 pub fn object(value: Value) -> Map<String, Value> {
@@ -69,6 +66,7 @@ pub fn not_tried() -> Outcome {
 pub fn commit(ledger: &mut Ledger, ticket: &Ticket, outcome: Outcome, now: u64) -> Verdict {
     ledger
         .commit(ticket, BTreeMap::from([(scope(APP), outcome)]), now)
+        .unwrap()
         .verdict
 }
 
@@ -106,13 +104,18 @@ pub const NOT_RECORDS: [&str; 7] = [
     "memo",
 ];
 
+/// Numbers that neither `u64` nor `f64` can hold, as serde_json writes them.
+pub const NUMBERS: &str = "18446744073709551616,-123456789012345678901234567890,1.50,\
+                           0.1234567890123456789012,1e+400,2.5e-7";
+
 pub fn plant(value: &mut Value, name: &str) {
     if let Value::Object(object) = value {
         for (name, child) in object.iter_mut() {
             plant(child, name);
         }
         if !NOT_RECORDS.contains(&name) {
-            object.insert("x_future".into(), json!({"nested": [1, {"a": null}]}));
+            let field = format!(r#"{{"nested": [1, {{"a": null}}, {NUMBERS}]}}"#);
+            object.insert("x_future".into(), serde_json::from_str(&field).unwrap());
         }
     }
 }

@@ -7,5 +7,6 @@ mod transitions;
 pub use handout::{Due, DueItem};
 pub use ledger::{AckResult, Ledger, ScopeId};
 pub use transitions::{
-    BaselineMark, Class, CommitReport, Failure, Found, Outcome, Scan, Ticket, TicketScope, Verdict,
+    BaselineMark, Class, CommitReport, Failure, Found, Outcome, Scan, Ticket, TicketScope,
+    UnknownRound, Verdict,
 };

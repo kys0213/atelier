@@ -18,7 +18,7 @@ clap = { version = "4", features = ["derive"] }
 env_logger = "0.11"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
 sha2 = "0.10"
 
 [dev-dependencies]
@@ -29,14 +29,3 @@ tempfile = "3"
 [profile.release]
 lto = true
 strip = true
-
-[package.metadata.ci]
-features = []
-
-[[package.metadata.ci.targets]]
-os = "ubuntu-latest"
-artifact-suffix = "linux-x86_64"
-
-[[package.metadata.ci.targets]]
-os = "macos-latest"
-artifact-suffix = "darwin-aarch64"

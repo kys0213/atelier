@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Generate THIRD-PARTY-LICENSES.md from Cargo.lock and the pinned toolchain, or verify it with --check."""
+import hashlib
 import html
 import json
 import re
@@ -118,6 +119,19 @@ def license_ids(text):
     return sorted({name for e in expressions for name in re.split(r"[()\s]+|\b(?:AND|OR|WITH)\b", e) if name})
 
 
+def recorded_text(path, source, sha256):
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != sha256:
+        sys.exit(f"{path} is not the text recorded from {source}")
+    return normalized(data.decode("utf-8"))
+
+
+def require(record, keys, owner):
+    for key in keys:
+        if not record.get(key):
+            sys.exit(f"components.json has no {key} for {owner}")
+
+
 def toolchain_components(version, licenses=ROOT / "LICENSES"):
     """Read the parts of the toolchain that COPYRIGHT-library.html leaves out."""
     folder = licenses / f"rust-{version}"
@@ -128,14 +142,22 @@ def toolchain_components(version, licenses=ROOT / "LICENSES"):
         )
     components = json.loads((folder / "components.json").read_text(encoding="utf-8"))
     listed = {f"{c['name']}-{c['version']}" for c in components}
-    present = {f.relative_to(folder).parts[0] for f in folder.rglob("*") if f.is_file()} - {"components.json"}
+    present = {f.name for f in folder.iterdir()} - {"components.json", ".DS_Store"}
     if listed != present:
         sys.exit(f"components.json and the notices in {folder} differ: {', '.join(sorted(listed ^ present))}")
     for component in components:
+        owner = f"{component['name']} {component['version']}"
+        require(component, ("source", "files"), owner)
         home = folder / f"{component['name']}-{component['version']}"
-        files = sorted(f for f in home.rglob("*") if f.is_file())
-        texts = [(f.relative_to(home).as_posix(), normalized(f.read_text(encoding="utf-8"))) for f in files]
-        yield component, texts
+        recorded = component["files"]
+        for file, record in recorded.items():
+            require(record, ("source", "sha256"), f"{owner} {file}")
+        present = {f.relative_to(home).as_posix() for f in home.rglob("*") if f.is_file() and f.name != ".DS_Store"}
+        if present - recorded.keys():
+            sys.exit(f"{home} has files that are not in components.json: {', '.join(sorted(present - recorded.keys()))}")
+        if recorded.keys() - present:
+            sys.exit(f"{home} has files missing: {', '.join(sorted(recorded.keys() - present))}")
+        yield component, [(file, recorded_text(home / file, **recorded[file])) for file in sorted(recorded)]
 
 
 def render():

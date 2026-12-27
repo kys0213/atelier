@@ -1,9 +1,10 @@
 use crate::config::commands::{ConfigError, ConfigService};
 use crate::config::core::key::Key;
-use crate::config::core::settings::{Setting, Settings, SCHEMA};
-use crate::shared::store::AtelierHome;
+use crate::config::core::settings::{Problem, Setting, Settings, SCHEMA};
+use crate::shared::store::{AtelierHome, StoreError};
 use clap::{CommandFactory as _, Parser, Subcommand};
 use std::io::{self, Write as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
 const OK: i32 = 0;
@@ -73,21 +74,70 @@ pub fn run(cli: Cli) -> i32 {
             return USAGE;
         }
     }
-    let service = AtelierHome::new(std::env::var_os("HOME"))
-        .map(|home| ConfigService::new(home.document("config.json", SCHEMA)))
-        .map_err(ConfigError::from);
-    match service.and_then(|service| execute(&service, cli.command)) {
+    let home = match AtelierHome::new(std::env::var_os("HOME")) {
+        Ok(home) => home,
+        Err(error) => {
+            say(&store_error_line(&error));
+            return BAD_CONFIG;
+        }
+    };
+    let service = ConfigService::new(home.document("config.json", SCHEMA));
+    match execute(&service, cli.command) {
         Ok(code) => code,
         Err(error) => {
-            say(&format!("오류: {error}"));
+            for line in error_lines(&error, service.path()) {
+                say(&line);
+            }
             BAD_CONFIG
         }
     }
 }
 
+fn error_lines(error: &ConfigError, file: &Path) -> Vec<String> {
+    match error {
+        ConfigError::Store(error) => vec![store_error_line(error)],
+        ConfigError::Invalid(problems) => problems
+            .iter()
+            .map(|problem| format!("오류: {}", in_file(problem, file)))
+            .collect(),
+        ConfigError::Refused(refusal) => {
+            let added = refusal.added.iter().map(|problem| match problem {
+                Problem::NotAnObject { .. } => format!("오류: {}", in_file(problem, file)),
+                Problem::BadValue { .. } | Problem::Overlap { .. } => format!("오류: {problem}"),
+            });
+            let hints = refusal.fix_first.iter().map(|([first, second], rule)| {
+                format!(
+                    "이미 겹친 점검부터 고치세요: {}와 {} 가운데 하나에서 {}를 빼고 다시 실행하세요",
+                    Key::Checks(*first).name(),
+                    Key::Checks(*second).name(),
+                    rule.name()
+                )
+            });
+            added.chain(hints).collect()
+        }
+    }
+}
+
+/// Scripts look for these names to tell that trying again is enough.
+fn store_error_line(error: &StoreError) -> String {
+    match error {
+        StoreError::LockBusy { .. } => format!("오류[lock_busy]: {error}"),
+        StoreError::FileChanged { .. } => format!("오류[file_changed]: {error}"),
+        _ => format!("오류: {error}"),
+    }
+}
+
+fn in_file(problem: &Problem, file: &Path) -> String {
+    format!("{}: {problem}", file.display())
+}
+
 fn execute(service: &ConfigService, command: Commands) -> Result<i32, ConfigError> {
     match command {
         Commands::Get { key } => match service.settings()?.get(key) {
+            Some(setting) if matches!(key, Key::Checks(_)) => {
+                let names = setting.values().iter().map(|name| escape_unprintable(name));
+                Ok(print(&lines(&names.collect::<Vec<_>>())))
+            }
             Some(setting) => Ok(print(&lines(setting.values()))),
             None => {
                 let name = key.name();
@@ -98,18 +148,34 @@ fn execute(service: &ConfigService, command: Commands) -> Result<i32, ConfigErro
             }
         },
         Commands::Set { key, values, .. } => {
-            service.set(key, &values)?;
+            let name = key.name();
+            let updated = service.set(key, &values)?;
             for path in values.iter().filter(|_| key.is_path()) {
-                if !Path::new(path).is_file() {
-                    say(&format!("경고: {path}: 파일이 없습니다"));
+                if let Some(reason) = cannot_run(path) {
+                    say(&format!("경고: {path:?}: {reason}"));
                 }
+            }
+            for check in updated.value.forgotten {
+                say(&format!("경고: {name}: 모르는 점검 {check:?}도 지웠습니다"));
+            }
+            for problem in updated.value.remaining {
+                let problem = in_file(&problem, service.path());
+                say(&format!("경고: 아직 고쳐야 할 오류가 있습니다: {problem}"));
+            }
+            if let Some(error) = updated.unsynced {
+                say(&format!(
+                    "경고: 저장했지만 디스크까지 내려갔는지 확인하지 못했습니다 ({error})"
+                ));
+            }
+            if let Some(path) = updated.created {
+                say(&format!("새 설정 파일을 만들었습니다: {}", path.display()));
             }
             let done = if values.is_empty() {
                 "지웠습니다"
             } else {
                 "저장했습니다"
             };
-            say(&format!("{}: {done}", key.name()));
+            say(&format!("{name}: {done}"));
             Ok(OK)
         }
         Commands::List => {
@@ -126,9 +192,35 @@ fn describe(settings: &Settings, key: Key) -> String {
     let name = key.name();
     match settings.get(key) {
         None => format!("{name} = (없음)"),
-        Some(Setting::Stored(values)) => format!("{name} = {}", values.join(" ")),
+        Some(Setting::Stored(values)) => {
+            format!("{name} = {}", escape_unprintable(&values.join(" ")))
+        }
         Some(Setting::Default(values)) => format!("{name} = {} (기본값)", values.join(" ")),
     }
+}
+
+fn cannot_run(path: &str) -> Option<&'static str> {
+    match std::fs::metadata(path) {
+        Ok(file) if !file.is_file() => Some("파일이 아닙니다"),
+        Ok(file) if file.permissions().mode() & 0o111 == 0 => Some("실행 권한이 없습니다"),
+        Ok(_) => None,
+        Err(_) => Some("파일이 없습니다"),
+    }
+}
+
+/// Shows characters that would move the cursor or reorder the text as `\u{…}`.
+fn escape_unprintable(text: &str) -> String {
+    let mut shown = String::new();
+    for c in text.chars() {
+        let hidden = c.is_control()
+            || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        if hidden {
+            shown.extend(c.escape_unicode());
+        } else {
+            shown.push(c);
+        }
+    }
+    shown
 }
 
 fn lines(items: &[String]) -> String {
@@ -148,4 +240,19 @@ fn print(text: &str) -> i32 {
 
 fn say(message: &str) {
     let _ = writeln!(io::stderr(), "{message}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_failures_worth_another_try_are_named() {
+        let path = std::path::PathBuf::from("/x");
+        let busy = StoreError::LockBusy { path: path.clone() };
+        assert!(store_error_line(&busy).starts_with("오류[lock_busy]: "));
+        let changed = store_error_line(&StoreError::FileChanged { path });
+        assert!(changed.starts_with("오류[file_changed]: ") && changed.contains("다시 실행"));
+        assert!(store_error_line(&StoreError::Home).starts_with("오류: "));
+    }
 }

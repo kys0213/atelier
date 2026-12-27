@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 use tempfile::TempDir;
 
@@ -35,22 +36,34 @@ impl Fixture {
         self.folder().join("config.json")
     }
 
+    fn linked_to(target: &Path) -> Self {
+        let fx = Self::new();
+        fs::create_dir(fx.folder()).unwrap();
+        symlink(target, fx.path()).unwrap();
+        fx
+    }
+
     fn document(&self) -> Document {
-        AtelierHome::new(Some(self.home.path().into()))
-            .unwrap()
-            .document("config.json", 1)
+        document_in(self.home.path())
     }
 
     fn put(&self, key: &str, value: &str) -> Result<(), StoreError> {
-        self.document().update(SHORT, |document| {
+        let insert = |document: &mut Map<String, Value>| {
             document.insert(key.into(), value.into());
             Ok(())
-        })
+        };
+        self.document().update(SHORT, insert).map(|_| ())
     }
 
     fn json(&self) -> Value {
         serde_json::from_slice(&fs::read(self.path()).unwrap()).unwrap()
     }
+}
+
+fn document_in(home: &Path) -> Document {
+    AtelierHome::new(Some(home.into()))
+        .unwrap()
+        .document("config.json", 1)
 }
 
 fn mode(path: &Path) -> u32 {
@@ -198,4 +211,263 @@ fn a_held_lock_times_out_and_a_released_one_does_not_block() {
 
     fx.put("account", "octocat").unwrap();
     assert_eq!(fx.json()["account"], "octocat");
+}
+
+const COUNTER_HOME: &str = "ATELIER_TEST_COUNTER_HOME";
+const COUNTS: u64 = 12;
+
+/// Body of the processes that `processes_sharing_a_file_lose_no_update` starts.
+#[test]
+fn count_in_the_given_home() {
+    let Some(home) = std::env::var_os(COUNTER_HOME) else {
+        return;
+    };
+    for _ in 0..COUNTS {
+        document_in(Path::new(&home))
+            .update(Duration::from_secs(20), |document| {
+                let count = document.get("count").and_then(Value::as_u64).unwrap_or(0);
+                document.insert("count".into(), (count + 1).into());
+                Ok::<_, StoreError>(())
+            })
+            .unwrap();
+    }
+}
+
+#[test]
+fn processes_sharing_a_file_lose_no_update() {
+    let shared = TempDir::new().unwrap();
+    let target = shared.path().join("dotfiles.json");
+    fs::write(&target, r#"{"schema":1}"#).unwrap();
+    let homes = [Fixture::linked_to(&target), Fixture::linked_to(&target)];
+
+    let mut children: Vec<_> = [&homes[0], &homes[1], &homes[0], &homes[1]]
+        .map(|fx| {
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "count_in_the_given_home"])
+                .env(COUNTER_HOME, fx.home.path())
+                .spawn()
+                .unwrap()
+        })
+        .into();
+    let mut last = 0;
+    while children
+        .iter_mut()
+        .any(|child| child.try_wait().unwrap().is_none())
+    {
+        let document = homes[0].document().read().unwrap().unwrap();
+        let count = document.get("count").and_then(Value::as_u64).unwrap_or(0);
+        assert!(count >= last, "{count} after {last}");
+        last = count;
+    }
+
+    for mut child in children {
+        assert!(child.wait().unwrap().success());
+    }
+    assert_eq!(homes[1].json()["count"], 4 * COUNTS);
+}
+
+#[test]
+fn a_link_moved_while_waiting_is_followed_to_its_new_target() {
+    let shared = TempDir::new().unwrap();
+    let [old, new] = ["old.json", "new.json"].map(|name| shared.path().join(name));
+    for target in [&old, &new] {
+        fs::write(target, r#"{"schema":1}"#).unwrap();
+    }
+    let fx = Fixture::linked_to(&old);
+
+    std::thread::scope(|scope| {
+        let mut waiting = None;
+        fx.document()
+            .update(SHORT, |_| {
+                waiting = Some(scope.spawn(|| {
+                    fx.document().update(Duration::from_secs(20), |document| {
+                        document.insert("account".into(), "octocat".into());
+                        Ok::<_, StoreError>(())
+                    })
+                }));
+                std::thread::sleep(SHORT);
+                fs::remove_file(fx.path()).unwrap();
+                symlink(&new, fx.path()).unwrap();
+                Ok::<_, StoreError>(())
+            })
+            .unwrap();
+        assert!(waiting.unwrap().join().unwrap().is_ok());
+    });
+
+    assert_eq!(fs::read_to_string(&old).unwrap(), r#"{"schema":1}"#);
+    assert_eq!(fx.json()["account"], "octocat");
+}
+
+#[test]
+fn a_target_folder_that_cannot_be_written_fails_without_a_change() {
+    let shared = TempDir::new().unwrap();
+    let target = shared.path().join("dotfiles.json");
+    fs::write(&target, r#"{"schema":1}"#).unwrap();
+    let fx = Fixture::linked_to(&target);
+
+    chmod(shared.path(), 0o500);
+    let result = fx.put("account", "octocat");
+    chmod(shared.path(), 0o700);
+
+    assert!(matches!(result, Err(StoreError::Io { .. })), "{result:?}");
+    assert_eq!(fs::read_to_string(&target).unwrap(), r#"{"schema":1}"#);
+}
+
+#[test]
+fn files_of_the_user_next_to_the_target_are_left_alone() {
+    let shared = TempDir::new().unwrap();
+    let target = shared.path().join("dotfiles.json");
+    fs::write(&target, r#"{"schema":1}"#).unwrap();
+    let mine = ["dotfiles.json.tmp", "dotfiles.json.lock", "dotfiles.lock"]
+        .map(|name| shared.path().join(name));
+    for path in &mine {
+        fs::write(path, "mine").unwrap();
+        chmod(path, 0o444);
+    }
+
+    Fixture::linked_to(&target)
+        .put("account", "octocat")
+        .unwrap();
+
+    for path in &mine {
+        assert_eq!(fs::read_to_string(path).unwrap(), "mine");
+        assert_eq!(mode(path), 0o444);
+    }
+}
+
+#[test]
+fn a_file_in_place_of_the_folder_is_left_alone() {
+    let fx = Fixture::new();
+    fs::write(fx.folder(), "mine").unwrap();
+    chmod(&fx.folder(), 0o644);
+
+    assert!(matches!(
+        fx.put("account", "octocat"),
+        Err(StoreError::Io { .. })
+    ));
+    assert_eq!(mode(&fx.folder()), 0o644);
+    assert_eq!(fs::read_to_string(fx.folder()).unwrap(), "mine");
+}
+
+#[test]
+fn numbers_this_version_does_not_know_keep_their_value() {
+    let numbers = "[123456789012345678901234567890, -98765432109876543210, \
+                   0.12345678901234567890123, 1.50, 18446744073709551615]";
+    let fx = Fixture::with_file(&format!(r#"{{"schema":1,"future":{{"n":{numbers}}}}}"#));
+
+    fx.put("account", "octocat").unwrap();
+
+    let written: String = fs::read_to_string(fx.path())
+        .unwrap()
+        .split_whitespace()
+        .collect();
+    let numbers = numbers.replace(' ', "");
+    assert!(written.contains(&numbers), "{written}");
+}
+
+#[test]
+fn a_saved_change_that_may_not_be_on_disk_is_a_success_that_says_so() {
+    let shared = TempDir::new().unwrap();
+    let target = shared.path().join("dotfiles.json");
+    fs::write(&target, r#"{"schema":1}"#).unwrap();
+    let fx = Fixture::linked_to(&target);
+    let update = |value: &str| {
+        fx.document().update(SHORT, |document| {
+            document.insert("account".into(), value.into());
+            Ok::<_, StoreError>(value.len())
+        })
+    };
+    assert!(update("hubot").unwrap().unsynced.is_none());
+
+    chmod(shared.path(), 0o300);
+    let updated = update("octocat");
+    chmod(shared.path(), 0o700);
+
+    let updated = updated.unwrap();
+    assert!(updated.unsynced.is_some());
+    assert_eq!(updated.value, 7);
+    assert_eq!(fx.json()["account"], "octocat");
+}
+
+/// Another program acts at the point between reading the file and writing it.
+fn put_while(fx: &Fixture, act: impl FnOnce()) -> Result<(), StoreError> {
+    let insert = |document: &mut Map<String, Value>| {
+        document.insert("account".into(), "octocat".into());
+        act();
+        Ok(())
+    };
+    fx.document().update(SHORT, insert).map(|_| ())
+}
+
+fn assert_refused(fx: &Fixture, result: Result<(), StoreError>) {
+    assert!(
+        matches!(result, Err(StoreError::FileChanged { .. })),
+        "{result:?}"
+    );
+    let names = fs::read_dir(fx.folder()).unwrap();
+    let names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    assert!(!names.into_iter().any(|name| name.ends_with(".tmp")));
+}
+
+#[test]
+fn a_file_that_appears_while_a_new_one_is_written_is_kept() {
+    let theirs = r#"{"schema":1,"repos":["example-org/app"]}"#;
+    let fx = Fixture::new();
+    let result = put_while(&fx, || fs::write(fx.path(), theirs).unwrap());
+    assert_refused(&fx, result);
+    assert_eq!(fs::read_to_string(fx.path()).unwrap(), theirs);
+
+    let fx = Fixture::new();
+    let result = put_while(&fx, || symlink("gone.json", fx.path()).unwrap());
+    assert_refused(&fx, result);
+    assert!(fx.path().is_symlink());
+}
+
+#[test]
+fn a_file_changed_after_it_was_read_is_kept() {
+    let theirs = r#"{"schema":1,"repos":["example-org/app"]}"#;
+    let fx = Fixture::with_file(r#"{"schema":1}"#);
+    let result = put_while(&fx, || fs::write(fx.path(), theirs).unwrap());
+    assert_refused(&fx, result);
+    assert_eq!(fs::read_to_string(fx.path()).unwrap(), theirs);
+
+    let fx = Fixture::with_file(r#"{"schema":1}"#);
+    let result = put_while(&fx, || fs::write(fx.path(), r#"{"schema": 1}"#).unwrap());
+    assert_refused(&fx, result);
+}
+
+#[test]
+fn a_file_replaced_by_a_link_after_it_was_read_stays_a_link() {
+    let same = r#"{"schema":1}"#;
+    let fx = Fixture::with_file(same);
+    let moved = fx.home.path().join("dotfiles.json");
+    let result = put_while(&fx, || {
+        fs::rename(fx.path(), &moved).unwrap();
+        symlink(&moved, fx.path()).unwrap();
+    });
+    assert_refused(&fx, result);
+    assert!(fx.path().is_symlink());
+    assert_eq!(fs::read_to_string(&moved).unwrap(), same);
+}
+
+#[test]
+fn a_file_that_disappears_after_it_was_read_is_not_written_again() {
+    let fx = Fixture::with_file(r#"{"schema":1}"#);
+    let result = put_while(&fx, || fs::remove_file(fx.path()).unwrap());
+    assert_refused(&fx, result);
+    assert!(!fx.path().exists());
+}
+
+#[test]
+fn only_a_first_write_reports_a_new_file() {
+    let fx = Fixture::new();
+    let update = |value: &str| {
+        let insert = |document: &mut Map<String, Value>| {
+            document.insert("account".into(), value.into());
+            Ok::<_, StoreError>(())
+        };
+        fx.document().update(SHORT, insert).unwrap().created
+    };
+    assert_eq!(update("octocat"), Some(fx.path()));
+    assert_eq!(update("hubot"), None);
 }

@@ -99,7 +99,7 @@ impl Key {
                 Key::Checks(_) => true,
             };
             if !valid {
-                return Err(format!("{value:?}: {}", self.expected()));
+                return Err(format!("{value:?}: {}", self.expected(value)));
             }
         }
         if self == Key::Repos {
@@ -112,8 +112,9 @@ impl Key {
         Ok(())
     }
 
-    fn expected(self) -> &'static str {
+    fn expected(self, value: &str) -> &'static str {
         match self {
+            Key::Repos if value.ends_with(".git") => "끝의 `.git`을 빼고 `owner/repo`로 적으세요",
             Key::Repos => "github.com 저장소를 `owner/repo` 형식으로 적으세요",
             Key::Account | Key::Bot(_) => "제어 문자가 없고 `-`로 시작하지 않는 1~128자로 적으세요",
             Key::GhPath | Key::OrcaPath => "절대 경로로 적으세요",
@@ -123,7 +124,10 @@ impl Key {
 }
 
 fn is_repo(value: &str) -> bool {
-    REPO.is_match(value) && !value.ends_with("/.") && !value.ends_with("/..")
+    REPO.is_match(value)
+        && !value.ends_with("/.")
+        && !value.ends_with("/..")
+        && !value.ends_with(".git")
 }
 
 fn is_id(value: &str) -> bool {

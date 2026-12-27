@@ -15,10 +15,25 @@ const LOCK_POLL: Duration = Duration::from_millis(20);
 #[derive(Debug)]
 pub enum StoreError {
     Home,
-    Unusable { path: PathBuf, reason: Unusable },
-    LockBusy { path: PathBuf },
-    LockFailed { path: PathBuf, source: io::Error },
-    Io { path: PathBuf, source: io::Error },
+    Unusable {
+        path: PathBuf,
+        reason: Unusable,
+    },
+    LockBusy {
+        path: PathBuf,
+    },
+    LockFailed {
+        path: PathBuf,
+        source: io::Error,
+    },
+    /// Another program touched the file after it was read; nothing was written.
+    FileChanged {
+        path: PathBuf,
+    },
+    Io {
+        path: PathBuf,
+        source: io::Error,
+    },
 }
 
 /// Why a file that exists cannot be used. Such a file is never written.
@@ -49,6 +64,11 @@ impl fmt::Display for StoreError {
                 "{}: 잠글 수 없습니다. 네트워크 파일 시스템은 지원하지 않습니다 ({source})",
                 path.display()
             ),
+            StoreError::FileChanged { path } => write!(
+                f,
+                "{}: 저장하는 사이에 다른 프로그램이 파일을 바꿔서 저장하지 않았습니다. 다시 실행하세요",
+                path.display()
+            ),
             StoreError::Io { path, source } => {
                 write!(f, "{}: 쓸 수 없습니다 ({source})", path.display())
             }
@@ -61,7 +81,10 @@ impl std::error::Error for StoreError {}
 impl fmt::Display for Unusable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Unusable::Empty => write!(f, "빈 파일입니다"),
+            Unusable::Empty => write!(
+                f,
+                "빈 파일입니다. 다시 봐도 비어 있으면 지우고 다시 실행하세요"
+            ),
             Unusable::Corrupt(detail) => write!(f, "JSON 객체로 읽을 수 없습니다 ({detail})"),
             Unusable::NoSchema => write!(f, "`schema`에 1 이상의 정수가 없습니다"),
             Unusable::NewerSchema { found } => write!(
@@ -102,6 +125,15 @@ impl AtelierHome {
     }
 }
 
+/// `unsynced` tells why the new content, already in place, may not outlast a
+/// power failure. `created` is the path of a file that was not there before.
+#[derive(Debug)]
+pub struct Updated<T> {
+    pub value: T,
+    pub unsynced: Option<io::Error>,
+    pub created: Option<PathBuf>,
+}
+
 pub struct Document {
     folder: PathBuf,
     path: PathBuf,
@@ -111,36 +143,60 @@ pub struct Document {
 impl Document {
     /// `None` when the file does not exist.
     pub fn read(&self) -> Result<Option<Map<String, Value>>, StoreError> {
-        let content = match fs::read(&self.path) {
-            Ok(content) => content,
-            Err(e) if e.kind() == ErrorKind::NotFound && !self.path.is_symlink() => {
-                return Ok(None)
-            }
-            Err(e) => return Err(self.unusable(Unusable::Unreadable(e))),
-        };
-        self.parse(&content)
-            .map(Some)
-            .map_err(|reason| self.unusable(reason))
+        let content = self.read_file(&self.path)?;
+        content.map(|content| self.parse(&content)).transpose()
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn read_file(&self, path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
+        match fs::read(path) {
+            Ok(content) => Ok(Some(content)),
+            Err(e) if e.kind() == ErrorKind::NotFound && !path.is_symlink() => Ok(None),
+            Err(e) => Err(self.unusable(Unusable::Unreadable(e))),
+        }
     }
 
     /// Runs `change` on the current content under the lock and replaces the
-    /// file when the content changed. An error from `change` writes nothing.
+    /// file when the content changed. An error from `change` writes nothing, and
+    /// so does a file that another program changed in the meantime.
     pub fn update<T, E: From<StoreError>>(
         &self,
         wait: Duration,
         change: impl FnOnce(&mut Map<String, Value>) -> Result<T, E>,
-    ) -> Result<T, E> {
+    ) -> Result<Updated<T>, E> {
         self.prepare_folder().map_err(io_error(&self.folder))?;
-        let _lock = self.lock(wait)?;
-        let before = self
-            .read()?
-            .unwrap_or_else(|| Map::from_iter([("schema".to_string(), self.schema.into())]));
+        let (target, _lock) = lock_target(|| self.target(), wait)?;
+        self.update_target(&target, change)
+    }
+
+    fn update_target<T, E: From<StoreError>>(
+        &self,
+        target: &Target,
+        change: impl FnOnce(&mut Map<String, Value>) -> Result<T, E>,
+    ) -> Result<Updated<T>, E> {
+        let found = self.read_target(target)?;
+        let before = match &found {
+            Some(content) => self.parse(content)?,
+            None => Map::from_iter([("schema".to_string(), self.schema.into())]),
+        };
         let mut document = before.clone();
-        let outcome = change(&mut document)?;
-        if document != before {
-            self.replace(document).map_err(io_error(&self.path))?;
+        let value = change(&mut document)?;
+        if document == before {
+            return Ok(Updated {
+                value,
+                unsynced: None,
+                created: None,
+            });
         }
-        Ok(outcome)
+        write(&target.path, found.as_deref(), document)?;
+        Ok(Updated {
+            value,
+            unsynced: sync_folder(&target.path).err(),
+            created: found.is_none().then(|| target.path.clone()),
+        })
     }
 
     fn unusable(&self, reason: Unusable) -> StoreError {
@@ -150,7 +206,11 @@ impl Document {
         }
     }
 
-    fn parse(&self, content: &[u8]) -> Result<Map<String, Value>, Unusable> {
+    fn parse(&self, content: &[u8]) -> Result<Map<String, Value>, StoreError> {
+        self.decode(content).map_err(|reason| self.unusable(reason))
+    }
+
+    fn decode(&self, content: &[u8]) -> Result<Map<String, Value>, Unusable> {
         if content.is_empty() {
             return Err(Unusable::Empty);
         }
@@ -168,65 +228,182 @@ impl Document {
             Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
             _ => {}
         }
-        if fs::metadata(&self.folder)?.permissions().mode() & 0o777 != 0o700 {
+        let metadata = fs::metadata(&self.folder)?;
+        if !metadata.is_dir() {
+            return Err(ErrorKind::NotADirectory.into());
+        }
+        if metadata.permissions().mode() & 0o777 != 0o700 {
             fs::set_permissions(&self.folder, Permissions::from_mode(0o700))?;
         }
         Ok(())
     }
 
-    /// The lock lasts as long as the returned file is open. The lock file stays
-    /// behind: deleting it would let two processes lock different inodes.
-    fn lock(&self, wait: Duration) -> Result<File, StoreError> {
-        let path = self.path.with_extension("lock");
-        let file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(&path)
-            .map_err(io_error(&path))?;
-        let deadline = Instant::now() + wait;
-        loop {
-            match file.try_lock() {
-                Ok(()) => return Ok(file),
-                Err(TryLockError::Error(source)) => {
-                    return Err(StoreError::LockFailed { path, source })
-                }
-                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
-                    std::thread::sleep(LOCK_POLL)
-                }
-                Err(TryLockError::WouldBlock) => return Err(StoreError::LockBusy { path }),
-            }
-        }
-    }
-
-    fn replace(&self, document: Map<String, Value>) -> io::Result<()> {
-        let target = if self.path.is_symlink() {
-            fs::canonicalize(&self.path)?
+    fn target(&self) -> Result<Target, StoreError> {
+        let linked = self.path.is_symlink();
+        let path = if linked {
+            fs::canonicalize(&self.path).map_err(|e| self.unusable(Unusable::Unreadable(e)))?
         } else {
             self.path.clone()
         };
-        let temporary = temporary_path(&target);
-        remove_if_present(&temporary)?;
-        let content = format!("{:#}\n", Value::Object(document));
-        let replaced = write_synced(&temporary, content.as_bytes())
-            .and_then(|()| fs::rename(&temporary, &target));
-        if replaced.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        replaced?;
-        match target.parent() {
-            Some(folder) => File::open(folder)?.sync_all(),
-            None => Ok(()),
+        Ok(Target { path, linked })
+    }
+
+    fn read_target(&self, target: &Target) -> Result<Option<Vec<u8>>, StoreError> {
+        match self.read_file(&target.path)? {
+            None if target.linked => {
+                Err(self.unusable(Unusable::Unreadable(ErrorKind::NotFound.into())))
+            }
+            content => Ok(content),
         }
     }
 }
 
-/// One fixed name is enough because only the lock holder writes, and it lets
+/// The real file behind a document. `linked` is decided together with `path`,
+/// so that a link whose file disappears later is still known to be a link.
+#[derive(Debug, PartialEq, Eq)]
+struct Target {
+    path: PathBuf,
+    linked: bool,
+}
+
+/// Locks next to the file a link leads to, because links in different places
+/// can lead to the same file. `resolve` is asked again once the lock is held.
+fn lock_target(
+    mut resolve: impl FnMut() -> Result<Target, StoreError>,
+    wait: Duration,
+) -> Result<(Target, File), StoreError> {
+    let deadline = Instant::now() + wait;
+    loop {
+        let target = resolve()?;
+        let lock = lock(&target.path, deadline)?;
+        if resolve()? == target {
+            return Ok((target, lock));
+        }
+        if Instant::now() >= deadline {
+            return Err(StoreError::LockBusy { path: target.path });
+        }
+    }
+}
+
+/// The lock lasts as long as the returned file is open. The lock file stays
+/// behind: deleting it would let two processes lock different inodes.
+fn lock(target: &Path, deadline: Instant) -> Result<File, StoreError> {
+    let path = own_file(target, "lock");
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&path)
+        .map_err(io_error(&path))?;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::Error(source)) => {
+                return Err(StoreError::LockFailed { path, source })
+            }
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(LOCK_POLL)
+            }
+            Err(TryLockError::WouldBlock) => return Err(StoreError::LockBusy { path }),
+        }
+    }
+}
+
+/// Puts `document` in place of `found`, the content that was read. One fixed
+/// temporary name is enough because only the lock holder writes, and it lets
 /// the next write clear what a killed process left.
-fn temporary_path(target: &Path) -> PathBuf {
+fn write(
+    target: &Path,
+    found: Option<&[u8]>,
+    document: Map<String, Value>,
+) -> Result<(), StoreError> {
+    let temporary = own_file(target, "tmp");
+    remove_if_present(&temporary).map_err(io_error(target))?;
+    let content = format!("{:#}\n", Value::Object(document));
+    let written = write_synced(&temporary, content.as_bytes())
+        .map_err(io_error(target))
+        .and_then(|()| match found {
+            Some(found) => replace(&temporary, target, found),
+            None => create(&temporary, target, |from, to| fs::hard_link(from, to)),
+        });
+    if written.is_err() || found.is_none() {
+        let _ = fs::remove_file(&temporary);
+    }
+    written
+}
+
+fn replace(temporary: &Path, target: &Path, found: &[u8]) -> Result<(), StoreError> {
+    if !still_holds(target, found).map_err(io_error(target))? {
+        return Err(file_changed(target));
+    }
+    fs::rename(temporary, target).map_err(io_error(target))
+}
+
+/// `link` fails when `target` exists, unlike a rename. Without hard links an
+/// empty file takes the place first, so that content is never half written.
+fn create(
+    temporary: &Path,
+    target: &Path,
+    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<(), StoreError> {
+    let taken = |e: io::Error| match e.kind() {
+        ErrorKind::AlreadyExists => file_changed(target),
+        _ => io_error(target)(e),
+    };
+    match link(temporary, target) {
+        Err(e) if has_no_hard_links(&e) => {}
+        linked => return linked.map_err(taken),
+    }
+    new_file(target).map_err(taken)?;
+    fill(temporary, target)
+}
+
+/// Replaces the empty file this process has just made, or takes it away.
+fn fill(temporary: &Path, target: &Path) -> Result<(), StoreError> {
+    let replaced = replace(temporary, target, b"");
+    if replaced.is_err() && still_holds(target, b"").unwrap_or(false) {
+        let _ = fs::remove_file(target);
+    }
+    replaced
+}
+
+/// exFAT answers ENOTSUP on macOS and EPERM on Linux. EPERM can also mean a
+/// refused permission; creating the file then fails with that error.
+fn has_no_hard_links(error: &io::Error) -> bool {
+    const EPERM: i32 = 1;
+    const MACOS_ENOTSUP: i32 = 45;
+    let code = error.raw_os_error();
+    error.kind() == ErrorKind::Unsupported
+        || code == Some(EPERM)
+        || (cfg!(target_os = "macos") && code == Some(MACOS_ENOTSUP))
+}
+
+fn still_holds(target: &Path, content: &[u8]) -> io::Result<bool> {
+    match fs::read(target) {
+        Ok(current) => Ok(current == content && !target.is_symlink()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn file_changed(target: &Path) -> StoreError {
+    StoreError::FileChanged {
+        path: target.to_path_buf(),
+    }
+}
+
+fn sync_folder(target: &Path) -> io::Result<()> {
+    match target.parent() {
+        Some(folder) => File::open(folder)?.sync_all(),
+        None => Ok(()),
+    }
+}
+
+/// A name next to `target` that no one but atelier uses.
+fn own_file(target: &Path, kind: &str) -> PathBuf {
     let mut name = target.as_os_str().to_os_string();
-    name.push(".tmp");
+    name.push(format!(".atelier.{kind}"));
     name.into()
 }
 
@@ -238,36 +415,166 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
 }
 
 fn write_synced(path: &Path, content: &[u8]) -> io::Result<()> {
-    let mut file = OpenOptions::new()
+    let mut file = new_file(path)?;
+    file.write_all(content)?;
+    file.sync_all()
+}
+
+fn new_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(path)?;
-    file.write_all(content)?;
-    file.sync_all()
+        .open(path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    struct Fixture {
+        _home: tempfile::TempDir,
+        document: Document,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let home = tempfile::TempDir::new().unwrap();
+            let document = AtelierHome::new(Some(home.path().into()))
+                .unwrap()
+                .document("config.json", 1);
+            document.prepare_folder().unwrap();
+            Fixture {
+                _home: home,
+                document,
+            }
+        }
+    }
+
+    fn set_account(content: &mut Map<String, Value>) -> Result<(), StoreError> {
+        content.insert("account".into(), "octocat".into());
+        Ok(())
+    }
+
+    #[test]
+    fn a_link_target_that_disappears_after_locking_is_not_a_first_run() {
+        let fx = Fixture::new();
+        let real = fx.document.folder.join("dotfiles.json");
+        fs::write(&real, r#"{"schema":1,"repos":["example-org/app"]}"#).unwrap();
+        std::os::unix::fs::symlink(&real, &fx.document.path).unwrap();
+
+        let (target, _lock) = lock_target(|| fx.document.target(), Duration::ZERO).unwrap();
+        fs::remove_file(&real).unwrap();
+        let result = fx.document.update_target(&target, set_account);
+
+        assert!(matches!(
+            result,
+            Err(StoreError::Unusable {
+                reason: Unusable::Unreadable(_),
+                ..
+            })
+        ));
+        assert!(!real.exists());
+    }
+
+    #[test]
+    fn a_link_that_never_settles_ends_in_time() {
+        let fx = Fixture::new();
+        let folder = &fx.document.folder;
+        let started = Instant::now();
+        let mut asked = 0;
+        let never_settles = || {
+            asked += 1;
+            if started.elapsed() > Duration::from_secs(2) {
+                return Err(StoreError::Home);
+            }
+            Ok(Target {
+                path: folder.join(["a.json", "b.json"][asked % 2]),
+                linked: true,
+            })
+        };
+
+        let result = lock_target(never_settles, Duration::from_millis(50));
+
+        assert!(matches!(result, Err(StoreError::LockBusy { .. })));
+        assert!(asked >= 2);
+    }
+
+    const NO_HARD_LINKS: i32 = if cfg!(target_os = "macos") { 45 } else { 1 };
+
+    fn temporary_in(folder: &tempfile::TempDir) -> [PathBuf; 2] {
+        let [temporary, target] = ["new.tmp", "new.json"].map(|name| folder.path().join(name));
+        fs::write(&temporary, "ours").unwrap();
+        [temporary, target]
+    }
+
+    fn no_hard_links(_: &Path, _: &Path) -> io::Result<()> {
+        Err(io::Error::from_raw_os_error(NO_HARD_LINKS))
+    }
+
+    #[test]
+    fn a_new_file_is_placed_without_hard_links() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let [temporary, target] = temporary_in(&folder);
+        create(&temporary, &target, no_hard_links).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "ours");
+    }
+
+    #[test]
+    fn a_file_that_appears_is_kept_without_hard_links() {
+        for theirs in ["theirs", ""] {
+            let folder = tempfile::TempDir::new().unwrap();
+            let [temporary, target] = temporary_in(&folder);
+            let result = create(&temporary, &target, |from, to| {
+                fs::write(to, theirs).unwrap();
+                no_hard_links(from, to)
+            });
+            assert!(matches!(result, Err(StoreError::FileChanged { .. })));
+            assert_eq!(fs::read_to_string(&target).unwrap(), theirs);
+        }
+    }
+
+    #[test]
+    fn content_written_into_the_taken_place_is_kept() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let [temporary, target] = temporary_in(&folder);
+        fs::write(&target, "theirs").unwrap();
+        let result = fill(&temporary, &target);
+        assert!(matches!(result, Err(StoreError::FileChanged { .. })));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "theirs");
+    }
+
+    #[test]
+    fn a_failure_after_taking_the_place_leaves_no_empty_file() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let [temporary, target] = temporary_in(&folder);
+        let result = create(&temporary, &target, |from, to| {
+            fs::remove_file(from).unwrap();
+            no_hard_links(from, to)
+        });
+        assert!(matches!(result, Err(StoreError::Io { .. })));
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn another_link_failure_is_not_a_missing_feature() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let [temporary, target] = temporary_in(&folder);
+        for kind in [ErrorKind::PermissionDenied, ErrorKind::StorageFull] {
+            let result = create(&temporary, &target, |_, _| Err(kind.into()));
+            assert!(matches!(result, Err(StoreError::Io { .. })), "{kind:?}");
+            assert!(!target.exists());
+        }
+    }
+
     #[test]
     fn files_left_by_a_killed_process_do_not_block_the_next_write() {
-        let home = tempfile::TempDir::new().unwrap();
-        let document = AtelierHome::new(Some(home.path().into()))
-            .unwrap()
-            .document("config.json", 1);
-        document.prepare_folder().unwrap();
-        fs::write(document.path.with_extension("lock"), "").unwrap();
-        let temporary = temporary_path(&document.path);
+        let Fixture { _home, document } = Fixture::new();
+        fs::write(own_file(&document.path, "lock"), "").unwrap();
+        let temporary = own_file(&document.path, "tmp");
         fs::write(&temporary, "{\"sch").unwrap();
 
-        document
-            .update(Duration::ZERO, |content| {
-                content.insert("account".into(), "octocat".into());
-                Ok::<_, StoreError>(())
-            })
-            .unwrap();
+        document.update(Duration::ZERO, set_account).unwrap();
 
         assert_eq!(document.read().unwrap().unwrap()["account"], "octocat");
         assert!(!temporary.exists());

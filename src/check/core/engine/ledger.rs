@@ -1,4 +1,5 @@
 use crate::config::core::checks::Rule;
+use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -19,8 +20,26 @@ pub struct Ledger {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ScopeId {
-    pub rule: Rule,
-    pub unit: String,
+    rule: Rule,
+    unit: String,
+}
+
+impl ScopeId {
+    pub fn new(rule: Rule, name: &str) -> Self {
+        ScopeId {
+            rule,
+            unit: rule.unit_id(name),
+        }
+    }
+
+    pub fn rule(&self) -> Rule {
+        self.rule
+    }
+
+    /// The rule's id for the unit, which may differ from the name in the settings.
+    pub fn unit(&self) -> &str {
+        &self.unit
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -231,11 +250,15 @@ impl TryFrom<Map<String, Value>> for Scopes {
                 scopes.foreign.insert(name, units);
                 continue;
             };
-            let units: BTreeMap<String, Scope> = serde_json::from_value(units)?;
-            let units = units.into_iter();
-            scopes
-                .known
-                .extend(units.map(|(unit, scope)| (ScopeId { rule, unit }, scope)));
+            let units: BTreeMap<String, Scope> = from_json(&units)?;
+            for (unit, scope) in units {
+                let id = ScopeId::new(rule, &unit);
+                if scopes.known.contains_key(&id) {
+                    let message = format!("{name}: `{}` is recorded twice", id.unit);
+                    return Err(serde_json::Error::custom(message));
+                }
+                scopes.known.insert(id, scope);
+            }
         }
         Ok(scopes)
     }
@@ -254,6 +277,12 @@ impl From<Scopes> for Map<String, Value> {
     }
 }
 
+/// With `arbitrary_precision`, serde_json's `from_value` rejects integers beyond
+/// `u64` in a struct with a flattened map. `from_str` keeps their digits.
+fn from_json<T: DeserializeOwned>(value: &Value) -> serde_json::Result<T> {
+    serde_json::from_str(&value.to_string())
+}
+
 fn to_json(record: &impl Serialize) -> Value {
     serde_json::to_value(record).expect("records have string or integer keys")
 }
@@ -262,8 +291,7 @@ impl Ledger {
     /// Times later than `now` are read as `now`, so that a clock set back
     /// cannot leave an item that never expires.
     pub fn from_document(document: Map<String, Value>, now: u64) -> Result<Self, String> {
-        let mut ledger: Ledger =
-            serde_json::from_value(Value::Object(document)).map_err(|e| e.to_string())?;
+        let mut ledger: Ledger = from_json(&Value::Object(document)).map_err(|e| e.to_string())?;
         ledger.limit_times(now);
         Ok(ledger)
     }
