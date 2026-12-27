@@ -243,7 +243,7 @@ class PlanDispatch(ReleaseTest):
         self.passes(*self.dispatch(version))
         self.assertEqual(self.outputs, {"release": "true", "version": version, "tag": f"v{version}", "sha": commit})
 
-    def test_releases_the_merge_commit_and_nothing_merged_later(self):
+    def test_releases_the_squash_commit_and_nothing_merged_later(self):
         merged = self.merge_release()
         self.write("main.rs", "later")
         self.commit()
@@ -300,9 +300,33 @@ class PlanDispatch(ReleaseTest):
         self.fails(f"v1.0.0 already exists at {self.first}", *self.dispatch("1.0.0"))
 
     def test_rejects_a_merge_commit_with_another_version(self):
+        other = self.set_version("0.9.0")
         self.set_version("1.0.0")
-        self.set_pulls(self.pull(self.first))
-        self.fails("has 0.68.1, not 1.0.0", *self.dispatch("1.0.0"))
+        self.set_pulls(self.pull(other))
+        self.fails("has 0.9.0, not 1.0.0", *self.dispatch("1.0.0"))
+
+    def test_rejects_a_release_pull_request_that_did_not_raise_the_version(self):
+        self.write("main.rs", "code")
+        self.merge_release("0.68.1")
+        self.fails("did not raise the version", *self.dispatch("0.68.1"))
+        self.merge_release("0.5.0")
+        self.fails("did not raise the version", *self.dispatch("0.5.0"))
+
+    def test_releases_a_merge_commit(self):
+        self.git("checkout", "-q", "-b", "release/1.0.0")
+        self.set_version("1.0.0")
+        self.git("checkout", "-q", "main")
+        self.write("main.rs", "code")
+        self.commit()
+        self.git("merge", "-q", "--no-ff", "-m", "merge", "release/1.0.0")
+        merged = self.git("rev-parse", "HEAD")
+        self.set_pulls(self.pull(merged))
+        self.releases_commit("1.0.0", merged)
+
+    def test_rejects_a_rebase_merge_whose_last_commit_does_not_raise_the_version(self):
+        self.set_version("1.0.0", locked="0.68.1")
+        self.merge_release("1.0.0")
+        self.fails("did not raise the version", *self.dispatch("1.0.0"))
 
     def test_rejects_a_merge_commit_outside_main(self):
         self.git("checkout", "-q", "-b", "side")

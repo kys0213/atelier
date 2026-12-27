@@ -46,6 +46,11 @@ def cargo_version(commit):
     return read_toml(commit, "Cargo.toml")["package"]["version"]
 
 
+def raises_version(before, commit):
+    old, new = cargo_version(before), cargo_version(commit)
+    return old != new and Version.parse(new) > Version.parse(old)
+
+
 def tagged_commit(version):
     ref = f"refs/tags/{version.tag}"
     return git("rev-parse", f"{ref}^{{commit}}").strip() if git("tag", "--list", version.tag) else None
@@ -141,14 +146,11 @@ def plan_push(before, commit, repo):
     if not before.strip("0") or not holds("cat-file", "-e", f"{before}^{{commit}}"):
         no_release(f"the commit before this push is unknown; {USE_DISPATCH}", "warning")
         return
-    old, new = cargo_version(before), cargo_version(commit)
-    if old == new:
-        no_release(f"the version stays {new}")
+    if not raises_version(before, commit):
+        old, new = cargo_version(before), cargo_version(commit)
+        no_release(f"the version stays {new}" if old == new else f"{new} is not higher than {old}, the version before this push")
         return
-    version = Version.parse(new)
-    if version < Version.parse(old):
-        no_release(f"{new} is not higher than {old}, the version before this push")
-        return
+    version = Version.parse(cargo_version(commit))
     check_tag(version, commit)
     plan(version, commit, repo)
 
@@ -174,6 +176,8 @@ def plan_dispatch(text, ref, main, repo):
         sys.exit(f"main has {cargo_version(main)}, not {version.text}, and there is no tag to continue from")
     if not holds("merge-base", "--is-ancestor", commit, main):
         sys.exit(f"{commit} is not on main")
+    if not raises_version(f"{commit}^1", commit):
+        sys.exit(f"{commit} did not raise the version, so {version.text} is not released")
     plan(version, commit, repo)
 
 
