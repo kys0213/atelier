@@ -18,7 +18,8 @@ async function askCli<T>(
   stdin?: string,
 ): Promise<T> {
   try {
-    const r = await $.process.run(['atelier', 'orchestrator', sub], { stdin, timeoutMs: 5000 })
+    const cli = ['/bin/sh', `${$.plugin.root}/scripts/run-atelier.sh`]
+    const r = await $.process.run([...cli, 'orchestrator', sub], { stdin, timeoutMs: 5000 })
     return r.exitCode === 0 ? (decode(JSON.parse(r.stdout)) ?? neutral) : neutral
   } catch {
     return neutral

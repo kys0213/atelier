@@ -1,14 +1,15 @@
-//! Port of `git-utils/tests/core/pr-guard.test.ts` — mock-github unit tests.
+//! The PR guard over a mock GitHub.
 #![allow(clippy::field_reassign_with_default)]
 
 mod git_mocks;
 
 use atelier::git::core::pr_guard::{create_pr_guard_service, PrGuardService};
 use atelier::git::types::PrGuardInput;
-use git_mocks::MockGitHub;
+use git_mocks::{MockGit, MockGitHub};
 
 fn check(github: MockGitHub, input: PrGuardInput) -> atelier::git::types::PrGuardOutput {
-    let guard = create_pr_guard_service(&github);
+    let git = MockGit::default();
+    let guard = create_pr_guard_service(&git, &github);
     guard.check(&input)
 }
 

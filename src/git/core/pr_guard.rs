@@ -1,9 +1,8 @@
-//! PR duplicate-creation guard — port of `git-utils/src/core/pr-guard.ts`.
 //! Blocks `gh pr create` when the current branch already has an open PR.
-//! Falls back to "allow" (safe mode) when the gh lookup errors. Takes a
-//! `GitHubService` by injection for mockability.
 
+use crate::git::core::git::GitService;
 use crate::git::core::github::GitHubService;
+use crate::git::core::guard::git_failure_reason;
 use crate::git::types::{PrGuardInput, PrGuardOutput};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -16,12 +15,15 @@ pub trait PrGuardService {
 }
 
 pub struct RealPrGuardService<'a> {
+    git: &'a dyn GitService,
     github: &'a dyn GitHubService,
 }
 
-/// Constructs a PR guard over the given GitHub service.
-pub fn create_pr_guard_service(github: &dyn GitHubService) -> RealPrGuardService<'_> {
-    RealPrGuardService { github }
+pub fn create_pr_guard_service<'a>(
+    git: &'a dyn GitService,
+    github: &'a dyn GitHubService,
+) -> RealPrGuardService<'a> {
+    RealPrGuardService { git, github }
 }
 
 impl PrGuardService for RealPrGuardService<'_> {
@@ -32,11 +34,18 @@ impl PrGuardService for RealPrGuardService<'_> {
             pr_number: None,
         };
 
-        // If toolCommand is provided, only act on `gh pr create`.
         if let Some(cmd) = &input.tool_command {
             if !GH_PR_CREATE_PATTERN.is_match(cmd) {
                 return pass(Some("not a gh pr create command"));
             }
+        }
+
+        if let Err(failure) = self.git.is_inside_work_tree() {
+            return PrGuardOutput {
+                allowed: false,
+                reason: Some(git_failure_reason("gh pr create", "현재 폴더", &failure)),
+                pr_number: None,
+            };
         }
 
         let pr_number = match self.github.detect_current_pr_number() {

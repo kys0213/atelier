@@ -1,18 +1,14 @@
-//! `guard` command — the single dispatch point for all guard targets.
-//! Branch targets (write/commit) route to `core::guard::GuardService`, the
-//! `pr` target routes to `core::pr_guard::PrGuardService`. Both collapse into
-//! a `GuardDecision` so the CLI layer only maps allow/block to exit codes.
+//! `guard` command — routes each target to its guard.
 
 use crate::git::core::guard::GuardService;
 use crate::git::core::pr_guard::PrGuardService;
+pub use crate::git::types::GuardTargetKind;
 use crate::git::types::{
     GuardCommandTarget, GuardDecision, GuardInput, GuardTarget, OpaqueExecPolicy, PrGuardInput,
 };
 
-/// PreToolUse hook payload fields the guard targets consume. `parse` is
-/// swallow-all — any read/JSON failure yields all-`None`, preserving the TS
-/// `readHookStdin` behavior. Lives in the command layer so the payload schema
-/// is deterministic, testable logic; the CLI edge only reads stdin.
+/// The PreToolUse payload fields the guards use. A payload that cannot be parsed
+/// has none of them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HookPayload {
     pub command: Option<String>,
@@ -34,27 +30,7 @@ impl HookPayload {
     }
 }
 
-/// Guard target name as parsed from argv. Splitting parse from payload
-/// binding lets the CLI reject an invalid target *before* consuming stdin
-/// (usage error must not block on a missing pipe).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GuardTargetKind {
-    Write,
-    Commit,
-    Pr,
-}
-
 impl GuardTargetKind {
-    pub fn parse(name: &str) -> Option<Self> {
-        match name {
-            "write" => Some(Self::Write),
-            "commit" => Some(Self::Commit),
-            "pr" => Some(Self::Pr),
-            _ => None,
-        }
-    }
-
-    /// Binds exactly the payload field this target's check consumes.
     pub fn into_target(self, payload: HookPayload) -> GuardCommandTarget {
         match self {
             Self::Write => GuardCommandTarget::Branch(GuardTarget::Write {
@@ -76,8 +52,6 @@ pub struct GuardCommandDeps<'a> {
     pub pr_guard: &'a dyn PrGuardService,
 }
 
-/// Guard request as parsed by the CLI: the target (with its tool payload) plus
-/// the branch-guard configuration, which only branch targets consume.
 pub struct GuardCommandInput {
     pub target: GuardCommandTarget,
     pub project_dir: String,
@@ -88,7 +62,6 @@ pub struct GuardCommandInput {
     pub home: Option<String>,
 }
 
-/// Routes the target to its guard service and returns the unified decision.
 pub fn run(deps: &GuardCommandDeps, input: &GuardCommandInput) -> GuardDecision {
     match &input.target {
         GuardCommandTarget::Pr { command } => check_pr(deps.pr_guard, command.clone()),
@@ -107,8 +80,6 @@ pub fn run(deps: &GuardCommandDeps, input: &GuardCommandInput) -> GuardDecision 
     }
 }
 
-/// PR-guard check without branch configuration — shared by the `guard pr`
-/// dispatch above and the legacy `pr-guard` alias.
 pub fn check_pr(pr_guard: &dyn PrGuardService, command: Option<String>) -> GuardDecision {
     pr_guard
         .check(&PrGuardInput {

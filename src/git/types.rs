@@ -1,13 +1,8 @@
-//! Type definitions for the git subsystem — a faithful Rust port of
-//! `git-utils/src/types.ts`. The `Result<T>` discriminated union and all
-//! Input/Output structs preserve the original JSON shapes so `atelier git`
-//! emits byte-identical output to the legacy `git-utils` CLI.
+//! Types shared by the git commands and core.
 
 use serde::Serialize;
+use serde_json::Value;
 
-/// Mirror of the TS `Result<T> = {ok:true,data} | {ok:false,error}`. Commands
-/// return this; the CLI layer serializes `data` on success and prints
-/// `Error: <error>` to stderr (exit 1) on failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CmdResult<T> {
     Ok(T),
@@ -62,9 +57,30 @@ pub struct ReviewsOutput {
 // Guard
 // ---------------------------------------------------------------------------
 
-/// Branch-guard target as a data-bearing enum: each variant carries exactly
-/// the tool payload its check consumes, so invalid combinations (e.g. a write
-/// guard with a tool command) are unrepresentable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GuardTargetKind {
+    Write,
+    Commit,
+    Pr,
+}
+
+impl GuardTargetKind {
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Write, Self::Commit, Self::Pr]
+            .into_iter()
+            .find(|kind| kind.as_str() == name)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Write => "write",
+            Self::Commit => "commit",
+            Self::Pr => "pr",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GuardTarget {
     Write {
@@ -87,9 +103,6 @@ pub enum OpaqueExecPolicy {
     Allow,
 }
 
-/// Full guard surface the CLI dispatches on. Branch targets route to the
-/// branch guard (`GuardService`), `Pr` routes to the PR duplicate guard
-/// (`PrGuardService`) — the branch guard never sees a `Pr` target by type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GuardCommandTarget {
     Branch(GuardTarget),
@@ -144,8 +157,6 @@ pub struct GuardOutput {
     pub repo_root: Option<String>,
 }
 
-/// Unified verdict returned by the guard command after routing a target to
-/// its service — the only contract the CLI exit mapping needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuardDecision {
     pub verdict: GuardVerdict,
@@ -215,48 +226,22 @@ impl From<PrGuardOutput> for GuardDecision {
 // Hook
 // ---------------------------------------------------------------------------
 
+/// What Claude Code does with the action when a hook fails or times out.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnFailure {
+    Continue,
+    Block,
+}
+
 #[derive(Debug, Clone)]
 pub struct HookRegisterInput {
     pub hook_type: String,
     pub matcher: String,
     pub command: String,
     pub timeout: Option<i64>,
+    pub on_failure: Option<OnFailure>,
     pub project_dir: Option<String>,
-}
-
-/// One hook registration inside a batch. Carries no `project_dir`: the
-/// settings file is a property of the batch, not of the individual hook.
-#[derive(Debug, Clone)]
-pub struct HookRegistration {
-    pub hook_type: String,
-    pub matcher: String,
-    pub command: String,
-    pub timeout: Option<i64>,
-}
-
-/// A batch of hook mutations applied in a single read-modify-write. Registering
-/// N hooks with N `register` calls means N writes, so a failure midway leaves
-/// settings.json half-registered; the batch collapses that to one write.
-#[derive(Debug, Clone, Default)]
-pub struct HookRegisterManyInput {
-    /// Applied after the prefix purge, in order.
-    pub hooks: Vec<HookRegistration>,
-    /// Commands starting with any of these are dropped from every hook type
-    /// before the registrations are applied. `register` replaces a hook by
-    /// *exact* command match, which cannot retire an older registration whose
-    /// trailing flags differ — the purge is the migration lever for that.
-    pub remove_command_prefixes: Vec<String>,
-    pub project_dir: Option<String>,
-    /// Compute the result but skip the write, so a caller can show the planned
-    /// change before touching a shared settings.json.
-    pub dry_run: bool,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct HookRegisterManyOutput {
-    pub registered: Vec<HookRegisterOutput>,
-    /// Commands dropped by the prefix purge, in discovery order.
-    pub removed: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -287,20 +272,17 @@ pub struct HookUnregisterOutput {
 // Guard setup
 // ---------------------------------------------------------------------------
 
-/// A default-branch name known to be non-blank. The empty string being
-/// unrepresentable is what keeps a *bare* `--default-branch` out of
-/// settings.json: the flag is only ever emitted from a `DetectedBranch`, and a
-/// value-less flag would make the guard hook fail clap parsing with exit 2 —
-/// which Claude Code reads as "block", denying every edit.
+/// A default-branch name that can stand in a shell command as it is. The name
+/// comes from the repository, so it is not trusted.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct DetectedBranch(String);
 
 impl DetectedBranch {
-    /// Sole entry point: trims, and treats a blank result as absence rather
-    /// than as a branch literally named "".
+    /// `None` for a blank name and for one that would need quoting.
     pub fn new(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim();
-        (!trimmed.is_empty()).then(|| DetectedBranch(trimmed.to_string()))
+        let name = raw.trim();
+        let plain = |c: char| c.is_alphanumeric() || "._/+@-".contains(c);
+        (!name.is_empty() && name.chars().all(plain)).then(|| DetectedBranch(name.to_string()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -308,7 +290,6 @@ impl DetectedBranch {
     }
 }
 
-/// Which settings.json a hook registration targets.
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HookScope {
@@ -317,8 +298,7 @@ pub enum HookScope {
 }
 
 impl HookScope {
-    /// Directory whose `.claude/settings.json` this scope writes: user scope
-    /// resolves `$HOME`, project scope stays on the project itself.
+    /// The folder whose `.claude/settings.json` belongs to this scope.
     pub fn settings_dir(&self, project_dir: &str) -> Result<String, String> {
         match self {
             HookScope::User => std::env::var("HOME")
@@ -327,35 +307,51 @@ impl HookScope {
         }
     }
 
-    /// Whether a detected default branch may be baked into the guard command.
-    /// User scope must not: one global pin forces a single repository's default
-    /// branch onto every project. The setup-time `origin/HEAD` warm-up
-    /// lets the guard's read-only detection resolve non-standard defaults at
-    /// runtime instead, so dropping the pin costs no protection.
+    /// A user-scope pin would force one repository's default branch on every project.
     pub fn pins_default_branch(&self) -> bool {
         matches!(self, HookScope::Project)
     }
 }
 
-/// What `setup guard` did (or, under `--dry-run`, would do). `commands` is the
-/// registered form, so callers can show the exact strings without re-reading
-/// settings.json — and a reviewer can see at a glance whether a pin was added.
+/// What `setup guard` did or, under `--dry-run`, would do.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct GuardSetupOutput {
     pub scope: HookScope,
-    #[serde(rename = "settingsPath")]
     pub settings_path: String,
-    /// `None` when nothing was pinned — either detection failed or the scope
-    /// forbids pinning.
-    #[serde(rename = "defaultBranch")]
+    /// `None` when none was detected or the scope has no pin.
     pub default_branch: Option<String>,
-    #[serde(rename = "originHeadWarmed")]
-    pub origin_head_warmed: bool,
+    /// `None` when it was not tried.
+    pub origin_head_warmed: Option<bool>,
+    /// The guard commands in the settings file afterwards.
     pub commands: Vec<String>,
-    /// Stale guard registrations retired by the prefix purge (migration).
+    /// The guard commands that were there before and no longer are.
     pub removed: Vec<String>,
-    #[serde(rename = "dryRun")]
+    pub changes: Vec<GuardChange>,
+    /// Commands in the settings file that run a guard in a way atelier did not write.
+    pub left_as_is: Vec<String>,
+    pub elsewhere: Vec<OtherSettings>,
     pub dry_run: bool,
+}
+
+/// The whole hook entry on each side; `None` where there is none.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct GuardChange {
+    pub guard: GuardTargetKind,
+    pub matcher: Option<String>,
+    pub before: Option<Value>,
+    pub after: Option<Value>,
+}
+
+/// Another settings file with guards that are not in the current form.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OtherSettings {
+    pub settings_path: String,
+    pub commands: Vec<String>,
+    /// Why the file could not be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -375,12 +371,9 @@ pub struct PrGuardOutput {
 }
 
 // ---------------------------------------------------------------------------
-// Git special state — shared by core modules
+// Git state
 // ---------------------------------------------------------------------------
 
-/// Special-state snapshot taken in a single round-trip: carrying the current
-/// branch here lets the guard read rebase/merge/detached *and* the branch from
-/// one `get_special_state` call instead of a second subprocess.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitSpecialState {
     pub rebase: bool,
@@ -389,14 +382,13 @@ pub struct GitSpecialState {
 }
 
 impl GitSpecialState {
-    /// Detached HEAD — `git branch --show-current` prints nothing.
+    /// `git branch --show-current` prints nothing on a detached HEAD.
     pub fn detached(&self) -> bool {
         self.current_branch.is_empty()
     }
 }
 
-/// How far a branch has drifted from its upstream. Named fields rather than a
-/// `(u32, u32)` tuple so a caller reads `d.ahead`, never a position.
+/// How far a branch has drifted from its upstream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Divergence {
     /// Commits present on the upstream but not locally.
