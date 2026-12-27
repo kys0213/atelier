@@ -6,7 +6,7 @@ use crate::git::commands::hook::{
 };
 use crate::git::core::git::{GitService, OriginHeadWarmer};
 use crate::git::core::github::RepoDefaultBranch;
-use crate::git::core::guard_command::{mentions_guard, Form, GuardCommand};
+use crate::git::core::guard_command::{mentions_guard, plain_guard, Form, GuardCommand};
 use crate::git::core::installed_cli::InstalledCli;
 use crate::git::types::{
     CmdResult, DetectedBranch, GuardChange, GuardSetupOutput, GuardTargetKind, HookScope,
@@ -142,8 +142,15 @@ struct Registered {
     dropped: bool,
 }
 
+/// A command that runs a guard and that atelier did not write.
+struct Foreign {
+    command: String,
+    /// The guard that does not have to be registered again.
+    runs: Option<GuardTargetKind>,
+}
+
 fn rewrite(settings: &mut Value, input: &GuardSetupInput, pin: &Pin) -> Result<Outcome, String> {
-    let (mut found, left_as_is) = find_guards(settings);
+    let (mut found, foreign) = find_guards(settings);
     for guard in &mut found {
         pin.apply(&mut guard.command);
         guard.after["command"] = json!(guard.command.render(input.scope));
@@ -180,7 +187,9 @@ fn rewrite(settings: &mut Value, input: &GuardSetupInput, pin: &Pin) -> Result<O
 
     if !input.existing_only {
         for target in INSTALLED_GUARDS {
-            if found.iter().any(|guard| guard.command.target == target) {
+            if found.iter().any(|guard| guard.command.target == target)
+                || foreign.iter().any(|guard| guard.runs == Some(target))
+            {
                 continue;
             }
             let mut command = GuardCommand::new(target);
@@ -209,7 +218,7 @@ fn rewrite(settings: &mut Value, input: &GuardSetupInput, pin: &Pin) -> Result<O
             .map(str::to_string)
             .collect(),
         changes,
-        left_as_is,
+        left_as_is: foreign.into_iter().map(|guard| guard.command).collect(),
     })
 }
 
@@ -226,9 +235,9 @@ fn command_of(hook: &Value) -> Option<&str> {
 
 /// The guards atelier registered, in file order, and the commands that run a
 /// guard in another way.
-fn find_guards(settings: &Value) -> (Vec<Registered>, Vec<String>) {
+fn find_guards(settings: &Value) -> (Vec<Registered>, Vec<Foreign>) {
     let mut found = Vec::new();
-    let mut others = Vec::new();
+    let mut foreign = Vec::new();
     let groups = settings["hooks"][HOOK_TYPE].as_array();
     for (group, entry) in groups.into_iter().flatten().enumerate() {
         let hooks = entry.get("hooks").and_then(Value::as_array);
@@ -251,12 +260,15 @@ fn find_guards(settings: &Value) -> (Vec<Registered>, Vec<String>) {
                     command,
                     dropped: false,
                 }),
-                None if mentions_guard(text) => others.push(text.to_string()),
+                None if mentions_guard(text) => foreign.push(Foreign {
+                    command: text.to_string(),
+                    runs: plain_guard(text).filter(|_| shell_text),
+                }),
                 None => {}
             }
         }
     }
-    (found, others)
+    (found, foreign)
 }
 
 /// Drops the registrations nobody changed whose calls another one covers. Later
@@ -287,14 +299,12 @@ fn is_untouched(guard: &Registered) -> bool {
 }
 
 fn covers(kept: &Registered, dropped: &Registered) -> bool {
-    let pin = dropped.command.default_branch();
     let runs_always = kept.before.as_object().is_some_and(|hook| {
         hook.keys()
             .all(|field| HARMLESS_FIELDS.contains(&field.as_str()))
     });
-    kept.command.target == dropped.command.target
-        && runs_always
-        && (pin.is_none() || pin == kept.command.default_branch())
+    runs_always
+        && kept.command.protects_as_much_as(&dropped.command)
         && matches_every_tool_of(kept.matcher.as_deref(), dropped.matcher.as_deref())
 }
 
@@ -345,12 +355,12 @@ fn elsewhere(hook: &HookCommand, project_dir: &str, written: &str) -> Vec<OtherS
 }
 
 fn old_guards(settings: &Value) -> Vec<String> {
-    let (found, others) = find_guards(settings);
+    let (found, foreign) = find_guards(settings);
     found
         .iter()
         .filter(|guard| guard.command.form == Form::OnPath)
         .filter_map(|guard| command_of(&guard.before))
         .map(str::to_string)
-        .chain(others)
+        .chain(foreign.into_iter().map(|guard| guard.command))
         .collect()
 }

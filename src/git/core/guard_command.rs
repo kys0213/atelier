@@ -2,12 +2,17 @@
 
 use crate::git::types::{GuardTargetKind, HookScope};
 use regex::Regex;
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 /// Expanded by the shell when the hook fires.
 const PROJECT_DIR_ARG: &str = r#"--project-dir "${CLAUDE_PROJECT_DIR:-.}""#;
 
+const PROJECT_DIR_FLAG: &str = "--project-dir";
 const DEFAULT_BRANCH_FLAG: &str = "--default-branch";
+const OPAQUE_EXEC_FLAG: &str = "--opaque-exec";
+/// They add protection or only change the message.
+const HARMLESS_FLAGS: [&str; 2] = ["--protected-branches", "--create-branch-script"];
 
 const FOUND_ON_PATH: &str = "atelier git ";
 const INSTALLED: &str = r#""$HOME"/.local/bin/atelier git "#;
@@ -94,14 +99,6 @@ impl GuardCommand {
         }
     }
 
-    pub fn default_branch(&self) -> Option<&str> {
-        let at = self.default_branch_at()?;
-        match self.args[at].split_once('=') {
-            Some((_, branch)) => Some(branch),
-            None => self.args.get(at + 1).map(String::as_str),
-        }
-    }
-
     pub fn set_default_branch(&mut self, branch: Option<&str>) {
         let mut at = self.args.len();
         while let Some(found) = self.default_branch_at() {
@@ -124,6 +121,42 @@ impl GuardCommand {
             arg.strip_prefix(DEFAULT_BRANCH_FLAG)
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
         })
+    }
+
+    /// Whether this blocks every call that `other` blocks. `other` has only
+    /// atelier's own arguments.
+    pub fn protects_as_much_as(&self, other: &GuardCommand) -> bool {
+        let (Some(mine), Some(others)) = (self.options(), other.options()) else {
+            return false;
+        };
+        let own_dir = words(PROJECT_DIR_ARG).pop();
+        self.target == other.target
+            && mine.iter().all(|(&flag, &value)| match flag {
+                PROJECT_DIR_FLAG => Some(value) == own_dir.as_deref(),
+                OPAQUE_EXEC_FLAG => self.target != GuardTargetKind::Commit || value == "block",
+                DEFAULT_BRANCH_FLAG => true,
+                _ => HARMLESS_FLAGS.contains(&flag),
+            })
+            && (mine.contains_key(PROJECT_DIR_FLAG) || !others.contains_key(PROJECT_DIR_FLAG))
+            && mine.get(DEFAULT_BRANCH_FLAG) == others.get(DEFAULT_BRANCH_FLAG)
+    }
+
+    /// The value of each flag, or `None` when the arguments are not flags with
+    /// one value each.
+    fn options(&self) -> Option<BTreeMap<&str, &str>> {
+        let mut options = BTreeMap::new();
+        let mut args = self.args.iter();
+        while let Some(arg) = args.next() {
+            let (flag, value) = match arg.split_once('=') {
+                Some(parts) => parts,
+                None => (arg.as_str(), args.next()?.as_str()),
+            };
+            let is_new = options.insert(flag, value).is_none();
+            if !is_new || !flag.starts_with("--") {
+                return None;
+            }
+        }
+        Some(options)
     }
 
     /// Nothing in the arguments but what atelier itself writes.
@@ -165,11 +198,37 @@ fn words(args: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether a command atelier did not make still runs a guard somewhere.
+/// Whether a command atelier did not make may still run a guard somewhere.
 pub fn mentions_guard(command: &str) -> bool {
-    ["atelier git guard", "atelier git pr-guard"]
-        .iter()
-        .any(|name| command.contains(name))
+    static NAME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"atelier\s+git\s+(?:guard|pr-guard)\b").unwrap());
+    NAME.is_match(&command.replace(['"', '\''], ""))
+}
+
+/// The guard that a command runs and passes the result of on, when it is a
+/// plain call of atelier in a spelling that atelier does not write.
+pub fn plain_guard(command: &str) -> Option<GuardTargetKind> {
+    static PLAIN: LazyLock<Regex> = LazyLock::new(|| {
+        let word = &*WORD;
+        let gap = r"[ \t]+";
+        Regex::new(&format!(
+            r"^(~/\.local/bin/atelier|{word}){gap}git{gap}(?:guard{gap}(write|commit|pr)|pr-guard)(?:{gap}{word})*$"
+        ))
+        .unwrap()
+    });
+    let captures = PLAIN.captures(command.trim())?;
+    let program = &captures[1];
+    let is_expanded = !(program.contains('$') && program.contains('\''));
+    let program = program.replace(['"', '\''], "");
+    let is_atelier = program == "atelier"
+        || ["/", "~/", "$HOME/", "${HOME}/"]
+            .iter()
+            .any(|start| program.starts_with(start))
+            && program.ends_with("/.local/bin/atelier");
+    if !is_expanded || !is_atelier {
+        return None;
+    }
+    GuardTargetKind::parse(captures.get(2).map_or("pr", |target| target.as_str()))
 }
 
 #[cfg(test)]
@@ -247,6 +306,7 @@ mod tests {
             &format!("{new} || true"),
             &format!("time {new}"),
             &new.replace("exit 2", "exit 0"),
+            &new.replace("막았습니다", "'; id; '"),
             &new.replace("--project-dir", "; --project-dir"),
             "\"$HOME\"/.local/bin/atelier git guard write",
         ] {
@@ -263,7 +323,7 @@ mod tests {
             ("--default-branch 'main' --opaque-exec ask", "'main'"),
         ] {
             let mut command = parse(&format!("atelier git guard write {args}"));
-            assert_eq!(command.default_branch(), Some(pin));
+            assert_eq!(command.options().unwrap()[DEFAULT_BRANCH_FLAG], pin);
             command.set_default_branch(Some("trunk"));
             assert_eq!(
                 command.args.join(" "),
