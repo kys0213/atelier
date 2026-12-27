@@ -1,7 +1,7 @@
 use super::hints::hint;
 use super::job::JobChecks;
 use super::output::{guarded, hide_panic_messages, Output};
-use super::round::{conclude, tell_ledger_error, tell_saved};
+use super::round::{conclude, tell_round_error, tell_saved};
 use crate::check::core::engine::{BaselineMark, Exit, Runner, ScopeId, UnitFailure};
 use crate::check::core::rules::CheckRule;
 use crate::shared::clock::SystemClock;
@@ -160,7 +160,7 @@ fn run(session: &Session, output: &mut Output) -> Exit {
 fn preview(session: &Session, output: &mut Output) -> Exit {
     let preview = match session.runner.preview() {
         Ok(preview) => preview,
-        Err(error) => return tell_ledger_error(&error, output),
+        Err(error) => return tell_round_error(&error, output),
     };
     let failures = &preview.report.failures;
     let mut answer = String::new();
@@ -193,7 +193,7 @@ fn baseline(session: &Session, output: &mut Output) -> Exit {
     }
     let marked = match round.result {
         Ok(marked) => marked,
-        Err(error) => return tell_ledger_error(&error, output),
+        Err(error) => return tell_round_error(&error, output),
     };
     let mut exit = Exit::OK;
     for unit in session.units() {

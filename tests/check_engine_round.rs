@@ -1,9 +1,9 @@
 mod check_engine_mocks;
 
 use atelier::check::commands::output::{guarded, Output};
-use atelier::check::commands::round::conclude;
+use atelier::check::commands::round::{conclude, tell_round_error};
 use atelier::check::core::engine::{
-    BaselineMark, Class, Exit, Failure, Ledger, Round, Runner, Scan, Verdict,
+    BaselineMark, Class, Exit, Failure, Ledger, Round, RoundError, Runner, Scan, Verdict,
 };
 use atelier::check::core::rules::{CheckRule, ScanContext};
 use atelier::config::core::checks::Rule;
@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -288,9 +289,54 @@ fn a_saved_round_that_may_not_be_on_disk_keeps_its_verdict() {
 }
 
 #[test]
-fn a_round_without_units_is_not_no_change() {
+fn a_start_that_may_not_be_on_disk_is_told_when_the_end_is() {
     let fx = Fixture::new();
-    assert_eq!(fx.finish(&FakeRule::new(&[], |_, _| holds(&[]))).0, 5);
+    let elsewhere = TempDir::new().unwrap();
+    let target = elsewhere.path().join("intake.json");
+    fx.write(r#"{"schema":1}"#);
+    fs::rename(fx.ledger.path(), &target).unwrap();
+    symlink(&target, fx.ledger.path()).unwrap();
+    let mode = |mode| fs::set_permissions(elsewhere.path(), PermissionsExt::from_mode(mode));
+
+    // A folder that cannot be read can be written to, but not synced.
+    mode(0o300).unwrap();
+    let round = fx.run(&FakeRule::new(&[APP], |_, _| {
+        mode(0o700).unwrap();
+        holds(&[])
+    }));
+    assert!(round.unsynced.is_some());
+    assert_eq!(round.result.unwrap().failures, []);
+    let next = fx.run(&FakeRule::new(&[APP], |_, _| holds(&[])));
+    assert!(next.unsynced.is_none());
+}
+
+#[test]
+fn without_units_no_round_starts_and_the_ledger_stays() {
+    let fx = Fixture::new();
+    let rule = FakeRule::new(&[], |_, _| holds(&[]));
+    let codes = || {
+        let rules: [&dyn CheckRule; 1] = [&rule];
+        let runner = fx.runner(&rules);
+        let told = |error: Option<RoundError>| {
+            let error = error.expect("a round without units has no result");
+            let exit = guarded(&mut Vec::new(), &mut Vec::new(), |output| {
+                tell_round_error(&error, output)
+            });
+            exit.code()
+        };
+        [
+            told(runner.run().result.err()),
+            told(runner.baseline().result.err()),
+            told(runner.preview().err()),
+        ]
+    };
+    assert_eq!(codes(), [3; 3]);
+    assert!(!fx.ledger.path().exists());
+
+    fx.finish(&FakeRule::new(&[APP], |_, _| holds(&["k"])));
+    let before = fs::read(fx.ledger.path()).unwrap();
+    assert_eq!(codes(), [3; 3]);
+    assert_eq!(fs::read(fx.ledger.path()).unwrap(), before);
 }
 
 #[test]
@@ -309,6 +355,22 @@ fn a_unit_without_a_baseline_is_not_read() {
     let document = fx.json();
     let fail = &at(&document, OTHER)["fail"];
     assert_eq!(fail["code"], "baseline_required");
+}
+
+#[test]
+fn a_unit_without_a_baseline_says_so_even_when_the_time_has_ended() {
+    let fx = Fixture::new();
+    let marked = json!({"schema": 1, "scopes": {"new.issue":
+        {APP: {"baseline": {"at": NOW - DAY}}}}});
+    fx.write(&marked.to_string());
+    let mut rule = FakeRule::new(&[APP, OTHER], |_, _| {
+        fx.clock.advance(45);
+        holds(&[])
+    });
+    rule.needs_baseline = true;
+    assert_eq!(fx.finish(&rule).0, 5);
+    let document = fx.json();
+    assert_eq!(at(&document, OTHER)["fail"]["code"], "baseline_required");
 }
 
 #[test]
