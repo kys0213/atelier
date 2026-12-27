@@ -335,6 +335,12 @@ class PlanPush(ReleaseTest):
                 merged = self.set_version("1.0.0")
                 self.fails("release-notes/1.0.0.md is not a regular file", *self.push(self.first, merged))
 
+    def test_takes_notes_that_are_an_executable_file(self):
+        (self.repo / "release-notes/1.0.0.md").chmod(0o755)
+        merged = self.set_version("1.0.0")
+        self.assertIn("100755 blob", self.git("ls-tree", merged, "--", "release-notes/1.0.0.md"))
+        self.passes(*self.push(self.first, merged))
+
     def test_stops_before_the_tag_when_the_notes_are_too_long(self):
         self.write_notes("가" * MAX_NOTES)
         self.passes(*self.push(self.first, self.set_version("1.0.0")))
