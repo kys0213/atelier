@@ -77,7 +77,7 @@ pub fn run(cli: Cli) -> i32 {
     let home = match AtelierHome::new(std::env::var_os("HOME")) {
         Ok(home) => home,
         Err(error) => {
-            say(&store_error_line(&error));
+            say(&error.line());
             return BAD_CONFIG;
         }
     };
@@ -95,7 +95,7 @@ pub fn run(cli: Cli) -> i32 {
 
 fn error_lines(error: &ConfigError, file: &Path) -> Vec<String> {
     match error {
-        ConfigError::Store(error) => vec![store_error_line(error)],
+        ConfigError::Store(error) => vec![error.line()],
         ConfigError::Invalid(problems) => problems
             .iter()
             .map(|problem| format!("오류: {}", in_file(problem, file)))
@@ -115,15 +115,6 @@ fn error_lines(error: &ConfigError, file: &Path) -> Vec<String> {
             });
             added.chain(hints).collect()
         }
-    }
-}
-
-/// Scripts look for these names to tell that trying again is enough.
-fn store_error_line(error: &StoreError) -> String {
-    match error {
-        StoreError::LockBusy { .. } => format!("오류[lock_busy]: {error}"),
-        StoreError::FileChanged { .. } => format!("오류[file_changed]: {error}"),
-        _ => format!("오류: {error}"),
     }
 }
 
@@ -240,19 +231,4 @@ fn print(text: &str) -> i32 {
 
 fn say(message: &str) {
     let _ = writeln!(io::stderr(), "{message}");
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_failures_worth_another_try_are_named() {
-        let path = std::path::PathBuf::from("/x");
-        let busy = StoreError::LockBusy { path: path.clone() };
-        assert!(store_error_line(&busy).starts_with("오류[lock_busy]: "));
-        let changed = store_error_line(&StoreError::FileChanged { path });
-        assert!(changed.starts_with("오류[file_changed]: ") && changed.contains("다시 실행"));
-        assert!(store_error_line(&StoreError::Home).starts_with("오류: "));
-    }
 }

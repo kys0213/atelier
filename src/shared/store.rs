@@ -10,6 +10,9 @@ use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// How long a command waits for another one to let go of a document.
+pub const LOCK_WAIT: Duration = Duration::from_secs(5);
+
 const LOCK_POLL: Duration = Duration::from_millis(20);
 
 #[derive(Debug)]
@@ -77,6 +80,18 @@ impl fmt::Display for StoreError {
 }
 
 impl std::error::Error for StoreError {}
+
+impl StoreError {
+    /// The line for the user. Scripts look for the names in brackets to tell
+    /// that trying again is enough.
+    pub fn line(&self) -> String {
+        match self {
+            StoreError::LockBusy { .. } => format!("오류[lock_busy]: {self}"),
+            StoreError::FileChanged { .. } => format!("오류[file_changed]: {self}"),
+            _ => format!("오류: {self}"),
+        }
+    }
+}
 
 impl fmt::Display for Unusable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -431,6 +446,16 @@ fn new_file(path: &Path) -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_failures_worth_another_try_are_named() {
+        let path = PathBuf::from("/x");
+        let busy = StoreError::LockBusy { path: path.clone() };
+        assert!(busy.line().starts_with("오류[lock_busy]: "));
+        let changed = StoreError::FileChanged { path }.line();
+        assert!(changed.starts_with("오류[file_changed]: ") && changed.contains("다시 실행"));
+        assert!(StoreError::Home.line().starts_with("오류: "));
+    }
 
     struct Fixture {
         _home: tempfile::TempDir,
