@@ -220,12 +220,12 @@ class PlanPush(ReleaseTest):
         self.assertEqual(self.outputs["sha"], merged)
 
     def test_a_lower_version_on_a_merged_branch_is_not_a_revert(self):
-        self.git("checkout", "-q", "-b", "side")
+        merged = self.set_version("1.0.0")
+        self.git("checkout", "-q", "-b", "side", self.first)
         self.write("side.rs", "code")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "side")
         self.git("checkout", "-q", "main")
-        merged = self.set_version("1.0.0")
         self.git("merge", "-q", "--no-ff", "-m", "merge", "side")
         self.git("push", "-q", "origin", "main")
         self.passes(*self.push(self.first, merged))
