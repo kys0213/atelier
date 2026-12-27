@@ -78,22 +78,29 @@ pub struct Continue<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextStep {
     Keep,
-    /// It is the current text, but another one is recorded.
+    /// It is the current text, but the record does not say so.
     Record,
     Replace,
     /// The user changed it.
     Edited,
+    /// It is neither the text before nor the one that was being written when an
+    /// install was cut. Orca or the user changed it.
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Next {
     /// Take the baseline, try it, turn it on and record that.
     Arm,
-    /// It is on, and only the record does not say so.
-    RecordArmed,
+    /// It is on, but nothing shows that it was tried. Take the baseline, try it
+    /// and record that.
+    Try,
     LeaveOn,
     /// The user turned it off.
     LeaveOff,
+    /// It is off after an install that was turning it on was cut. The user may
+    /// have turned it off since.
+    LeaveCut,
     /// Leave it off although it was never on.
     Hold(Hold),
 }
@@ -101,6 +108,8 @@ pub enum Next {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hold {
     TextEdited,
+    /// Turn it off if it is on, for `TextStep::Unknown`.
+    TextUnknown,
     /// Orca stored another text than it was sent.
     StoredDifferently,
     OtherBot,
@@ -168,11 +177,16 @@ fn go_on<'a>(
     registration: &Registration,
     chosen: Option<&str>,
 ) -> Continue<'a> {
-    let step = |field, difference| match (difference, registration.holds(field, automation)) {
-        (Difference::Changed, true) => TextStep::Replace,
-        (Difference::Changed, false) => TextStep::Edited,
-        (_, true) => TextStep::Keep,
-        (_, false) => TextStep::Record,
+    let step = |field, difference| {
+        let holds = registration.holds(field, automation);
+        let replacing = registration.is_replacing(field);
+        match (difference, holds, replacing) {
+            (Difference::Changed, true, _) => TextStep::Replace,
+            (Difference::Changed, false, true) => TextStep::Unknown,
+            (Difference::Changed, false, false) => TextStep::Edited,
+            (_, true, false) => TextStep::Keep,
+            (_, _, _) => TextStep::Record,
+        }
     };
     let texts = texts(job);
     let prompt = step(Field::Prompt, texts.prompt_difference(&automation.prompt));
@@ -181,9 +195,12 @@ fn go_on<'a>(
         texts.precheck_difference(automation.precheck.as_ref()),
     );
     let edited = [prompt, precheck].contains(&TextStep::Edited);
+    let unknown = [prompt, precheck].contains(&TextStep::Unknown);
     let next = match (registration.is_armed(), automation.enabled) {
+        _ if unknown => Next::Hold(Hold::TextUnknown),
         (true, true) => Next::LeaveOn,
         (true, false) => Next::LeaveOff,
+        (false, false) if registration.is_arming() => Next::LeaveCut,
         (false, false) if edited => Next::Hold(Hold::TextEdited),
         (false, _) => first_arming(automation, chosen),
     };
@@ -198,7 +215,7 @@ fn go_on<'a>(
 
 fn first_arming(automation: &Automation, chosen: Option<&str>) -> Next {
     if automation.enabled {
-        Next::RecordArmed
+        Next::Try
     } else if belongs_to(automation, chosen) {
         Next::Arm
     } else {

@@ -1,5 +1,5 @@
 use super::{item_key, CheckRule, ScanContext};
-use crate::check::core::engine::{Failure, Found, Scan};
+use crate::check::core::engine::{Failure, Found, Ledger, Scan, ScopeId};
 use crate::config::core::checks::Rule;
 use crate::shared::text::cut;
 use crate::sources::gh::{Gh, Issue};
@@ -128,6 +128,12 @@ impl Shortened {
 fn number(facts: &Map<String, Value>) -> Option<u64> {
     let (_, number) = facts.get("url")?.as_str()?.rsplit_once('/')?;
     number.parse().ok()
+}
+
+/// Whether a scan of the repo has a number to start from.
+pub fn has_baseline(ledger: &Ledger, repo: &str) -> bool {
+    let memo = ledger.marked(&ScopeId::new(Rule::NewIssue, repo));
+    memo.is_some_and(|memo| floor(memo).is_some())
 }
 
 fn floor(memo: Option<&Value>) -> Option<u64> {

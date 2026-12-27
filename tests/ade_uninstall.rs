@@ -7,7 +7,8 @@ use ade_support::orca::{until_killed, Fault, World, FAULTS};
 use ade_support::{armed, claimed, nothing, registered, stored, unrelated};
 use atelier::ade::commands::install::Mode;
 use atelier::ade::commands::uninstall::{run, Call};
-use atelier::ade::core::record::InstallRecord;
+use atelier::ade::core::record::{Field, InstallRecord};
+use atelier::ade::core::texts::texts;
 use atelier::ade::core::uninstall::Uninstaller;
 use atelier::config::core::key::Job;
 use atelier::sources::orca::Automation;
@@ -377,10 +378,9 @@ fn nothing_is_planned_from_what_cannot_be_read() {
 
 #[test]
 fn what_cannot_be_removed_is_told_and_the_other_job_goes_on() {
-    // status, automations, automations, remove
     for fault in [Fault::Refused, Fault::NotDone] {
         let world = whole();
-        world.fail(4, fault);
+        world.fail_on("remove auto-intake", fault);
         let said = apply(&world);
         let parts = [
             "실패: atelier/intake",
@@ -397,7 +397,7 @@ fn what_cannot_be_removed_is_told_and_the_other_job_goes_on() {
         .automations
         .borrow_mut()
         .retain(|a| a.id != "auto-intake");
-    world.fail(4, Fault::Refused);
+    world.fail_on("off auto-health", Fault::Refused);
     let told = [
         "실패: atelier/health",
         "orca automations edit 'auto-health' --disabled",
@@ -424,8 +424,8 @@ fn an_uninstall_goes_on_wherever_it_was_cut() {
             counted.fail(usize::MAX, fault);
             assert_eq!(apply(&counted).code, 0);
             let calls = counted.calls();
-            assert!(calls >= 7, "{calls}");
-            for call in 1..=calls {
+            assert!(calls.len() >= 7, "{calls:?}");
+            for call in 1..=calls.len() {
                 let world = prepare();
                 world.fail(call, fault);
                 until_killed(|| apply(&world));
@@ -444,4 +444,47 @@ fn an_uninstall_goes_on_wherever_it_was_cut() {
     };
     ends(whole, &[]);
     ends(mixed, &[("auto-health".to_string(), false)]);
+}
+
+/// An install was cut while it wrote a new prompt, and while it turned the
+/// automation on.
+#[test]
+fn what_an_install_left_unfinished_is_still_known_as_ours() {
+    let sent = Automation {
+        prompt: format!("a new prompt\n{}", texts(INTAKE).mark),
+        ..stored(INTAKE)
+    };
+    let theirs = Automation {
+        prompt: format!("another prompt\n{}", texts(INTAKE).mark),
+        ..stored(INTAKE)
+    };
+    let mut replacing = armed(INTAKE, &stored(INTAKE));
+    let entry = replacing.entry_mut(INTAKE).unwrap();
+    let registration = entry.registration_mut().unwrap();
+    registration.begin_replacing(Field::Prompt, &sent);
+    let mut arming = registered(INTAKE, &stored(INTAKE));
+    let entry = arming.entry_mut(INTAKE).unwrap();
+    entry.registration_mut().unwrap().begin_arming(1);
+
+    let removed = ("지운 자동화", "remove auto-intake");
+    let kept = ("직접 고친 값: 프롬프트", "off auto-intake");
+    for (record, automation, (told, call)) in [
+        (&replacing, stored(INTAKE), removed),
+        (&replacing, sent.clone(), removed),
+        (&replacing, theirs, kept),
+        (&arming, stored(INTAKE), removed),
+        (&arming, sent, kept),
+    ] {
+        for enabled in [true, false] {
+            let automation = Automation {
+                enabled,
+                ..automation.clone()
+            };
+            let world = world(saved(record.clone()), &[automation]);
+            assert_says(&apply(&world), 0, &[told]);
+            let acts = enabled || call.starts_with("remove");
+            assert_eq!(world.changes(), if acts { vec![call] } else { vec![] });
+            assert_eq!(jobs(&world), json!({}));
+        }
+    }
 }

@@ -13,7 +13,7 @@ pub struct Draft {
 impl Draft {
     /// `read` is the document, when there is one.
     pub fn new(read: Option<Map<String, Value>>) -> Result<Self, Vec<Problem>> {
-        let seen = read.unwrap_or_else(|| Map::from_iter([("schema".to_string(), SCHEMA.into())]));
+        let seen = read.unwrap_or_else(no_settings);
         Settings::from_document(&seen)?;
         Ok(Draft {
             wanted: seen.clone(),
@@ -40,13 +40,28 @@ impl Draft {
     /// Writes nothing when the document is no longer the one that was read.
     pub fn save(&self, document: &Document) -> Result<Updated<()>, StoreError> {
         document.update(LOCK_WAIT, |now| {
-            if *now != self.seen {
-                return Err(StoreError::FileChanged {
-                    path: document.path().to_path_buf(),
-                });
-            }
+            self.compare(now, document)?;
             *now = self.wanted.clone();
             Ok(())
         })
     }
+
+    /// Fails when the document is no longer the one that was read.
+    pub fn check(&self, document: &Document) -> Result<(), StoreError> {
+        let now = document.read()?.unwrap_or_else(no_settings);
+        self.compare(&now, document)
+    }
+
+    fn compare(&self, now: &Map<String, Value>, document: &Document) -> Result<(), StoreError> {
+        if *now == self.seen {
+            return Ok(());
+        }
+        Err(StoreError::FileChanged {
+            path: document.path().to_path_buf(),
+        })
+    }
+}
+
+fn no_settings() -> Map<String, Value> {
+    Map::from_iter([("schema".to_string(), SCHEMA.into())])
 }
