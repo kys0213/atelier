@@ -62,6 +62,7 @@ capability 슬래시(commit-and-pr, prioritize-issues, hook-config, scaffold-con
 atelier는 단일 Rust crate(저장소 루트)로 빌드되며, 바이너리 `atelier` 하나가 subcommand로 라우팅합니다.
 
 ```
+atelier config <get|set|list>             # 이 컴퓨터의 설정 (~/.atelier/config.json)
 atelier drift <check|sync>                # setup 이 복사한 산출물의 드리프트 판정/갱신 (shell 스크립트 → Rust 포팅)
 atelier git <reviews|guard|hook>          # git-utils 의 기계적 호출 표면 (TypeScript → Rust 포팅)
 atelier session <push-check|ensure-env>   # 세션 경계 hook (SessionStart / Stop)

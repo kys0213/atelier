@@ -8,7 +8,7 @@ use clap::Parser;
 #[command(
     name = "atelier",
     version,
-    about = "Unified development workflow CLI (drift, code-style, git, session, orchestrator)"
+    about = "Unified development workflow CLI (config, drift, code-style, git, session, orchestrator)"
 )]
 pub struct AtelierCli {
     #[command(subcommand)]
@@ -17,6 +17,13 @@ pub struct AtelierCli {
 
 #[derive(clap::Subcommand)]
 pub enum AtelierCommand {
+    /// Settings of this computer (get / set / list)
+    #[command(disable_help_flag = true)]
+    Config {
+        /// Arguments forwarded verbatim to the config subsystem
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Setup-copied artifact drift judgement and re-sync
     #[command(disable_help_flag = true)]
     Drift {
@@ -58,6 +65,10 @@ pub enum AtelierCommand {
 pub fn run() -> i32 {
     let cli = AtelierCli::parse();
     match cli.command {
+        AtelierCommand::Config { args } => {
+            let argv = std::iter::once("config".to_string()).chain(args);
+            crate::config::run_from(argv)
+        }
         AtelierCommand::Drift { args } => {
             let argv = std::iter::once("drift".to_string()).chain(args);
             crate::drift::run_from(argv)
