@@ -22,7 +22,7 @@ pub fn hint(code: &str, job: Job, unit: &str) -> String {
         }
         "too_many_issues" => {
             return format!(
-                "열린 이슈가 1,000건을 넘는 저장소는 1.0에서는 지원하지 않습니다. 점검 목록에서 빼려면 `atelier config set repos $(atelier config get repos | grep -vixF '{unit}')`를 실행하세요"
+                "열린 이슈가 1,000건을 넘는 저장소는 1.0에서는 지원하지 않습니다. 점검 목록에서 빼려면 `atelier config set repos $(atelier config get repos | grep -vixF '{unit}')`를, 저장소가 이것 하나뿐이면 `atelier config set repos --unset`을 실행하세요"
             )
         }
         "internal_error" => "atelier의 결함입니다. 저장소 이름과 `atelier --version`에 나오는 버전을 https://github.com/kys0213/atelier/issues 에 알려 주세요",
