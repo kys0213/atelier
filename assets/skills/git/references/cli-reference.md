@@ -60,7 +60,11 @@ atelier git guard <write|commit|pr> --project-dir=<p> [--create-branch-script=<s
 - `pr`: 현재 브랜치에 열린 PR 이 있으면 `gh pr create` 차단 (exit 2). branch 옵션 불필요. legacy alias: `atelier git pr-guard`.
 - **git 의 답을 얻지 못하면 차단** (exit 2): `write`·`commit`·`pr` 이 같다.
   - git 을 실행하지 못한 경우: git 이 없거나, 시작하지 못하거나, 신호로 끝났다.
-  - git 이 저장소를 읽지 못한 경우: 소유자가 다른 폴더, 깨진 저장소·전역 git 설정, worktree 의 `.git` 이 가리키는 곳이 없음, 손상된 `.git`, 그 밖의 모르는 오류. 메시지에 git 오류와 복구 방법이 나온다.
+  - git 이 guard 의 옵션을 모르는 경우(종료 코드 129): git 2.22 이상이 필요하다. 메시지에 `git --version` 의 답이 나오고, 2.22 보다 낮을 때만 올리라고 안내한다.
+  - git 이 저장소를 읽지 못한 경우: 소유자가 다른 폴더, 읽을 권한이 없는 `.git`, 깨진 저장소·전역 git 설정, worktree 의 `.git` 이 가리키는 곳이 없음, 손상된 `.git`, 깨진 `refs/remotes/origin/HEAD`, 잘못된 `GIT_DIR`, 그 밖의 모르는 오류. 메시지에 git 오류와 복구 방법이 나온다.
+  - 권한과 손상은 git 의 문구가 같아서 디스크를 직접 보고 구분한다. 권한이면 막힌 경로와 고치는 명령을, 손상이면 백업을 먼저 안내한다.
+  - `chmod`·`chown`·`rm` 명령은 링크를 푼 대상이 저장소 폴더 안의 git 폴더일 때만 준다. `rm` 은 그 안의 `refs/remotes/origin` 에 있는 파일에만 준다. 그 밖이면(worktree, `.git` 이 저장소 폴더 자신을 가리키는 경우 포함) 실제 경로를 보여 주고 원래 저장소가 맞는지 먼저 확인하라고 안내한다. bare 저장소는 폴더 전체가 git 폴더다.
+  - 경로에 제어 문자, 방향을 바꾸는 문자, 보이지 않는 문자가 있으면 명령을 주지 않는다.
   - 저장소가 아닌 것이 확실하면 통과한다: 폴더와 그 상위 어디에도 `.git` 이나 bare 저장소가 없거나, git 이 `GIT_CEILING_DIRECTORIES`·파일 시스템 경계 때문에 상위 저장소를 찾지 않은 경우다.
   - `gh` 를 실행하지 못하는 `pr` 은 통과한다.
 - `--default-branch` 미지정 시 guard 가 런타임에 readonly 감지(`origin/HEAD` → main/develop/master 추측)한다.
@@ -96,7 +100,7 @@ Write/Edit·Commit guard 2종의 감지·마이그레이션·등록을 한 번�
 
 수행 순서:
 
-0. `$HOME/.local/bin/atelier --version` 이 성공하는지 확인한다. 실패하면 아무것도 바꾸지 않고 exit 1 로 끝난다.
+0. `$HOME/.local/bin/atelier --version` 이 성공하는지 확인한다. 실패하거나 `HOME` 이 없거나 절대 경로가 아니면 아무것도 바꾸지 않고 exit 1 로 끝난다.
 1. `git remote set-head origin --auto` (project-dir 기준) — `origin/HEAD` warm-up. 실패해도 계속 진행하고
    `originHeadWarmed: false` 로 보고한다.
 2. 기본 브랜치 감지 — `gh repo view --json defaultBranchRef` → 실패 시 readonly 감지. 값이 없거나 공백이면
@@ -104,11 +108,12 @@ Write/Edit·Commit guard 2종의 감지·마이그레이션·등록을 한 번�
    모든 편집 차단). `project` 에서 감지하지 못하면 이미 있던 값을 유지한다. 셸에서 따옴표가 필요한 이름은
    명령에 넣지 않는다.
 3. 그 scope 의 settings.json 에 있는 `write`·`commit`·`pr` guard 등록을 새 형식으로 **제자리에서** 바꾼다. matcher, `timeout`, 그 밖의 필드와 명령 인자를 유지한다. legacy `pr-guard` 는 `guard pr` 로 바꾼다. 다른 등록에 완전히 덮이는 중복은 지운다.
+   남는 등록이 지우는 등록보다 약하지 않을 때만 덮는 것으로 본다. `commit` 의 `--opaque-exec ask|allow`, 다른 `--project-dir`, 다른 `--default-branch`(한쪽에만 있는 것 포함), 모르는 인자가 있는 등록은 기본 등록을 덮지 않아 둘 다 남는다. `timeout` 이 더 짧거나 숫자가 아닌 등록도 덮지 않는다(없으면 Claude Code 의 기본값 600초로 비교한다). 2.1.295 보다 낮은 Claude Code 는 시간 초과를 통과시키기 때문이다.
 4. 없는 `write`(`Write|Edit`)·`commit`(`Bash`) 를 등록한다. `pr` 은 새로 등록하지 않는다. 3과 4를 **단일 쓰기**로 저장하고, 바뀐 것이 없으면 쓰지 않는다.
 
 - **등록되는 명령**: `"$HOME"/.local/bin/atelier git guard <대상> …` 뒤에 실패 처리를 붙이고 `"onFailure": "block"` 을 함께 기록한다. POSIX sh 에서 동작한다. `user` 는 atelier 를 실행하지 못하면 막는다. `project` 는 CLI 가 없으면 경고(`systemMessage`)하고 통과하고, 설치됐는데 실패하면 막는다.
 - `--existing-only` 는 3만 한다. 1·2 를 건너뛰고 있던 `--default-branch` 값을 유지한다.
-- 다른 명령으로 감싸거나 셸 연산자를 더한 등록은 바꾸지 않고 `leftAsIs` 로 알린다.
+- 다른 명령으로 감싸거나 셸 연산자를 더한 등록은 바꾸지 않고 `leftAsIs` 로 알린다. `"$HOME/.local/bin/atelier" git guard write` 처럼 경로 전체를 따옴표로 감싸거나 공백이 더 있는 등록도 같다. 이렇게 표기만 다른 단순한 호출이면, 3 의 기준으로 기본 등록을 덮을 때만 같은 guard 를 새로 등록하지 않는다. matcher 가 좁거나, `if`·`async` 가 있거나, 인자나 `timeout` 이 보호를 약하게 하면 기본 등록을 더한다.
 - 다른 scope 의 settings.json 과 프로젝트의 settings.local.json 은 바꾸지 않고, guard 가 있으면 `elsewhere` 로 알린다.
 
 - `--scope user` 는 `--default-branch` 를 박지 않고, 있던 값도 지운다 — 전역 pin 하나가 모든 프로젝트에 한 repo 의 기본

@@ -6,7 +6,7 @@ use crate::git::commands::hook::{
 };
 use crate::git::core::git::{GitService, OriginHeadWarmer};
 use crate::git::core::github::RepoDefaultBranch;
-use crate::git::core::guard_command::{mentions_guard, Form, GuardCommand};
+use crate::git::core::guard_command::{mentions_guard, plain_guard, Form, GuardCommand};
 use crate::git::core::installed_cli::InstalledCli;
 use crate::git::types::{
     CmdResult, DetectedBranch, GuardChange, GuardSetupOutput, GuardTargetKind, HookScope,
@@ -20,6 +20,7 @@ const HOOK_TYPE: &str = "PreToolUse";
 const INSTALLED_GUARDS: [GuardTargetKind; 2] = [GuardTargetKind::Write, GuardTargetKind::Commit];
 
 /// Hook fields that do not narrow when the hook runs or what its failure does.
+/// How long it may run is compared apart.
 const HARMLESS_FIELDS: [&str; 5] = ["type", "command", "timeout", "onFailure", "statusMessage"];
 
 pub struct GuardSetupDeps<'a> {
@@ -131,72 +132,128 @@ struct Outcome {
     left_as_is: Vec<String>,
 }
 
+/// Claude Code gives a command hook this many seconds unless it has a `timeout`.
+const DEFAULT_TIMEOUT: f64 = 600.0;
+
+/// A hook that runs a guard, and the tools it runs for.
+struct GuardHook {
+    matcher: Option<String>,
+    hook: Value,
+    command: GuardCommand,
+}
+
+impl GuardHook {
+    fn own(target: GuardTargetKind, scope: HookScope, pin: &Pin) -> Self {
+        let mut command = GuardCommand::new(target);
+        pin.apply(&mut command);
+        GuardHook {
+            matcher: Some(own_matcher(target).to_string()),
+            hook: json!({
+                "type": "command",
+                "command": command.render(scope),
+                "onFailure": OnFailure::Block,
+            }),
+            command,
+        }
+    }
+
+    /// Whether every call that `other` blocks is blocked by this one too.
+    fn covers(&self, other: &GuardHook) -> bool {
+        let runs_always = self.hook.as_object().is_some_and(|hook| {
+            hook.keys()
+                .all(|field| HARMLESS_FIELDS.contains(&field.as_str()))
+        });
+        let waits_as_long = match (self.timeout(), other.timeout()) {
+            (Some(mine), Some(others)) => mine >= others,
+            _ => false,
+        };
+        runs_always
+            && waits_as_long
+            && self.command.protects_as_much_as(&other.command)
+            && matches_every_tool_of(self.matcher.as_deref(), other.matcher.as_deref())
+    }
+
+    /// `None` when it is not a number.
+    fn timeout(&self) -> Option<f64> {
+        match self.hook.get("timeout") {
+            Some(timeout) => timeout.as_f64(),
+            None => Some(DEFAULT_TIMEOUT),
+        }
+    }
+}
+
 /// A guard atelier registered, and where it stands in the settings.
 struct Registered {
     group: usize,
     index: usize,
-    matcher: Option<String>,
-    before: Value,
+    guard: GuardHook,
     after: Value,
-    command: GuardCommand,
     dropped: bool,
 }
 
+/// A command that runs a guard and that atelier did not write.
+struct Foreign {
+    command: String,
+    /// `None` when it does more than run the guard.
+    guard: Option<GuardHook>,
+}
+
 fn rewrite(settings: &mut Value, input: &GuardSetupInput, pin: &Pin) -> Result<Outcome, String> {
-    let (mut found, left_as_is) = find_guards(settings);
-    for guard in &mut found {
-        pin.apply(&mut guard.command);
-        guard.after["command"] = json!(guard.command.render(input.scope));
-        guard.after["onFailure"] = json!(OnFailure::Block);
+    let (mut found, foreign) = find_guards(settings);
+    for entry in &mut found {
+        pin.apply(&mut entry.guard.command);
+        entry.after["command"] = json!(entry.guard.command.render(input.scope));
+        entry.after["onFailure"] = json!(OnFailure::Block);
     }
     drop_redundant(&mut found);
 
     let mut changes: Vec<GuardChange> = found
         .iter()
-        .filter(|guard| guard.dropped || guard.before != guard.after)
-        .map(|guard| GuardChange {
-            guard: guard.command.target,
-            matcher: guard.matcher.clone(),
-            before: Some(guard.before.clone()),
-            after: (!guard.dropped).then(|| guard.after.clone()),
+        .filter(|entry| entry.dropped || entry.guard.hook != entry.after)
+        .map(|entry| GuardChange {
+            guard: entry.guard.command.target,
+            matcher: entry.guard.matcher.clone(),
+            before: Some(entry.guard.hook.clone()),
+            after: (!entry.dropped).then(|| entry.after.clone()),
         })
         .collect();
 
     if !found.is_empty() {
         let groups = groups_mut(settings, HOOK_TYPE)?;
-        for guard in found.iter().rev() {
-            let hooks = groups[guard.group]["hooks"].as_array_mut();
+        for entry in found.iter().rev() {
+            let hooks = groups[entry.group]["hooks"].as_array_mut();
             let hooks = hooks.ok_or("hooks is not an array")?;
-            if guard.dropped {
-                hooks.remove(guard.index);
+            if entry.dropped {
+                hooks.remove(entry.index);
             } else {
-                hooks[guard.index] = guard.after.clone();
+                hooks[entry.index] = entry.after.clone();
             }
         }
-        if found.iter().any(|guard| guard.dropped) {
+        if found.iter().any(|entry| entry.dropped) {
             drop_empty_groups(groups);
         }
     }
 
     if !input.existing_only {
         for target in INSTALLED_GUARDS {
-            if found.iter().any(|guard| guard.command.target == target) {
+            let own = GuardHook::own(target, input.scope, pin);
+            if found
+                .iter()
+                .any(|entry| entry.guard.command.target == target)
+                || foreign
+                    .iter()
+                    .filter_map(|entry| entry.guard.as_ref())
+                    .any(|guard| guard.covers(&own))
+            {
                 continue;
             }
-            let mut command = GuardCommand::new(target);
-            pin.apply(&mut command);
-            let hook = json!({
-                "type": "command",
-                "command": command.render(input.scope),
-                "onFailure": OnFailure::Block,
-            });
-            let matcher = own_matcher(target);
-            add_hook(groups_mut(settings, HOOK_TYPE)?, matcher, hook.clone())?;
+            let groups = groups_mut(settings, HOOK_TYPE)?;
+            add_hook(groups, own_matcher(target), own.hook.clone())?;
             changes.push(GuardChange {
                 guard: target,
-                matcher: Some(matcher.to_string()),
+                matcher: own.matcher,
                 before: None,
-                after: Some(hook),
+                after: Some(own.hook),
             });
         }
     }
@@ -205,11 +262,11 @@ fn rewrite(settings: &mut Value, input: &GuardSetupInput, pin: &Pin) -> Result<O
     Ok(Outcome {
         commands: now
             .iter()
-            .filter_map(|guard| command_of(&guard.after))
+            .filter_map(|entry| command_of(&entry.after))
             .map(str::to_string)
             .collect(),
         changes,
-        left_as_is,
+        left_as_is: foreign.into_iter().map(|entry| entry.command).collect(),
     })
 }
 
@@ -226,9 +283,9 @@ fn command_of(hook: &Value) -> Option<&str> {
 
 /// The guards atelier registered, in file order, and the commands that run a
 /// guard in another way.
-fn find_guards(settings: &Value) -> (Vec<Registered>, Vec<String>) {
+fn find_guards(settings: &Value) -> (Vec<Registered>, Vec<Foreign>) {
     let mut found = Vec::new();
-    let mut others = Vec::new();
+    let mut foreign = Vec::new();
     let groups = settings["hooks"][HOOK_TYPE].as_array();
     for (group, entry) in groups.into_iter().flatten().enumerate() {
         let hooks = entry.get("hooks").and_then(Value::as_array);
@@ -238,42 +295,49 @@ fn find_guards(settings: &Value) -> (Vec<Registered>, Vec<String>) {
             };
             // With `args`, `command` is a program and not shell text.
             let shell_text = hook["type"] == "command" && hook.get("args").is_none();
+            let guard = |command| GuardHook {
+                matcher: entry
+                    .get("matcher")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                hook: hook.clone(),
+                command,
+            };
             match GuardCommand::parse(text).filter(|_| shell_text) {
                 Some(command) => found.push(Registered {
                     group,
                     index,
-                    matcher: entry
-                        .get("matcher")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    before: hook.clone(),
+                    guard: guard(command),
                     after: hook.clone(),
-                    command,
                     dropped: false,
                 }),
-                None if mentions_guard(text) => others.push(text.to_string()),
+                None if mentions_guard(text) => foreign.push(Foreign {
+                    command: text.to_string(),
+                    guard: plain_guard(text).filter(|_| shell_text).map(guard),
+                }),
                 None => {}
             }
         }
     }
-    (found, others)
+    (found, foreign)
 }
 
 /// Drops the registrations nobody changed whose calls another one covers. Later
 /// ones go first: a setup run by an older version appends its own.
 fn drop_redundant(found: &mut [Registered]) {
     for at in (0..found.len()).rev() {
-        let redundant = is_untouched(&found[at])
+        let guard = &found[at].guard;
+        let redundant = is_untouched(guard)
             && found
                 .iter()
                 .enumerate()
-                .any(|(other, guard)| other != at && !guard.dropped && covers(guard, &found[at]));
+                .any(|(other, entry)| other != at && !entry.dropped && entry.guard.covers(guard));
         found[at].dropped = redundant;
     }
 }
 
-fn is_untouched(guard: &Registered) -> bool {
-    let fields_are_own = guard.before.as_object().is_some_and(|hook| {
+fn is_untouched(guard: &GuardHook) -> bool {
+    let fields_are_own = guard.hook.as_object().is_some_and(|hook| {
         hook.iter().all(|(field, value)| match field.as_str() {
             "type" | "command" => true,
             "onFailure" => *value == json!(OnFailure::Block),
@@ -284,18 +348,6 @@ fn is_untouched(guard: &Registered) -> bool {
     fields_are_own
         && guard.matcher.as_deref() == Some(own_matcher(guard.command.target))
         && guard.command.has_only_own_args()
-}
-
-fn covers(kept: &Registered, dropped: &Registered) -> bool {
-    let pin = dropped.command.default_branch();
-    let runs_always = kept.before.as_object().is_some_and(|hook| {
-        hook.keys()
-            .all(|field| HARMLESS_FIELDS.contains(&field.as_str()))
-    });
-    kept.command.target == dropped.command.target
-        && runs_always
-        && (pin.is_none() || pin == kept.command.default_branch())
-        && matches_every_tool_of(kept.matcher.as_deref(), dropped.matcher.as_deref())
 }
 
 /// Compares matchers that are plain tool names joined by `|`; any other pattern
@@ -345,12 +397,12 @@ fn elsewhere(hook: &HookCommand, project_dir: &str, written: &str) -> Vec<OtherS
 }
 
 fn old_guards(settings: &Value) -> Vec<String> {
-    let (found, others) = find_guards(settings);
+    let (found, foreign) = find_guards(settings);
     found
         .iter()
-        .filter(|guard| guard.command.form == Form::OnPath)
-        .filter_map(|guard| command_of(&guard.before))
+        .filter(|entry| entry.guard.command.form == Form::OnPath)
+        .filter_map(|entry| command_of(&entry.guard.hook))
         .map(str::to_string)
-        .chain(others)
+        .chain(foreign.into_iter().map(|entry| entry.command))
         .collect()
 }

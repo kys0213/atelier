@@ -216,6 +216,23 @@ fn a_round_ends_with_what_it_found() {
 }
 
 #[test]
+fn a_slow_round_does_not_hide_the_failure_of_a_later_one() {
+    for (later, code) in [(broken as fn() -> _, 5), (|| holds(&[]), 1)] {
+        let fx = Fixture::new();
+        let slow = FakeRule::new(&[APP], |_, _| {
+            fx.finish(&FakeRule::new(&[APP], |_, _| later()));
+            holds(&["k"])
+        });
+        assert_eq!(fx.finish(&slow).0, code);
+        let runs = &fx.json()["runs"];
+        assert_eq!(
+            (&runs["done"]["gen"], &runs["done"]["exit"]),
+            (&json!(2), &json!(code))
+        );
+    }
+}
+
+#[test]
 fn a_failure_is_recorded_on_its_unit_only() {
     let fx = Fixture::new();
     let rule = FakeRule::new(&[APP, OTHER], |unit, _| {
@@ -230,6 +247,23 @@ fn a_failure_is_recorded_on_its_unit_only() {
     assert_eq!(at(&document, APP)["fail"], Value::Null);
     assert_eq!(at(&document, APP)["items"]["k"]["state"], "pending");
     assert_eq!(at(&document, OTHER)["fail"]["code"], "auth");
+}
+
+#[test]
+fn a_failure_is_recorded_with_the_class_of_its_code() {
+    for (code, class) in [
+        ("timeout", "transient"),
+        ("network", "transient"),
+        ("rate_limited", "transient"),
+        ("server_error", "transient"),
+        ("budget_exhausted", "transient"),
+        ("baseline_required", "fix"),
+        ("unknown", "fix"),
+    ] {
+        let fx = Fixture::new();
+        fx.run(&FakeRule::new(&[APP], |_, _| Err(Failure::new(code))));
+        assert_eq!(at(&fx.json(), APP)["fail"]["class"], class, "{code}");
+    }
 }
 
 #[test]
