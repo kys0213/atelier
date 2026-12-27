@@ -31,6 +31,12 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - name: Check install.sh with shellcheck and BusyBox
+        if: runner.os == 'Linux'
+        run: |
+          shellcheck -s sh install.sh
+          sudo apt-get install -qy busybox
+          INSTALL_TEST_BUSYBOX=$(command -v busybox) cargo test --locked --test install_sh
       - name: Check third-party license notices
         run: |
           python3 scripts/third-party-licenses.py --check
