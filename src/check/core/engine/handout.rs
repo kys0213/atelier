@@ -1,5 +1,5 @@
 use super::ledger::{AckResult, Item, Ledger, ScopeId, State};
-use super::transitions::LEASE;
+use super::transitions::{lease_ended, Class, LEASE};
 use serde_json::{Map, Value};
 
 const DUE_LIMIT: usize = 10;
@@ -8,8 +8,10 @@ const DUE_LIMIT: usize = 10;
 pub struct Due {
     pub at: u64,
     pub items: Vec<DueItem>,
-    /// Items handed out earlier and not acknowledged yet.
+    /// Items handed out earlier, not acknowledged and still in their lease.
     pub in_progress: usize,
+    /// Items whose lease ended and that no scan has found again.
+    pub lease_expired: usize,
     pub pending_remaining: usize,
     /// Units whose last scan failed.
     pub failing: Vec<FailingUnit>,
@@ -19,6 +21,7 @@ pub struct Due {
 pub struct FailingUnit {
     pub scope: ScopeId,
     pub code: String,
+    pub class: Class,
     pub since: u64,
     pub consecutive: u64,
 }
@@ -45,7 +48,12 @@ pub struct DueItem {
 impl Ledger {
     pub fn claim(&mut self, now: u64) -> Due {
         self.runs.unclaimed = 0;
-        let in_progress = self.count(|state| matches!(state, State::Claimed { .. }));
+        let claimed = |ended| {
+            self.count(
+                |state| matches!(state, State::Claimed { at } if lease_ended(*at, now) == ended),
+            )
+        };
+        let (in_progress, lease_expired) = (claimed(false), claimed(true));
         let mut pending: Vec<_> = self
             .scopes
             .known
@@ -81,6 +89,7 @@ impl Ledger {
             at: now,
             items,
             in_progress,
+            lease_expired,
             pending_remaining,
             failing: self.failing(),
         }
@@ -93,6 +102,7 @@ impl Ledger {
             Some(FailingUnit {
                 scope: id.clone(),
                 code: fail.code.clone(),
+                class: fail.class.known(),
                 since: fail.since,
                 consecutive: fail.count,
             })
@@ -118,7 +128,7 @@ impl Ledger {
 impl Item {
     fn claim(&mut self, now: u64) {
         self.state = State::Claimed { at: now };
-        self.tries += 1;
+        self.tries = self.tries.saturating_add(1);
     }
 
     /// Returns the result that stays. `Acted` is not lowered.

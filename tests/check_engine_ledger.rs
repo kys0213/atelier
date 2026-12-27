@@ -61,9 +61,69 @@ fn a_late_older_round_is_dropped_whole() {
 
     for outcome in [complete(&["gone"]), failed("auth", Class::Fix)] {
         let mut ledger = ledger.clone();
-        commit(&mut ledger, &older, outcome, NOW);
+        assert_eq!(commit(&mut ledger, &older, outcome, NOW), Verdict::Pending);
         assert_eq!(at(&json_of(&ledger), APP), &applied);
     }
+}
+
+#[test]
+fn an_issue_only_a_dropped_round_saw_is_left_for_the_next_round() {
+    let read = |keys: &[&str], cursor: u64| {
+        Outcome::Complete(Scan {
+            found: found(keys),
+            memo: Some(json!({"cursor": cursor})),
+        })
+    };
+    let newer_rounds = [
+        (read(&[], 4), 1, vec![]),
+        (failed("network", Class::Transient), 5, vec!["network"]),
+    ];
+    for (outcome, exit, left) in newer_rounds {
+        let mut ledger = with_items(json!({}));
+        round(&mut ledger, read(&[], 4), NOW);
+        let older = ledger.begin(&[scope(APP)], NOW);
+        let newer = ledger.begin(&[scope(APP)], NOW);
+        commit(&mut ledger, &newer, outcome, NOW);
+        let applied = at(&json_of(&ledger), APP).clone();
+
+        let outcomes = BTreeMap::from([(scope(APP), read(&["issue-5"], 5))]);
+        let dropped = ledger.commit(&older, outcomes, NOW).unwrap();
+        assert_eq!(Exit::of_round(&dropped.verdict).code(), exit);
+        let codes = dropped.failures.iter().map(|failure| &failure.code);
+        assert_eq!(codes.collect::<Vec<_>>(), left);
+        let document = json_of(&ledger);
+        assert_eq!(at(&document, APP), &applied);
+        assert_eq!(
+            (&applied["items"], &applied["memo"]),
+            (&json!({}), &json!({"cursor": 4}))
+        );
+
+        let next = ledger.begin(&[scope(APP)], NOW);
+        assert_eq!(next.scopes()[0].memo(), Some(&json!({"cursor": 4})));
+        let outcomes = BTreeMap::from([(scope(APP), read(&["issue-5"], 5))]);
+        let report = ledger.commit(&next, outcomes, NOW).unwrap();
+        assert_eq!((report.verdict, report.added), (Verdict::Pending, 1));
+        let items = at(&json_of(&ledger), APP)["items"].clone();
+        assert_eq!(items["issue-5"]["state"], "pending");
+    }
+}
+
+#[test]
+fn a_round_that_ends_late_does_not_replace_the_latest_end() {
+    let mut ledger = with_items(json!({}));
+    let first = ledger.begin(&[scope(APP)], NOW);
+    ledger.begin(&[scope(APP)], NOW);
+    let third = ledger.begin(&[scope(APP)], NOW);
+    commit(&mut ledger, &third, complete(&["k"]), NOW + 1);
+    let ended = json_of(&ledger)["runs"]["done"].clone();
+    assert_eq!((&ended["gen"], &ended["exit"]), (&json!(3), &json!(0)));
+
+    commit(&mut ledger, &first, failed("auth", Class::Fix), NOW + 2);
+    let runs = &json_of(&ledger)["runs"];
+    assert_eq!(
+        (&runs["done"], &runs["open"]),
+        (&ended, &json!({"2": {"at": NOW}}))
+    );
 }
 
 #[test]
@@ -106,7 +166,12 @@ fn a_failure_keeps_items_and_counts_until_a_success() {
         let verdict = round(&mut ledger, outcome, NOW + index as u64);
         assert_eq!(verdict, Verdict::Pending);
         let document = json_of(&ledger);
-        let expected = json!({"code": code, "since": NOW, "count": index + 1});
+        let class = if code == "timeout" {
+            "transient"
+        } else {
+            "fix"
+        };
+        let expected = json!({"code": code, "class": class, "since": NOW, "count": index + 1});
         assert_eq!(at(&document, APP)["fail"], expected);
         assert_eq!(at(&document, APP)["items"], items);
     }
@@ -185,6 +250,26 @@ fn every_unit_gets_its_turn_when_a_round_can_only_read_one() {
         (&fail["code"], &fail["count"]),
         (&json!("budget_exhausted"), &json!(1))
     );
+}
+
+#[test]
+fn a_real_failure_is_not_hidden_by_the_time_that_ended_before() {
+    let timeout = || failed("timeout", Class::Transient);
+    let later = || failed("a_later_code", Class::Fix);
+    for (outcomes, code, class) in [
+        ([not_tried(), timeout()], "timeout", "transient"),
+        ([timeout(), not_tried()], "timeout", "transient"),
+        ([not_tried(), later()], "a_later_code", "fix"),
+        ([later(), not_tried()], "a_later_code", "fix"),
+        ([not_tried(), not_tried()], "budget_exhausted", "transient"),
+    ] {
+        let mut ledger = load(json!({"schema": 1}), NOW);
+        for (outcome, now) in outcomes.into_iter().zip([NOW, NOW + HOUR]) {
+            round(&mut ledger, outcome, now);
+        }
+        let fail = json!({"code": code, "class": class, "since": NOW, "count": 2});
+        assert_eq!(at(&json_of(&ledger), APP)["fail"], fail);
+    }
 }
 
 #[test]
@@ -289,7 +374,7 @@ fn times_ahead_of_the_clock_are_read_as_now() {
                               "done": {"gen": 2, "at": future, "end": future, "exit": 1}});
     document["gen"] = json!(3);
     document["scopes"]["new.issue"][APP]["fail"] =
-        json!({"code": "auth", "since": future, "count": 1});
+        json!({"code": "auth", "class": "fix", "since": future, "count": 1});
 
     let mut ledger = load(document, NOW);
     let read = json_of(&ledger).to_string();
@@ -321,10 +406,70 @@ fn a_ledger_this_version_cannot_read_is_an_error() {
         item(json!({"state": "claimed"})),
         item(json!({"state": "done"})),
         json!({"state": "pending"}),
+        item(json!({"state": "pending", "claimed": NOW})),
+        item(json!({"state": "pending", "done": NOW})),
+        item(json!({"state": "pending", "result": "acted"})),
+        item(json!({"state": "claimed", "claimed": NOW, "done": NOW})),
+        item(json!({"state": "claimed", "claimed": NOW, "result": "acted"})),
+        item(json!({"state": "done", "done": NOW, "claimed": NOW})),
     ] {
         let document = json!({"schema": 1, "scopes": {"new.issue": {APP: {"items": {"k": bad}}}}});
         assert!(Ledger::from_document(object(document), NOW).is_err());
     }
+}
+
+#[test]
+fn a_round_number_below_one_already_used_is_an_error() {
+    let read = |gen: Value, used: Value| {
+        let mut document = object(json!({"schema": 1, "gen": gen}));
+        document.extend(object(used));
+        Ledger::from_document(document, NOW)
+    };
+    let uses = [
+        json!({"scopes": {"new.issue": {APP: {"gen": 50}}}}),
+        json!({"runs": {"open": {"50": {"at": NOW}}}}),
+        json!({"runs": {"done": {"gen": 50, "at": NOW, "end": NOW, "exit": 1}}}),
+    ];
+    for used in uses {
+        assert!(read(json!(49), used.clone()).is_err(), "{used}");
+        assert!(read(json!(50), used.clone()).is_ok(), "{used}");
+        let without_number = object(used);
+        assert!(Ledger::from_document(without_number, NOW).is_err());
+    }
+    assert!(read(json!(u64::MAX), json!({})).is_err());
+}
+
+#[test]
+fn counters_stop_at_their_limit() {
+    let fail = json!({"code": "auth", "class": "fix", "since": NOW, "count": u64::MAX});
+    let mut ledger = load(
+        json!({"schema": 1, "runs": {"unclaimed": u64::MAX}, "scopes": {"new.issue": {APP: {
+            "fail": fail, "items": {"k": item(json!({"state": "pending"}))}}}}}),
+        NOW,
+    );
+    round(&mut ledger, failed("auth", Class::Fix), NOW);
+    let document = json_of(&ledger);
+    assert_eq!(document["runs"]["unclaimed"], u64::MAX);
+    assert_eq!(at(&document, APP)["fail"]["count"], u64::MAX);
+}
+
+#[test]
+fn a_class_of_a_later_version_is_kept_until_the_code_changes() {
+    let fail = |code: &str, class: &str, count: u64| json!({"code": code, "class": class, "since": NOW, "count": count});
+    let start = json!({"schema": 1, "scopes": {"new.issue": {APP: {
+        "fail": fail("later", "hopeless", 1)}}}});
+    let mut ledger = load(start, NOW);
+    round(&mut ledger, failed("timeout", Class::Transient), NOW);
+    assert_eq!(
+        at(&json_of(&ledger), APP)["fail"],
+        fail("later", "hopeless", 2)
+    );
+    round(&mut ledger, failed("auth", Class::Fix), NOW);
+    assert_eq!(at(&json_of(&ledger), APP)["fail"], fail("auth", "fix", 3));
+
+    let without = json!({"code": "auth", "since": NOW, "count": 1});
+    let document = json!({"schema": 1, "scopes": {"new.issue": {APP: {"fail": without}}}});
+    assert!(Ledger::from_document(object(document), NOW).is_err());
 }
 
 #[test]
@@ -415,6 +560,6 @@ fn a_ledger_with_one_repo_under_two_spellings_is_an_error() {
     );
 
     assert!(read("health.check", json!({"intake": {}, "Intake": {}})).is_ok());
-    let single = read("new.issue", json!({"Example-Org/App": {"gen": 3}})).unwrap();
-    assert_eq!(at(&json_of(&single), APP)["gen"], 3);
+    let single = read("new.issue", json!({"Example-Org/App": {"memo": 3}})).unwrap();
+    assert_eq!(at(&json_of(&single), APP)["memo"], 3);
 }

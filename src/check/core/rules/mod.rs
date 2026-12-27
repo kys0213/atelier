@@ -3,14 +3,17 @@
 pub mod health_check;
 pub mod new_issue;
 
-use crate::check::core::engine::{Failure, Scan};
+use crate::check::core::engine::{FailingUnit, Failure, Scan};
 use crate::config::core::checks::Rule;
+use crate::config::core::key::Job;
 use crate::shared::clock::Deadline;
 use crate::sources::gh::GhError;
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 
-/// `unit` in the queries is the id that [`Rule::unit_id`] gives.
+/// `unit` in the queries is the id that [`Rule::unit_id`] gives. A panic in
+/// `scan` or `baseline` fails that unit only, and the rule is asked for the next
+/// one, so a rule changes nothing of its own there.
 pub trait CheckRule {
     fn rule(&self) -> Rule;
 
@@ -28,17 +31,37 @@ pub trait CheckRule {
         context: &ScanContext,
     ) -> Result<Scan, Failure>;
 
-    /// The memo that marks what is there now as seen. `recorded` holds the facts
+    /// Reads what is there now, to mark it as seen. `recorded` holds the facts
     /// of items that later scans must still find.
     fn baseline(
         &self,
         unit: &str,
         recorded: &[Map<String, Value>],
         context: &ScanContext,
-    ) -> Result<Option<Value>, Failure>;
+    ) -> Result<Seen, Failure>;
 
     /// What `memo` marks as seen, for the user. `None` when it cannot be read.
     fn describe_baseline(&self, memo: Option<&Value>) -> Option<String>;
+
+    /// The failures of other jobs that go on, also when their items were taken.
+    fn ongoing(&self, _now: u64) -> Vec<Ongoing> {
+        Vec::new()
+    }
+}
+
+pub struct Ongoing {
+    pub job: Job,
+    /// The name in the settings.
+    pub unit: String,
+    pub failing: FailingUnit,
+}
+
+/// What a baseline marks as seen.
+#[derive(Debug)]
+pub struct Seen {
+    pub memo: Option<Value>,
+    /// How much it is, for the user.
+    pub amount: Option<String>,
 }
 
 pub struct ScanContext<'a> {
@@ -70,7 +93,7 @@ impl From<GhError> for Failure {
             GhError::Forbidden => "forbidden",
             GhError::IssuesDisabled => "issues_disabled",
             GhError::UnexpectedFormat => "unexpected_format",
-            GhError::Truncated => "truncated",
+            GhError::TooManyIssues => "too_many_issues",
             GhError::BudgetExhausted => "budget_exhausted",
             GhError::Unknown => "unknown",
         };

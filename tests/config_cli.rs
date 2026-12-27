@@ -251,6 +251,35 @@ fn unusable_files_exit_three_and_keep_their_bytes() {
 }
 
 #[test]
+fn a_key_written_twice_is_shown_with_its_place_and_never_overwritten() {
+    let content = "{\n  \"schema\": 1,\n  \"account\": \"octocat\",\n  \"account\": \"hubot\"\n}\n";
+    let home = Home::with_config(content);
+    let path = home.path().display().to_string();
+    for args in [
+        &["get", "account"][..],
+        &["list"],
+        &["set", "account", "octocat"],
+        &["set", "repos", "example-org/app"],
+        &["set", "--unset", "account"],
+    ] {
+        let outcome = home.run(args);
+        assert_eq!((outcome.code, outcome.stdout.as_str()), (3, ""), "{args:?}");
+        for part in [&path, "\"account\"", "하나만 남기세요", "line 4"] {
+            assert!(outcome.stderr.contains(part), "{part}: {}", outcome.stderr);
+        }
+        assert!(!outcome.stderr.contains("hubot"), "{}", outcome.stderr);
+        assert_eq!(home.text(), content);
+    }
+
+    fs::write(
+        home.path(),
+        content.replace("  \"account\": \"hubot\"\n", "  \"repos\": []\n"),
+    )
+    .unwrap();
+    assert_eq!(home.run(&["get", "account"]).stdout, "octocat\n");
+}
+
+#[test]
 fn malformed_known_keys_exit_three_when_read() {
     for content in [
         "{\"schema\":1, \"repos\":\"example-org/app\"}",

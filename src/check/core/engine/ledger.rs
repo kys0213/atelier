@@ -1,6 +1,7 @@
+use super::transitions::Class;
 use crate::config::core::checks::Rule;
 use serde::de::{DeserializeOwned, Error as _};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
@@ -89,7 +90,7 @@ pub(super) struct Scope {
     pub memo: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fail: Option<Fail>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_items")]
     pub items: BTreeMap<String, Item>,
     #[serde(flatten)]
     extra: Map<String, Value>,
@@ -102,13 +103,32 @@ pub(super) struct Baseline {
     pub extra: Map<String, Value>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Fail {
     pub code: String,
+    /// The class of `code`.
+    pub class: RecordedClass,
     pub since: u64,
     pub count: u64,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum RecordedClass {
+    Known(Class),
+    Other(String),
+}
+
+impl RecordedClass {
+    /// A class this version does not know has to be fixed.
+    pub fn known(&self) -> Class {
+        match self {
+            RecordedClass::Known(class) => *class,
+            RecordedClass::Other(_) => Class::Fix,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -202,15 +222,11 @@ impl TryFrom<RawItem> for Item {
     type Error = &'static str;
 
     fn try_from(raw: RawItem) -> Result<Self, Self::Error> {
-        let state = match raw.state {
-            StateName::Pending => State::Pending,
-            StateName::Claimed => State::Claimed {
-                at: raw.claimed.ok_or("claimed item without `claimed`")?,
-            },
-            StateName::Done => State::Done {
-                at: raw.done.ok_or("done item without `done`")?,
-                result: raw.result,
-            },
+        let state = match (raw.state, raw.claimed, raw.done, raw.result) {
+            (StateName::Pending, None, None, None) => State::Pending,
+            (StateName::Claimed, Some(at), None, None) => State::Claimed { at },
+            (StateName::Done, None, Some(at), result) => State::Done { at, result },
+            _ => return Err("`claimed`, `done` or `result` does not fit the state of an item"),
         };
         Ok(Item {
             state,
@@ -251,7 +267,7 @@ impl From<Item> for RawItem {
 }
 
 impl TryFrom<Map<String, Value>> for Scopes {
-    type Error = serde_json::Error;
+    type Error = String;
 
     fn try_from(rules: Map<String, Value>) -> Result<Self, Self::Error> {
         let mut scopes = Scopes::default();
@@ -260,12 +276,11 @@ impl TryFrom<Map<String, Value>> for Scopes {
                 scopes.foreign.insert(name, units);
                 continue;
             };
-            let units: BTreeMap<String, Scope> = from_json(&units)?;
-            for (unit, scope) in units {
+            let units = from_json(&units).and_then(read_records::<Scope>);
+            for (unit, scope) in units.map_err(|e| format!("{name}: {e}"))? {
                 let id = ScopeId::new(rule, &unit);
                 if scopes.known.contains_key(&id) {
-                    let message = format!("{name}: `{}` is recorded twice", id.unit);
-                    return Err(serde_json::Error::custom(message));
+                    return Err(format!("{name}: `{}` is recorded twice", id.unit));
                 }
                 scopes.known.insert(id, scope);
             }
@@ -289,8 +304,31 @@ impl From<Scopes> for Map<String, Value> {
 
 /// With `arbitrary_precision`, serde_json's `from_value` rejects integers beyond
 /// `u64` in a struct with a flattened map. `from_str` keeps their digits.
-fn from_json<T: DeserializeOwned>(value: &Value) -> serde_json::Result<T> {
-    serde_json::from_str(&value.to_string())
+///
+/// serde_json ends its message with the position in the text it read. That text
+/// is not the file, so the position is left out.
+fn from_json<T: DeserializeOwned>(value: &Value) -> Result<T, String> {
+    serde_json::from_str(&value.to_string()).map_err(|error| {
+        let position = format!(" at line {} column {}", error.line(), error.column());
+        let message = error.to_string();
+        let message = message.strip_suffix(&position).unwrap_or(&message);
+        message.to_string()
+    })
+}
+
+/// An error starts with the name of the record.
+fn read_records<T: DeserializeOwned>(
+    records: Map<String, Value>,
+) -> Result<BTreeMap<String, T>, String> {
+    let records = records.into_iter().map(|(name, record)| {
+        let record = from_json(&record).map_err(|error| format!("`{name}`: {error}"))?;
+        Ok((name, record))
+    });
+    records.collect()
+}
+
+fn read_items<'de, D: Deserializer<'de>>(items: D) -> Result<BTreeMap<String, Item>, D::Error> {
+    read_records(Map::deserialize(items)?).map_err(D::Error::custom)
 }
 
 fn to_json(record: &impl Serialize) -> Value {
@@ -301,9 +339,25 @@ impl Ledger {
     /// Times later than `now` are read as `now`, so that a clock set back
     /// cannot leave an item that never expires.
     pub fn from_document(document: Map<String, Value>, now: u64) -> Result<Self, String> {
-        let mut ledger: Ledger = from_json(&Value::Object(document)).map_err(|e| e.to_string())?;
+        let mut ledger: Ledger = from_json(&Value::Object(document))?;
+        ledger.check_rounds()?;
         ledger.limit_times(now);
         Ok(ledger)
+    }
+
+    /// Results of rounds with too low a number would be dropped as outdated.
+    fn check_rounds(&self) -> Result<(), String> {
+        let open = self.runs.open.keys().copied();
+        let done = self.runs.done.iter().map(|done| done.gen);
+        let applied = self.scopes.known.values().map(|scope| scope.gen);
+        let used = open.chain(done).chain(applied).max().unwrap_or(0);
+        if self.gen < used {
+            return Err(format!("`gen` {} is below the used {used}", self.gen));
+        }
+        if self.gen == u64::MAX {
+            return Err("`gen` leaves no number for another round".to_string());
+        }
+        Ok(())
     }
 
     pub fn to_document(&self) -> Map<String, Value> {

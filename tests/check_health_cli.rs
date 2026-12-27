@@ -16,17 +16,14 @@ fn with_intake(ledger: impl ToString) -> Home {
 
 fn failing(code: &str) -> Value {
     json!({"schema": 1, "scopes": {"new.issue": {APP:
-        {"fail": {"code": code, "since": PAST, "count": 2}}}}})
+        {"fail": {"code": code, "class": "fix", "since": PAST, "count": 2}}}}})
 }
 
 fn due(home: &Home) -> Vec<Value> {
     let due = home.run(&["due", "health"]);
     assert_eq!((due.code, due.stderr.as_str()), (0, ""));
     let due: Value = serde_json::from_str(&due.stdout).unwrap();
-    assert_eq!(
-        (&due["job"], &due["errors"]),
-        (&json!("health"), &json!([]))
-    );
+    assert_eq!(due["job"], "health");
     due["items"].as_array().unwrap().clone()
 }
 
@@ -75,6 +72,117 @@ fn a_failure_of_another_job_is_handed_out_and_closed() {
     home.recovers("Example-Org/App");
     assert_eq!(home.code(&["run", "intake"]), 1);
     assert_eq!(home.code(&["run", "health"]), 1);
+}
+
+#[test]
+fn a_repo_that_atelier_fails_to_read_is_told_while_the_others_are_read() {
+    let home = Home::watching(&["Example-Org/App", OTHER]);
+    assert_eq!(home.code(&["run", "intake"]), 1);
+    let mut ledger = home.ledger();
+    ledger["scopes"]["new.issue"][APP]["fail"] =
+        json!({"code": "internal_error", "class": "fix", "since": PAST, "count": 1});
+    home.write_ledger(&ledger);
+
+    let preview = home.run(&["preview", "health"]).stdout;
+    let line = preview.lines().find(|line| line.contains("internal_error"));
+    let line = line.unwrap();
+    for part in ["atelier --version", "저장소 이름과 이슈의 글은 적지 마세요"] {
+        assert!(line.contains(part), "{line}");
+    }
+
+    for added in [1, 0] {
+        let run = home.run(&["run", "health"]);
+        let summary = format!("새 건 {added}, 대기 1, 실패 0\n");
+        assert_eq!((run.code, run.stdout), (0, summary));
+    }
+    let items = due(&home);
+    assert_eq!(items[0]["facts"]["failed_unit"], "Example-Org/App");
+    assert_eq!(items[0]["facts"]["code"], "internal_error");
+    assert_eq!(home.code(&["run", "health"]), 1);
+    let key = items[0]["key"].as_str().unwrap();
+    assert_eq!(home.code(&["ack", "health", key]), 0);
+    assert_eq!(home.code(&["run", "health"]), 1);
+}
+
+/// The document that `due health` gives.
+fn due_errors(home: &Home) -> Value {
+    let due = home.run(&["due", "health"]);
+    assert_eq!((due.code, due.stderr.as_str()), (0, ""));
+    serde_json::from_str::<Value>(&due.stdout).unwrap()["errors"].take()
+}
+
+#[test]
+fn a_failure_that_goes_on_is_told_after_its_item_is_closed() {
+    let home = Home::watching(&["Example-Org/App", OTHER]);
+    let mut ledger = home.ledger();
+    ledger["scopes"]["new.issue"][APP]["fail"] =
+        json!({"code": "internal_error", "class": "fix", "since": PAST, "count": 3});
+    home.write_ledger(&ledger);
+    let before = fs::read(home.ledger_path()).unwrap();
+    let start = "이어지는 고장: new.issue Example-Org/App (internal_error): \
+                 2023-11-14 22:13 UTC부터 3번 연속 실패했습니다. ";
+    let told = |code| {
+        let run = home.run(&["run", "health"]);
+        assert_eq!(run.code, code, "{}", run.stderr);
+        let lines: Vec<_> = run.stderr.lines().collect();
+        let line = lines.iter().find(|line| line.starts_with(start));
+        assert!(
+            line.is_some_and(|line| line.contains("atelier --version")),
+            "{lines:?}"
+        );
+    };
+    let errors = json!([{"rule": "new.issue", "unit": "Example-Org/App",
+                         "code": "internal_error", "class": "fix",
+                         "since": PAST, "consecutive": 3}]);
+    told(0);
+    let key = due(&home)[0]["key"].as_str().unwrap().to_string();
+    told(1);
+    assert_eq!(due_errors(&home), errors);
+    assert_eq!(home.code(&["ack", "health", &key]), 0);
+    told(1);
+    assert_eq!(due_errors(&home), errors);
+    assert!(due(&home).is_empty());
+    assert_eq!(fs::read(home.ledger_path()).unwrap(), before);
+
+    ledger["scopes"]["new.issue"][APP]["fail"] = Value::Null;
+    home.write_ledger(&ledger);
+    let run = home.run(&["run", "health"]);
+    assert_eq!((run.code, run.stderr.as_str()), (1, ""));
+    assert_eq!(due_errors(&home), json!([]));
+}
+
+#[test]
+fn only_failures_that_need_help_go_on_in_the_answer() {
+    let home = with_intake(json!({"schema": 1}));
+    for (code, class, count, told) in [
+        ("timeout", "transient", 1, 0),
+        ("timeout", "transient", 2, 1),
+        ("auth", "fix", 1, 1),
+    ] {
+        let fail = json!({"code": code, "class": class, "since": PAST, "count": count});
+        home.write_ledger(json!({"schema": 1, "scopes": {"new.issue":
+            {APP: {"fail": fail}, OTHER: {"fail": fail}}}}));
+        let errors = due_errors(&home);
+        assert_eq!(errors.as_array().unwrap().len(), told, "{code} {count}");
+        let run = home.run(&["run", "health"]);
+        assert_eq!(run.stderr.matches("이어지는 고장").count(), told);
+    }
+    home.write_ledger("{");
+    assert_eq!(due_errors(&home), json!([]));
+}
+
+#[test]
+fn without_a_job_to_watch_the_ledger_stays() {
+    let home = with_intake(failing("auth"));
+    assert_eq!(home.code(&["run", "health"]), 0);
+    let before = fs::read(home.at(HEALTH)).unwrap();
+    let checks = json!(["health"]);
+    let jobs = json!({"intake": {"checks": checks}, "health": {"checks": checks}});
+    home.configure(json!({"schema": 1, "repos": [APP], "jobs": jobs}));
+    for command in ["run", "baseline", "preview", "due"] {
+        assert_eq!(home.code(&[command, "health"]), 3, "{command}");
+    }
+    assert_eq!(fs::read(home.at(HEALTH)).unwrap(), before);
 }
 
 #[test]
@@ -186,6 +294,14 @@ fn a_preview_tells_what_failed_and_what_to_do() {
         (run.code, run.stdout.as_str()),
         (0, "새 건 3, 대기 3, 실패 0\n")
     );
+}
+
+#[test]
+fn a_preview_names_the_repo_to_leave_out() {
+    let home = with_intake(failing("too_many_issues"));
+    let preview = home.run(&["preview", "health"]);
+    let advice = format!("| grep -vixF '{APP}')`");
+    assert!(preview.stdout.contains(&advice), "{}", preview.stdout);
 }
 
 #[test]
