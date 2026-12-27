@@ -10,7 +10,7 @@ use crate::git::core::guard_command::{mentions_guard, plain_guard, Form, GuardCo
 use crate::git::core::installed_cli::InstalledCli;
 use crate::git::types::{
     CmdResult, DetectedBranch, GuardChange, GuardSetupOutput, GuardTargetKind, HookScope,
-    OnFailure, OtherSettings,
+    InvalidTimeout, OnFailure, OtherSettings,
 };
 use serde_json::{json, Value};
 
@@ -72,9 +72,19 @@ fn set_up(deps: &GuardSetupDeps, input: &GuardSetupInput) -> Result<GuardSetupOu
     };
 
     let settings_dir = input.scope.settings_dir(&input.project_dir)?;
+    let settings_path = settings_path(&settings_dir);
+    let mut invalid_timeouts = Vec::new();
     let outcome = deps.hook.edit(&settings_dir, input.dry_run, |settings| {
-        rewrite(settings, input, &pin)
+        let outcome = rewrite(settings, input, &pin)?;
+        invalid_timeouts = invalid_timeouts_in(&settings_path, settings);
+        Ok(outcome)
     })?;
+    let elsewhere = elsewhere(
+        deps.hook,
+        &input.project_dir,
+        &settings_path,
+        &mut invalid_timeouts,
+    );
 
     let removed = outcome
         .changes
@@ -83,10 +93,9 @@ fn set_up(deps: &GuardSetupDeps, input: &GuardSetupInput) -> Result<GuardSetupOu
         .filter(|command| !outcome.commands.iter().any(|kept| kept == command))
         .map(str::to_string)
         .collect();
-    let settings_path = settings_path(&settings_dir);
     Ok(GuardSetupOutput {
         scope: input.scope,
-        elsewhere: elsewhere(deps.hook, &input.project_dir, &settings_path),
+        elsewhere,
         settings_path,
         default_branch: detected.map(|branch| branch.as_str().to_string()),
         origin_head_warmed,
@@ -94,6 +103,7 @@ fn set_up(deps: &GuardSetupDeps, input: &GuardSetupInput) -> Result<GuardSetupOu
         removed,
         changes: outcome.changes,
         left_as_is: outcome.left_as_is,
+        invalid_timeouts,
         dry_run: input.dry_run,
     })
 }
@@ -370,8 +380,13 @@ fn matches_every_tool_of(wide: Option<&str>, narrow: Option<&str>) -> bool {
 }
 
 /// The guards not in the current form in the other files Claude Code reads for
-/// this user and project.
-fn elsewhere(hook: &HookCommand, project_dir: &str, written: &str) -> Vec<OtherSettings> {
+/// this user and project. Adds the invalid timeouts of all guards in them.
+fn elsewhere(
+    hook: &HookCommand,
+    project_dir: &str,
+    written: &str,
+    invalid_timeouts: &mut Vec<InvalidTimeout>,
+) -> Vec<OtherSettings> {
     let mut paths: Vec<String> = [HookScope::User, HookScope::Project]
         .iter()
         .filter_map(|scope| scope.settings_dir(project_dir).ok())
@@ -384,13 +399,38 @@ fn elsewhere(hook: &HookCommand, project_dir: &str, written: &str) -> Vec<OtherS
         .filter(|path| path != written)
         .filter_map(|settings_path| {
             let (commands, error) = match hook.read_file(&settings_path) {
-                Ok(settings) => (old_guards(&settings?), None),
+                Ok(settings) => {
+                    let settings = settings?;
+                    invalid_timeouts.extend(invalid_timeouts_in(&settings_path, &settings));
+                    (old_guards(&settings), None)
+                }
                 Err(e) => (Vec::new(), Some(e)),
             };
             (error.is_some() || !commands.is_empty()).then_some(OtherSettings {
                 settings_path,
                 commands,
                 error,
+            })
+        })
+        .collect()
+}
+
+fn invalid_timeouts_in(settings_path: &str, settings: &Value) -> Vec<InvalidTimeout> {
+    let groups = settings["hooks"][HOOK_TYPE].as_array();
+    let hooks = groups
+        .into_iter()
+        .flatten()
+        .filter_map(|group| group["hooks"].as_array());
+    hooks
+        .flatten()
+        .filter_map(|hook| {
+            let command = command_of(hook).filter(|command| mentions_guard(command))?;
+            let timeout = hook.get("timeout")?;
+            let is_valid = timeout.as_f64().is_some_and(|seconds| seconds > 0.0);
+            (!is_valid).then(|| InvalidTimeout {
+                settings_path: settings_path.to_string(),
+                command: command.to_string(),
+                timeout: timeout.clone(),
             })
         })
         .collect()

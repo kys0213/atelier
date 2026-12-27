@@ -15,6 +15,7 @@ struct DueDocument<'a> {
     generated_at: u64,
     items: Vec<Item<'a>>,
     in_progress: usize,
+    lease_expired: usize,
     pending_remaining: usize,
     errors: Vec<UnitError<'a>>,
 }
@@ -81,6 +82,7 @@ fn render(job: &str, due: &Due, units: &[Unit]) -> String {
         generated_at: due.at,
         items: items.collect(),
         in_progress: due.in_progress,
+        lease_expired: due.lease_expired,
         pending_remaining: due.pending_remaining,
         errors: errors.collect(),
     };

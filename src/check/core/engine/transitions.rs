@@ -423,6 +423,6 @@ impl Item {
     }
 }
 
-fn lease_ended(claimed_at: u64, now: u64) -> bool {
+pub(super) fn lease_ended(claimed_at: u64, now: u64) -> bool {
     now.saturating_sub(claimed_at) >= LEASE
 }

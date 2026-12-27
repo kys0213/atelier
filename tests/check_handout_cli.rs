@@ -100,6 +100,7 @@ fn due_prints_exactly_the_documented_form() {
     }}
   ],
   "in_progress": 0,
+  "lease_expired": 0,
   "pending_remaining": 0,
   "errors": [
     {{
@@ -125,7 +126,7 @@ fn due_without_items_is_a_success_with_empty_lists() {
     let mut due = due(&home);
     assert!(due["generated_at"].as_u64().unwrap() > PAST);
     due.as_object_mut().unwrap().shift_remove("generated_at");
-    let empty = r#"{"schema":1,"job":"intake","items":[],"in_progress":0,"pending_remaining":0,"errors":[]}"#;
+    let empty = r#"{"schema":1,"job":"intake","items":[],"in_progress":0,"lease_expired":0,"pending_remaining":0,"errors":[]}"#;
     assert_eq!(due.to_string(), empty);
 }
 
@@ -284,6 +285,31 @@ fn items_whose_output_was_lost_come_back_after_the_lease() {
     let again = due(&home);
     assert_eq!(again["items"][0]["attempt"], 2);
     assert_eq!(again["items"][0]["facts"]["url"], url(APP, 11));
+}
+
+#[test]
+fn items_past_their_lease_are_told_apart_while_the_repo_fails() {
+    let home = with_waiting_items(3);
+    due(&home);
+    let counts = |home: &Home| {
+        let due = due(home);
+        (due["in_progress"].clone(), due["lease_expired"].clone())
+    };
+    assert_eq!(counts(&home), (json!(3), json!(0)));
+
+    let mut ledger = home.ledger();
+    let items = &mut ledger["scopes"]["new.issue"][APP]["items"];
+    items[&format!("{:024x}", 1)]["claimed"] = json!(PAST);
+    home.write_ledger(&ledger);
+    home.fails(APP, "HTTP 401: Bad credentials");
+    assert_eq!(home.code(&["run", "intake"]), 5);
+    assert_eq!(counts(&home), (json!(2), json!(1)));
+
+    home.recovers(APP);
+    let open: Vec<_> = (11..14).map(|number| issue(APP, number)).collect();
+    home.lists(APP, "open", &open);
+    assert_eq!(home.code(&["run", "intake"]), 0);
+    assert_eq!(counts(&home).1, 0);
 }
 
 #[test]

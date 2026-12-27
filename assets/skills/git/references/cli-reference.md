@@ -145,6 +145,7 @@ Write/Edit·Commit guard 2종의 감지·마이그레이션·등록을 한 번�
   ],
   "leftAsIs": [],
   "elsewhere": [{ "settingsPath": "/home/me/.claude/settings.json", "commands": ["<다른 파일의 명령>"] }],
+  "invalidTimeouts": [{ "settingsPath": "/home/me/.claude/settings.json", "command": "<그 파일의 명령>", "timeout": 0 }],
   "dryRun": false
 }
 ```
@@ -156,6 +157,7 @@ Write/Edit·Commit guard 2종의 감지·마이그레이션·등록을 한 번�
 | `changes` | 바뀐 hook 항목 전체. 새로 등록하면 `before` 가, 중복을 지우면 `after` 가 `null` |
 | `leftAsIs` | 알아볼 수 없어서 그대로 둔 guard 명령 |
 | `elsewhere` | 다른 설정 파일의 guard. 읽지 못한 파일은 `error` 가 붙는다 |
+| `invalidTimeouts` | `timeout` 이 0 이하이거나 숫자가 아닌 guard. 이 파일의 실행 뒤 상태와 다른 설정 파일을 모두 본다. 고치지 않고 알리며 exit 0 이다. Claude Code 2.1.358 은 이런 hook 이 하나라도 있는 설정 파일을 통째로 적용하지 않는다 |
 | `originHeadWarmed` | `--existing-only` 면 `null` |
 
 > guard hook 의 비활성화·재설정·되돌리기와 실패할 때의 동작은 통합 setup 의 hook 관리 모드가 담당한다.
