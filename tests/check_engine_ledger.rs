@@ -1,0 +1,351 @@
+mod check_engine_mocks;
+
+use atelier::check::core::engine::{BaselineMark, Class, Ledger, Outcome, Scan, Verdict};
+use check_engine_mocks::*;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+#[test]
+fn commit_follows_the_merge_table() {
+    let pending = item(json!({"state": "pending"}));
+    let held = item(json!({"state": "claimed", "claimed": NOW - HOUR + 1, "tries": 1}));
+    let expired = item(json!({"state": "claimed", "claimed": NOW - HOUR, "tries": 1}));
+    let done = item(json!({"state": "done", "done": NOW - DAY}));
+    let mut unseen = done.clone();
+    unseen["seen"] = (NOW - 30 * DAY).into();
+    let mut nearly = done.clone();
+    nearly["seen"] = (NOW - 30 * DAY + 1).into();
+
+    let cases = [
+        ("absent", None, true, Some("pending")),
+        ("pending", Some(&pending), true, Some("pending")),
+        ("pending", Some(&pending), false, None),
+        ("held", Some(&held), true, Some("claimed")),
+        ("held", Some(&held), false, Some("claimed")),
+        ("expired", Some(&expired), true, Some("pending")),
+        ("expired", Some(&expired), false, None),
+        ("done", Some(&unseen), true, Some("done")),
+        ("done for 30 days", Some(&unseen), false, None),
+        ("done", Some(&nearly), false, Some("done")),
+    ];
+    for (name, before, present, expected) in cases {
+        let mut ledger = with_items(before.map_or(json!({}), |item| json!({"k": item})));
+        let seen: &[&str] = if present { &["k"] } else { &[] };
+        round(&mut ledger, complete(seen), NOW);
+
+        let document = json_of(&ledger);
+        let after = &at(&document, APP)["items"]["k"];
+        let label = format!("{name}, present: {present}");
+        assert_eq!(after["state"].as_str(), expected, "{label}");
+        if present {
+            assert_eq!(after["seen"], NOW, "{label}");
+            assert_eq!(
+                after["facts"] == json!({"fresh": true}),
+                expected != Some("done")
+            );
+            let tries = before.map_or(json!(0), |item| item["tries"].clone());
+            assert_eq!(after["tries"], tries, "{label}");
+        }
+    }
+}
+
+#[test]
+fn a_late_older_round_is_dropped_whole() {
+    let mut ledger = with_items(json!({"gone": item(json!({"state": "pending"}))}));
+    let older = ledger.begin(&[scope(APP)], NOW);
+    let newer = ledger.begin(&[scope(APP)], NOW);
+    commit(&mut ledger, &newer, complete(&["new"]), NOW);
+    let applied = at(&json_of(&ledger), APP).clone();
+
+    for outcome in [complete(&["gone"]), failed("auth", Class::Fix)] {
+        commit(&mut ledger, &older, outcome, NOW);
+        assert_eq!(at(&json_of(&ledger), APP), &applied);
+    }
+}
+
+#[test]
+fn a_result_read_against_another_baseline_is_dropped() {
+    let mut ledger = with_items(json!({}));
+    let ticket = ledger.begin(&[scope(APP)], NOW);
+    let mut document = json_of(&ledger);
+    document["scopes"]["new.issue"][APP]["baseline"] = json!({"at": NOW});
+    let mut ledger = load(document, NOW);
+
+    commit(&mut ledger, &ticket, complete(&["old"]), NOW);
+    assert_eq!(at(&json_of(&ledger), APP)["items"], json!({}));
+}
+
+#[test]
+fn a_unit_removed_while_it_was_read_does_not_come_back() {
+    let mut ledger = with_items(json!({"k": item(json!({"state": "pending"}))}));
+    let ticket = ledger.begin(&[scope(APP)], NOW);
+    ledger.begin(&[scope("example-org/other")], NOW);
+    assert_eq!(at(&json_of(&ledger), APP), &Value::Null);
+
+    commit(&mut ledger, &ticket, complete(&["k"]), NOW);
+    let mark = ledger.mark_baseline(&ticket, &scope(APP), None, NOW);
+    assert_eq!(mark, BaselineMark::Removed);
+    assert_eq!(at(&json_of(&ledger), APP), &Value::Null);
+}
+
+#[test]
+fn a_failure_keeps_items_and_counts_until_a_success() {
+    let mut ledger = with_items(json!({"k": item(json!({"state": "pending"}))}));
+    let items = at(&json_of(&ledger), APP)["items"].clone();
+    let steps = [
+        (failed("timeout", Class::Transient), "timeout"),
+        (failed("network", Class::Transient), "timeout"),
+        (failed("auth", Class::Fix), "auth"),
+        (failed("timeout", Class::Transient), "auth"),
+        (failed("repo_not_found", Class::Fix), "repo_not_found"),
+    ];
+    for (index, (outcome, code)) in steps.into_iter().enumerate() {
+        let verdict = round(&mut ledger, outcome, NOW + index as u64);
+        assert_eq!(verdict, Verdict::Pending);
+        let document = json_of(&ledger);
+        let expected = json!({"code": code, "since": NOW, "count": index + 1});
+        assert_eq!(at(&document, APP)["fail"], expected);
+        assert_eq!(at(&document, APP)["items"], items);
+    }
+    round(&mut ledger, complete(&["k"]), NOW + 9);
+    assert_eq!(at(&json_of(&ledger), APP)["fail"], Value::Null);
+}
+
+#[test]
+fn only_a_fully_read_round_without_pending_items_is_quiet() {
+    let both = [scope(APP), scope("example-org/other")];
+    let cases = [
+        (vec![complete(&[]), complete(&[])], Verdict::Quiet, 1),
+        (vec![complete(&[]), complete(&["k"])], Verdict::Pending, 0),
+        (
+            vec![failed("auth", Class::Fix), complete(&["k"])],
+            Verdict::Pending,
+            0,
+        ),
+        (
+            vec![complete(&[]), failed("auth", Class::Fix)],
+            Verdict::Failed,
+            5,
+        ),
+        (vec![complete(&[])], Verdict::Failed, 5),
+        (vec![], Verdict::Failed, 5),
+    ];
+    for (outcomes, verdict, exit) in cases {
+        let mut ledger = load(json!({"schema": 1}), NOW);
+        let ticket = ledger.begin(&both, NOW);
+        let outcomes = both.iter().cloned().zip(outcomes).collect();
+        assert_eq!(ledger.commit(&ticket, outcomes, NOW + 3).verdict, verdict);
+        let runs = &json_of(&ledger)["runs"];
+        let expected = json!({"gen": 1, "at": NOW, "end": NOW + 3, "exit": exit});
+        assert_eq!((&runs["done"], &runs["open"]), (&expected, &json!({})));
+    }
+
+    let mut ledger = load(json!({"schema": 1}), NOW);
+    let ticket = ledger.begin(&[], NOW);
+    let report = ledger.commit(&ticket, BTreeMap::new(), NOW);
+    assert_eq!(report.verdict, Verdict::Failed);
+}
+
+#[test]
+fn a_ticket_lists_the_longest_unread_unit_first_with_its_memo() {
+    let mut ledger = load(json!({"schema": 1}), NOW);
+    let units = [scope("example-org/a"), scope("example-org/b")];
+    let ticket = ledger.begin(&units, NOW);
+    ledger.mark_baseline(&ticket, &units[0], Some(json!({"floor": "412"})), NOW);
+
+    let next = ledger.begin(&units, NOW);
+    let order: Vec<_> = next.scopes().iter().map(|s| s.id().unit.as_str()).collect();
+    assert_eq!(order, ["example-org/b", "example-org/a"]);
+    assert_eq!(next.scopes()[1].memo(), Some(&json!({"floor": "412"})));
+    assert!(next.scopes()[1].has_baseline() && !next.scopes()[0].has_baseline());
+}
+
+#[test]
+fn every_unit_gets_its_turn_when_a_round_can_only_read_one() {
+    let units = ["a", "b", "c"].map(|name| scope(&format!("example-org/{name}")));
+    let mut ledger = load(json!({"schema": 1}), NOW);
+    let mut read = Vec::new();
+    for _ in 0..6 {
+        let ticket = ledger.begin(&units, NOW);
+        let ids = ticket.scopes().iter().map(|scope| scope.id().clone());
+        let outcomes = ids.enumerate().map(|(index, id)| match index {
+            0 if read.len() % 2 == 0 => (id, complete(&[])),
+            0 => (id, failed("timeout", Class::Transient)),
+            _ => (id, not_tried()),
+        });
+        let outcomes = outcomes.collect();
+        assert_eq!(
+            ledger.commit(&ticket, outcomes, NOW).verdict,
+            Verdict::Failed
+        );
+        read.push(ticket.scopes()[0].id().unit.clone());
+    }
+    let turns = ["a", "b", "c", "a", "b", "c"].map(|name| format!("example-org/{name}"));
+    assert_eq!(read, turns);
+    let document = json_of(&ledger);
+    let fail = &at(&document, "example-org/b")["fail"];
+    assert_eq!(
+        (&fail["code"], &fail["count"]),
+        (&json!("budget_exhausted"), &json!(1))
+    );
+}
+
+#[test]
+fn a_round_that_did_not_try_a_unit_outdates_nothing() {
+    let start = with_items(json!({"k": item(json!({"state": "pending"}))}));
+
+    let mut ledger = start.clone();
+    let older = ledger.begin(&[scope(APP)], NOW);
+    let newer = ledger.begin(&[scope(APP)], NOW);
+    commit(&mut ledger, &newer, not_tried(), NOW);
+    commit(&mut ledger, &older, complete(&["new"]), NOW);
+    let read = at(&json_of(&ledger), APP).clone();
+    assert_eq!(read["items"]["new"]["state"], "pending");
+    assert_eq!(
+        (&read["items"]["k"], &read["fail"]),
+        (&Value::Null, &Value::Null)
+    );
+
+    let mut ledger = start;
+    let older = ledger.begin(&[scope(APP)], NOW);
+    let newer = ledger.begin(&[scope(APP)], NOW);
+    commit(&mut ledger, &newer, complete(&["new"]), NOW);
+    let applied = at(&json_of(&ledger), APP).clone();
+    commit(&mut ledger, &older, not_tried(), NOW);
+    assert_eq!(at(&json_of(&ledger), APP), &applied);
+}
+
+#[test]
+fn a_baseline_is_marked_once_and_outdates_rounds_already_reading() {
+    let mut ledger = load(json!({"schema": 1}), NOW);
+    let reading = ledger.begin(&[scope(APP)], NOW);
+    round(&mut ledger, failed("baseline_required", Class::Fix), NOW);
+    let first = ledger.begin(&[scope(APP)], NOW);
+    let mark = ledger.mark_baseline(&first, &scope(APP), Some(json!({"floor": "7"})), NOW);
+    assert_eq!(mark, BaselineMark::Marked);
+    let marked = at(&json_of(&ledger), APP).clone();
+    assert_eq!(marked["baseline"], json!({"at": NOW}));
+    assert_eq!(marked["fail"], Value::Null);
+    let done = json_of(&ledger)["runs"]["done"].clone();
+    ledger.finish_baseline(&first);
+    let runs = &json_of(&ledger)["runs"];
+    assert_eq!((&runs["open"]["3"], &runs["done"]), (&Value::Null, &done));
+
+    let second = ledger.begin(&[scope(APP)], NOW + 5);
+    let mark = ledger.mark_baseline(&second, &scope(APP), Some(json!({"floor": "9"})), NOW + 5);
+    assert_eq!(mark, BaselineMark::AlreadyMarked);
+    commit(&mut ledger, &reading, complete(&["old"]), NOW + 5);
+    assert_eq!(at(&json_of(&ledger), APP), &marked);
+}
+
+#[test]
+fn a_memo_moves_only_with_a_complete_result() {
+    let mut ledger = with_items(json!({}));
+    let read = |memo| {
+        Outcome::Complete(Scan {
+            found: vec![],
+            memo,
+        })
+    };
+    for (outcome, expected) in [
+        (read(Some(json!({"cursor": "1"}))), "1"),
+        (failed("truncated", Class::Fix), "1"),
+        (read(None), "1"),
+        (read(Some(json!({"cursor": "2"}))), "2"),
+    ] {
+        round(&mut ledger, outcome, NOW);
+        assert_eq!(at(&json_of(&ledger), APP)["memo"]["cursor"], expected);
+    }
+}
+
+#[test]
+fn unclaimed_counts_rounds_in_a_row_with_pending_items() {
+    let mut ledger = with_items(json!({}));
+    let unclaimed = |ledger: &Ledger| json_of(ledger)["runs"]["unclaimed"].clone();
+    for expected in 1..=3 {
+        round(&mut ledger, complete(&["k"]), NOW);
+        assert_eq!(unclaimed(&ledger), expected);
+    }
+    round(&mut ledger, complete(&[]), NOW);
+    assert_eq!(unclaimed(&ledger), 0);
+}
+
+#[test]
+fn an_unfinished_round_is_kept_for_a_day() {
+    let mut ledger = load(json!({"schema": 1}), NOW);
+    ledger.begin(&[], NOW);
+    ledger.begin(&[], NOW + DAY - 1);
+    assert_eq!(json_of(&ledger)["runs"]["open"]["1"], json!({"at": NOW}));
+    ledger.begin(&[], NOW + DAY);
+    assert_eq!(json_of(&ledger)["runs"]["open"]["1"], Value::Null);
+}
+
+#[test]
+fn times_ahead_of_the_clock_are_read_as_now() {
+    let future = NOW + 365 * DAY;
+    let claimed = item(json!({"state": "claimed", "claimed": u64::MAX, "tries": 1,
+                              "first": future, "seen": future}));
+    let done = item(json!({"state": "done", "done": future, "seen": future}));
+    let mut document = json_of(&with_items(json!({"c": claimed, "d": done})));
+    document["runs"] = json!({"open": {"3": {"at": future}},
+                              "done": {"gen": 2, "at": future, "end": future, "exit": 1}});
+    document["gen"] = json!(3);
+    document["scopes"]["new.issue"][APP]["fail"] =
+        json!({"code": "auth", "since": future, "count": 1});
+
+    let mut ledger = load(document, NOW);
+    let read = json_of(&ledger).to_string();
+    assert!(!read.contains(&future.to_string()) && !read.contains(&u64::MAX.to_string()));
+
+    round(&mut ledger, complete(&["c"]), NOW + HOUR);
+    assert_eq!(at(&json_of(&ledger), APP)["items"]["c"]["state"], "pending");
+    round(&mut ledger, complete(&[]), NOW + 30 * DAY);
+    assert_eq!(at(&json_of(&ledger), APP)["items"], json!({}));
+}
+
+#[test]
+fn a_clock_that_goes_back_does_not_reorder_rounds() {
+    let mut ledger = with_items(json!({}));
+    let older = ledger.begin(&[scope(APP)], NOW);
+    let newer = ledger.begin(&[scope(APP)], NOW - DAY);
+    commit(&mut ledger, &newer, complete(&["new"]), NOW - DAY);
+    commit(&mut ledger, &older, complete(&[]), NOW);
+    assert_eq!(
+        at(&json_of(&ledger), APP)["items"]["new"]["state"],
+        "pending"
+    );
+}
+
+#[test]
+fn a_ledger_this_version_cannot_read_is_an_error() {
+    for bad in [
+        item(json!({"state": "paused"})),
+        item(json!({"state": "claimed"})),
+        item(json!({"state": "done"})),
+        json!({"state": "pending"}),
+    ] {
+        let document = json!({"schema": 1, "scopes": {"new.issue": {APP: {"items": {"k": bad}}}}});
+        assert!(Ledger::from_document(object(document), NOW).is_err());
+    }
+}
+
+#[test]
+fn unknown_fields_survive_rounds_and_baselines() {
+    let original = planted_ledger();
+    let total = planted(&original, &original);
+    assert_eq!(total, 12);
+
+    let mut ledger = load(original.clone(), NOW);
+    let mut survived = vec![planted(&original, &json_of(&ledger))];
+    let ticket = ledger.begin(&[scope(APP)], NOW);
+    survived.push(planted(&original, &json_of(&ledger)));
+    commit(&mut ledger, &ticket, failed("auth", Class::Fix), NOW);
+    survived.push(planted(&original, &json_of(&ledger)));
+    ledger.mark_baseline(&ticket, &scope(APP), None, NOW);
+    survived.push(planted(&original, &json_of(&ledger)));
+    assert_eq!(survived, [total; 4]);
+
+    round(&mut ledger, complete(&["p", "c", "d"]), NOW);
+    let without_fail = total - 1;
+    assert_eq!(planted(&original, &json_of(&ledger)), without_fail);
+}
