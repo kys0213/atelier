@@ -566,3 +566,50 @@ fn a_file_dropped_for_its_timeouts_is_told_in_one_line() {
         }
     }
 }
+
+#[test]
+fn settings_with_a_repeated_key_are_not_rewritten() {
+    let old = r#"[{"hooks":[{"type":"command","command":"atelier git guard write"}]}]"#;
+    for (rel, content) in [
+        (
+            "repo/.claude/settings.json",
+            format!(r#"{{"hooks":{{"Stop":[]}},"hooks":{{"PreToolUse":{old}}}}}"#),
+        ),
+        (
+            "repo/.claude/settings.json",
+            format!(r#"{{"env":{{"A":"1","A":"2"}},"hooks":{{"PreToolUse":{old}}}}}"#),
+        ),
+        (
+            "home/.claude/settings.json",
+            r#"{"hooks":{},"hooks":{}}"#.to_string(),
+        ),
+    ] {
+        let machine = Machine::new();
+        std::fs::create_dir_all(machine.at(rel).parent().unwrap()).unwrap();
+        std::fs::write(machine.at(rel), &content).unwrap();
+        let scope = if rel.starts_with("home") {
+            USER
+        } else {
+            PROJECT
+        };
+        for more in [&[][..], &["--dry-run"]] {
+            let out = machine.setup("repo", &and(scope, more));
+            let path = machine.at(rel).display().to_string();
+            out.assert_refused(&[&path, "하나로 합치"]);
+            assert_eq!(std::fs::read_to_string(machine.at(rel)).unwrap(), content);
+        }
+    }
+}
+
+#[test]
+fn a_repeated_key_does_not_stop_a_run_that_writes_nothing() {
+    let machine = Machine::new();
+    let rel = "repo/.claude/settings.json";
+    let content = r#"{"env":{"A":"1","A":"2"},"hooks":{"Stop":[]}}"#;
+    std::fs::create_dir_all(machine.at(rel).parent().unwrap()).unwrap();
+    std::fs::write(machine.at(rel), content).unwrap();
+    let out = machine.setup("repo", &and(PROJECT, &["--existing-only"]));
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(machine.setup("repo", &USER).code, 0);
+    assert_eq!(std::fs::read_to_string(machine.at(rel)).unwrap(), content);
+}

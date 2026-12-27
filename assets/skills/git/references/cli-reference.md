@@ -87,6 +87,7 @@ atelier git hook list [hookType] [--project-dir=<p>]
 > `--on-failure` 는 준 때만 `onFailure` 로 기록한다. hook 이 실패하거나 시간을 넘겼을 때 Claude Code 가 할 일이고, 2.1.295 부터 적용된다.
 > command 에 따옴표나 `$` 가 있으면 `"$(cat <<'EOF' … EOF)"` 형태의 heredoc 으로 넘긴다.
 > `hooks` 가 객체가 아니거나, settings.json 이 깨진 링크이거나 읽기 전용이면 바꾸지 않고 오류로 끝난다.
+> 객체 하나에 같은 key 가 두 번 있는 파일도 바꾸지 않고 오류로 끝난다. 그대로 저장하면 앞에 적은 값이 지워지기 때문이다. 편집기로 두 값을 하나로 합치고 다시 실행한다.
 > 이 세 명령은 `<project-dir>/.claude/settings.json` 만 본다. `CLAUDE_CONFIG_DIR` 을 따르지 않으므로, 그 폴더의 `settings.json` 은 편집기로 고친다.
 
 ## 4. Guard hook 설치 (`setup guard`)
@@ -111,7 +112,7 @@ Write/Edit·Commit guard 2종의 감지·마이그레이션·등록을 한 번�
    명령에 넣지 않는다.
 3. 그 scope 의 settings.json 에 있는 `write`·`commit`·`pr` guard 등록을 새 형식으로 **제자리에서** 바꾼다. matcher, `timeout`, 그 밖의 필드와 명령 인자(`--default-branch` 포함)를 유지한다. legacy `pr-guard` 는 `guard pr` 로 바꾼다. 다른 등록에 완전히 덮이는 중복은 지운다.
    남는 등록이 지우는 등록보다 약하지 않을 때만 덮는 것으로 본다. `commit` 의 `--opaque-exec ask|allow`, 다른 `--project-dir`, 다른 `--default-branch`(한쪽에만 있는 것 포함), 모르는 인자가 있는 등록은 기본 등록을 덮지 않아 둘 다 남는다. `timeout` 이 더 짧거나 숫자가 아닌 등록도 덮지 않는다(없으면 Claude Code 의 기본값 600초로 비교한다). 2.1.295 보다 낮은 Claude Code 는 시간 초과를 통과시키기 때문이다.
-4. 없는 `write`(`Write|Edit`)·`commit`(`Bash`) 를 등록한다. `pr` 은 새로 등록하지 않는다. 3과 4를 **단일 쓰기**로 저장하고, 바뀐 것이 없으면 쓰지 않는다.
+4. 없는 `write`(`Write|Edit`)·`commit`(`Bash`) 를 등록한다. `pr` 은 새로 등록하지 않는다. 3과 4를 **단일 쓰기**로 저장하고, 바뀐 것이 없으면 쓰지 않는다. 바꿀 파일에 같은 key 가 두 번 있는 객체가 있으면 §3 처럼 바꾸지 않고 exit 1 로 끝난다(`--dry-run` 포함).
 
 - **등록되는 명령**: `"$HOME"/.local/bin/atelier git guard <대상> …` 뒤에 실패 처리를 붙이고 `"onFailure": "block"` 을 함께 기록한다. POSIX sh 에서 동작한다. `user` 는 atelier 를 실행하지 못하면 막는다. `project` 는 CLI 가 없으면 경고(`systemMessage`)하고 통과하고, 설치됐는데 실패하면 막는다.
 - `--existing-only` 는 3만 하고 1·2 를 건너뛴다. 아래 경고에 필요할 때만 기본 브랜치를 감지한다.

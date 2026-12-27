@@ -218,7 +218,7 @@ impl Document {
         }
         let corrupt = |e: serde_json::Error| Unusable::Corrupt(e.to_string());
         let document: Map<String, Value> = serde_json::from_slice(content).map_err(corrupt)?;
-        serde_json::from_slice::<UniqueKeys>(content).map_err(corrupt)?;
+        check_unique_keys(content).map_err(corrupt)?;
         match document.get("schema").and_then(Value::as_u64) {
             None | Some(0) => Err(Unusable::NoSchema),
             Some(found) if found > self.schema => Err(Unusable::NewerSchema { found }),
@@ -257,7 +257,12 @@ impl Document {
     }
 }
 
-/// Any JSON in which no object has a key twice. `Map` keeps only the last one.
+/// Fails when an object has a key twice: `Map` keeps only the last one.
+pub fn check_unique_keys(content: &[u8]) -> serde_json::Result<()> {
+    serde_json::from_slice::<UniqueKeys>(content).map(|_| ())
+}
+
+/// Any JSON in which no object has a key twice.
 struct UniqueKeys;
 
 impl<'de> Deserialize<'de> for UniqueKeys {

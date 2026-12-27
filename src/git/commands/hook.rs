@@ -6,6 +6,7 @@ use crate::git::types::{
     HookUnregisterOutput,
 };
 use crate::shared::process::default_project_dir;
+use crate::shared::store::check_unique_keys;
 use serde_json::{json, Map, Value};
 
 pub trait HookFs {
@@ -44,6 +45,16 @@ fn parse_settings(content: Option<&str>) -> Result<Value, String> {
         return Err("hooks is not an object".to_string());
     }
     Ok(settings)
+}
+
+/// Writing the parsed settings would drop all but the last value of a key.
+fn refuse_repeated_keys(path: &str, content: &str) -> Result<(), String> {
+    check_unique_keys(content.as_bytes()).map_err(|e| {
+        format!(
+            "{path} 를 바꾸지 않았습니다: {e}\n\
+             그대로 저장하면 앞에 적은 값이 지워집니다. 편집기로 두 값을 하나로 합치고 다시 실행하세요. Claude Code 는 지금 뒤에 적은 값만 씁니다."
+        )
+    })
 }
 
 /// Removes the hooks running `command`, and the groups that leaves empty.
@@ -106,7 +117,7 @@ impl HookCommand<'_> {
     }
 
     /// Runs `change` on the settings in the file at `path` and writes them once if it changed them,
-    /// unless `dry_run` is set.
+    /// unless `dry_run` is set. A file it cannot write without loss is refused in both cases.
     pub fn edit<T>(
         &self,
         path: &str,
@@ -118,8 +129,13 @@ impl HookCommand<'_> {
         let before = serialize_settings(&settings);
         let result = change(&mut settings)?;
         let after = serialize_settings(&settings);
-        if after != before && !dry_run {
-            self.fs.replace(path, content.as_deref(), &after)?;
+        if after != before {
+            if let Some(content) = &content {
+                refuse_repeated_keys(path, content)?;
+            }
+            if !dry_run {
+                self.fs.replace(path, content.as_deref(), &after)?;
+            }
         }
         Ok(result)
     }

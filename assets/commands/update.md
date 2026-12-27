@@ -109,7 +109,7 @@ atelier git setup guard --project-dir "${CLAUDE_PROJECT_DIR:-.}" --scope project
 - `leftAsIs` 가 있으면 직접 고친 등록이라 바꾸지 않았다고 그 명령과 함께 알립니다. 이 등록은 atelier 를 실행하지 못할 때 막지 않을 수 있습니다.
 - `elsewhere` 가 있으면 파일마다 `settingsPath` 와 `commands` 를 알립니다. 이 파일의 guard 는 바꾸지 않았고, 같은 도구 호출에서 함께 실행됩니다. 예외로 `CLAUDE_CONFIG_DIR` 이 다른 폴더를 가리킬 때의 `~/.claude/settings.json` 은 이 변수 없이 연 Claude Code 에서만 실행되므로, 남아 있는 등록이라고 알립니다. `error` 가 있는 파일은 읽지 못했다고 오류와 함께 알립니다. 두 실행에 같은 파일이 나오면 한 번만 알립니다.
 - `invalidTimeouts` 가 있으면 `changes` 가 비어 있어도 `settingsPath`·`command`·`timeout` 을 알립니다. `PreToolUse` 와 `PermissionRequest` 의 hook 이고, guard 가 아닌 hook 도 들어 있습니다. `command` 가 `null` 이면 명령을 실행하지 않는 종류의 hook 입니다. Claude Code 가 그 파일 전체를 적용하지 않아서 그 파일의 guard 가 모두 동작하지 않습니다(2.1.358 에서 확인). 고치지 않았으므로 `timeout` 을 지우거나 0보다 큰 숫자로 바꾸도록 안내합니다. 두 실행에 같은 항목이 나오면 한 번만 알립니다.
-- stderr 에 `경고:` 가 나오면 `changes` 가 비어 있어도 그대로 알립니다. `timeout` 의 경고는 `invalidTimeouts` 와 같은 내용이므로 한 번만 알립니다. `--default-branch` 의 경고는 등록에 적힌 `--default-branch` 가 이 저장소에서 감지한 기본 브랜치와 달라서, 그 등록이 지금 기본 브랜치를 보호하지 않는다는 뜻입니다. 값은 바꾸지 않았으므로 경고에 나온 고치는 방법을 함께 알리고, settings.json 을 직접 고치지 않습니다.
+- stderr 에 `경고:` 가 나오면 `changes` 가 비어 있어도 그대로 알립니다. `timeout` 의 경고는 `invalidTimeouts` 와 같은 내용이므로 한 번만 알립니다. 다른 경고는 등록에 적힌 `--default-branch` 가 이 저장소에서 감지한 기본 브랜치와 달라서, 그 등록이 지금 기본 브랜치를 보호하지 않는다는 뜻입니다. 값은 바꾸지 않았으므로 경고에 나온 고치는 방법을 함께 알리고, settings.json 을 직접 고치지 않습니다.
 - `changes` 가 있으면 **반드시 AskUserQuestion 으로 확인한 뒤에만** 바꿉니다. 범위마다 `before` 와 `after` 를 보여 주고, 무엇이 달라지는지 함께 알립니다:
   - **개인 설정**: atelier 를 실행하지 못하면(미설치 포함) 편집과 Bash 가 막힙니다.
   - **프로젝트 설정**: CLI 가 없으면 경고하고 진행합니다. 설치됐는데 고장 났으면 막힙니다. 이 파일을 커밋하면 팀원에게도 적용됩니다.
