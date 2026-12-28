@@ -23,7 +23,7 @@ const INTAKE: Texts = Texts {
 
 const HEALTH: Texts = Texts {
     name: "atelier/health",
-    schedule: "0 * * * *",
+    schedule: "5 * * * *",
     prompt: r#""$HOME/.local/bin/atelier" check guide health 를 실행하고, 나온 절차대로 처리하세요.
 명령이 없거나 실패하면 자동화 점검이 멈춘 것입니다. 종료 코드와 오류를 주인에게 알리고,
 다시 설치하는 명령을 함께 적으세요: curl -fsSL https://github.com/kys0213/atelier/releases/latest/download/install.sh | sh
