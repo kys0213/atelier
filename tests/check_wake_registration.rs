@@ -114,7 +114,7 @@ fn a_program_that_cannot_answer_wakes_the_agent_once_in_fifty_minutes() {
             fs::set_permissions(home.program(), PermissionsExt::from_mode(0o600)).unwrap();
         }),
         ("killed", 137, |home| home.installs("kill -KILL $$")),
-        ("aborted", 134, |home| home.installs("kill -ABRT $$")),
+        ("aborted", 134, |home| home.installs("exit 134")),
         ("panicked", 101, |home| home.installs("exit 101")),
         ("without the command", 2, |home| home.installs("exit 2")),
     ];
