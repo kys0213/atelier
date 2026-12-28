@@ -466,7 +466,7 @@ fn install_and_update_write_through_links() {
             } else {
                 sb.installed(linked)
             };
-            sb.swap_for_link(&path, &sb.at("outside/shared"));
+            sb.swap_for_link(&path, &sb.at("outside").join(path.file_name().unwrap()));
             let copy = std::fs::canonicalize(sb.installed("go/errors.md")).unwrap();
             write(&copy, "old\n");
 
@@ -876,4 +876,216 @@ fn a_rule_named_in_another_case_is_backed_up_once_before_it_changes() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+const WRITING: [&str; 3] = [
+    "update",
+    "install --lang go",
+    "restore --rule go/new.md --rule go/errors.md",
+];
+
+/// `Sandbox::new` with a rule to sync and a new rule beside `go/errors.md`.
+fn with_work_to_do() -> Sandbox {
+    let sb = Sandbox::new();
+    write(&sb.installed("base/comments.md"), "edited\n");
+    write(&sb.source("lang/go/new.md"), "# new\n");
+    std::fs::create_dir(sb.at("outside")).unwrap();
+    sb
+}
+
+fn replace_with_link(path: &Path, target: &Path) {
+    std::fs::remove_file(path).unwrap();
+    link(target, path);
+}
+
+#[test]
+fn a_rule_linked_to_a_file_with_another_name_stops_before_any_change() {
+    type Prepare = fn(&Sandbox, &Path);
+    let cases: [(&str, Prepare, &str); 11] = [
+        (
+            "another name",
+            |sb, rule| {
+                write(&sb.at("outside/notes.md"), "mine\n");
+                replace_with_link(rule, &sb.at("outside/notes.md"));
+            },
+            "is not named errors.md",
+        ),
+        (
+            "another name with the content of the rule",
+            |sb, rule| {
+                write(&sb.at("outside/notes.md"), "# lang/go/errors.md\n");
+                replace_with_link(rule, &sb.at("outside/notes.md"));
+            },
+            "is not named errors.md",
+        ),
+        (
+            "missing, same name",
+            |sb, rule| replace_with_link(rule, &sb.at("outside/errors.md")),
+            "is not a file",
+        ),
+        (
+            "missing, another name",
+            |sb, rule| replace_with_link(rule, &sb.at("outside/notes.md")),
+            "is not named errors.md",
+        ),
+        (
+            "a link to a link",
+            |sb, rule| {
+                write(&sb.at("outside/notes.md"), "mine\n");
+                link(Path::new("notes.md"), &sb.at("outside/errors.md"));
+                replace_with_link(rule, &sb.at("outside/errors.md"));
+            },
+            "is not named errors.md",
+        ),
+        (
+            "in a linked group",
+            |sb, _| {
+                sb.swap_for_link(&sb.installed("go"), &sb.at("outside/go"));
+                write(&sb.at("outside/go/notes.txt"), "mine\n");
+                replace_with_link(&sb.at("outside/go/errors.md"), Path::new("notes.txt"));
+            },
+            "is not named errors.md",
+        ),
+        (
+            "another case in the link",
+            |sb, rule| {
+                write(&sb.at("outside/ERRORS.md"), "mine\n");
+                replace_with_link(rule, &sb.at("outside/ERRORS.md"));
+            },
+            "is not named errors.md",
+        ),
+        (
+            "another case in the folder",
+            |sb, rule| {
+                write(&sb.at("outside/ERRORS.md"), "mine\n");
+                replace_with_link(rule, &sb.at("outside/errors.md"));
+            },
+            "outside the project",
+        ),
+        (
+            "a folder",
+            |sb, rule| {
+                std::fs::create_dir(sb.at("outside/errors.md")).unwrap();
+                replace_with_link(rule, &sb.at("outside/errors.md"));
+            },
+            "is not a file",
+        ),
+        (
+            "a loop",
+            |_, rule| replace_with_link(rule, rule),
+            "cannot be followed",
+        ),
+        (
+            "no parent folder",
+            |sb, rule| replace_with_link(rule, &sb.at("outside/none/errors.md")),
+            "cannot be followed",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for args in WRITING {
+        for (case, prepare, reason) in cases {
+            let sb = with_work_to_do();
+            let rule = sb.installed("go/errors.md");
+            prepare(&sb, &rule);
+            let before = tree(sb.tmp.path());
+
+            let output = sb.run(args);
+
+            let stderr = text(&output.stderr);
+            let start = format!(
+                "Error: nothing was changed: {} is a symbolic link ",
+                rule.display()
+            );
+            if output.status.code() != Some(2)
+                || !output.stdout.is_empty()
+                || !stderr.starts_with(&start)
+                || !stderr.contains(reason)
+                || stderr.lines().count() != 1
+                || tree(sb.tmp.path()) != before
+            {
+                wrong.push(format!("{args}, {case}: {output:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_wrong_link_is_named_on_one_line_when_its_target_has_a_line_break() {
+    let sb = with_work_to_do();
+    write(&sb.at("outside/a\nb.md"), "mine\n");
+    replace_with_link(&sb.installed("go/errors.md"), &sb.at("outside/a\nb.md"));
+
+    let output = sb.run("update");
+
+    let stderr = text(&output.stderr);
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(stderr.contains(r"outside/a\u{a}b.md"), "{stderr}");
+}
+
+#[test]
+fn doing_what_the_error_says_about_a_link_lets_the_command_run() {
+    for args in WRITING {
+        for is_removed in [true, false] {
+            let sb = with_work_to_do();
+            let rule = sb.installed("go/errors.md");
+            write(&sb.at("outside/notes.md"), "mine\n");
+            write(&sb.at("outside/errors.md"), "old\n");
+            replace_with_link(&rule, &sb.at("outside/notes.md"));
+            assert_eq!(sb.run(args).status.code(), Some(2), "{args}");
+
+            if is_removed {
+                std::fs::remove_file(&rule).unwrap();
+            } else {
+                replace_with_link(&rule, &sb.at("outside/errors.md"));
+            }
+
+            let output = sb.run(args);
+            assert_eq!(output.status.code(), Some(0), "{args}: {output:?}");
+            let restored = sb.run("restore --rule go/errors.md");
+            assert_eq!(restored.status.code(), Some(0), "{args}: {restored:?}");
+            assert_eq!(sb.run("update").status.code(), Some(0), "{args}");
+            assert_eq!(sb.check().0, Some(0), "{args}");
+            assert_eq!(
+                std::fs::read_to_string(sb.at("outside/notes.md")).unwrap(),
+                "mine\n"
+            );
+        }
+    }
+}
+
+#[test]
+fn new_rules_are_written_into_every_linked_folder() {
+    for args in WRITING {
+        for linked in [PARENTS.as_slice(), &["go"]].concat() {
+            let sb = with_work_to_do();
+            sb.swap_for_link(&linked_path(&sb, linked), &sb.at("outside/shared"));
+
+            let output = sb.run(args);
+
+            assert_eq!(output.status.code(), Some(0), "{args}, {linked}");
+            let copy = std::fs::canonicalize(sb.installed("go/new.md")).unwrap();
+            assert!(copy.starts_with(sb.at("outside").canonicalize().unwrap()));
+        }
+    }
+}
+
+#[test]
+fn a_rule_linked_to_another_file_in_the_project_is_still_written() {
+    for args in WRITING {
+        let sb = with_work_to_do();
+        let target = sb.at("project/notes.md");
+        write(&target, "mine\n");
+        replace_with_link(&sb.installed("go/errors.md"), &target);
+
+        let output = sb.run(args);
+
+        assert_eq!(output.status.code(), Some(0), "{args}: {output:?}");
+        let expected = if args.starts_with("restore") {
+            "mine\n"
+        } else {
+            "# lang/go/errors.md\n"
+        };
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), expected);
+    }
 }

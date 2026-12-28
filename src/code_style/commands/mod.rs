@@ -13,6 +13,7 @@ use crate::code_style::core::types::{
 };
 use crate::drift::core::artifact::BackupClock;
 use crate::drift::core::types::ArtifactContent;
+use crate::shared::text::escape_unprintable;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -305,6 +306,42 @@ impl<'w> Workspace<'w> {
         Ok(judged)
     }
 
+    /// Refuses a rule that is a link out of the project to anything but a file
+    /// with the name of the rule. Orphaned rules are not written.
+    fn require_links_to_the_same_rule(&self, judged: &[JudgedRule]) -> Result<(), String> {
+        let fs = self.deps.fs;
+        for JudgedRule { finding, copy, .. } in judged {
+            if finding.status == RuleStatus::Orphaned || fs.link_target(copy).is_none() {
+                continue;
+            }
+            let name = Path::new(copy).file_name().unwrap_or_default();
+            let (problem, advice) = match fs.written_path(copy) {
+                Err(e) => (format!("that cannot be followed ({e})"), "fix it"),
+                Ok(real) => {
+                    let shown = real.to_string_lossy();
+                    let wrong = if real.starts_with(fs.real_path(&self.paths.project_dir)?) {
+                        continue;
+                    } else if real.file_name() != Some(name) {
+                        format!("is not named {}", name.to_string_lossy())
+                    } else if !fs.exists(&shown) {
+                        "is not a file".to_string()
+                    } else {
+                        continue;
+                    };
+                    (
+                        format!("to {shown}, which is outside the project and {wrong}"),
+                        "point it to a file with the name of the rule",
+                    )
+                }
+            };
+            return Err(escape_unprintable(&format!(
+                "nothing was changed: {copy} is a symbolic link {problem}. \
+                 Remove the link or {advice}, then re-run"
+            )));
+        }
+        Ok(())
+    }
+
     /// The record to update: the stored one, or for an install made before
     /// records existed, one rebuilt from the copies present.
     fn base_record(&self) -> Result<InstallRecord, String> {
@@ -343,6 +380,7 @@ impl<'w> Workspace<'w> {
 fn sync(ws: &Workspace, groups: BTreeSet<Group>) -> Result<ApplyReport, String> {
     let groups = with_base(groups);
     let judged = ws.judge(&groups)?;
+    ws.require_links_to_the_same_rule(&judged)?;
 
     let mut record = ws.base_record()?;
     for group in &groups {

@@ -6,7 +6,7 @@
 use crate::drift::core::artifact::{ArtifactFs, RealArtifactFs};
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DirEntries {
@@ -30,6 +30,8 @@ pub trait RuleTreeFs: ArtifactFs {
     fn link_target(&self, path: &str) -> Option<String>;
     /// `path` with every symbolic link on it followed.
     fn real_path(&self, path: &str) -> Result<PathBuf, String>;
+    /// The file that writing to `path` changes or creates.
+    fn written_path(&self, path: &str) -> Result<PathBuf, String>;
 }
 
 impl RuleTreeFs for RealArtifactFs {
@@ -82,4 +84,30 @@ impl RuleTreeFs for RealArtifactFs {
     fn real_path(&self, path: &str) -> Result<PathBuf, String> {
         std::fs::canonicalize(path).map_err(|e| format!("{path}: {e}"))
     }
+
+    fn written_path(&self, path: &str) -> Result<PathBuf, String> {
+        written_path(Path::new(path)).map_err(|e| e.to_string())
+    }
+}
+
+const LINKS_TO_FOLLOW: usize = 40;
+
+fn written_path(path: &Path) -> std::io::Result<PathBuf> {
+    if let Ok(real) = path.canonicalize() {
+        return Ok(real);
+    }
+    let mut path = path.to_path_buf();
+    for _ in 0..LINKS_TO_FOLLOW {
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            break;
+        };
+        let folder = folder.canonicalize()?;
+        let entry = folder.join(name);
+        path = match std::fs::symlink_metadata(&entry) {
+            Ok(meta) if meta.is_symlink() => folder.join(std::fs::read_link(&entry)?),
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+            _ => return Ok(entry),
+        };
+    }
+    Err(std::io::Error::other("too many symbolic links"))
 }

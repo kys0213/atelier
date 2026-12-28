@@ -305,6 +305,10 @@ impl RuleTreeFs for MemFs {
     fn real_path(&self, path: &str) -> Result<PathBuf, String> {
         Ok(PathBuf::from(path))
     }
+
+    fn written_path(&self, path: &str) -> Result<PathBuf, String> {
+        Ok(PathBuf::from(path))
+    }
 }
 
 pub struct FixedClock;
