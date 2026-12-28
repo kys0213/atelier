@@ -247,6 +247,38 @@ fn belongs_to(automation: &Automation, chosen: Option<&str>) -> bool {
     chosen.is_some() && bot == chosen
 }
 
+/// Whether it carries a mark of this program or has a recorded ID.
+pub fn is_known(record: &RecordFile, automation: &Automation) -> bool {
+    let is_recorded = |job| match record {
+        RecordFile::Read(record) => {
+            let registration = record.entry(job).and_then(|entry| entry.registration());
+            registration.is_some_and(|known| known.id() == automation.id)
+        }
+        RecordFile::Broken | RecordFile::Newer => false,
+    };
+    let mut jobs = Job::ALL.into_iter();
+    jobs.any(|job| is_marked(&automation.prompt, job) || is_recorded(job))
+}
+
+/// Whether what a plan depends on was changed in between. The order does not
+/// matter.
+pub fn has_changed(record: &RecordFile, before: &[Automation], now: &[Automation]) -> bool {
+    ours(record, before) != ours(record, now)
+}
+
+/// The ones that a plan depends on, by their IDs.
+fn ours<'a>(record: &RecordFile, listed: &'a [Automation]) -> Vec<&'a Automation> {
+    let has_our_name = |found: &Automation| {
+        let mut jobs = Job::ALL.into_iter();
+        jobs.any(|job| texts(job).name == found.name)
+    };
+    let listed = listed.iter();
+    let ours = listed.filter(|found| is_known(record, found) || has_our_name(found));
+    let mut ours: Vec<_> = ours.collect();
+    ours.sort_by(|one, other| one.id.cmp(&other.id));
+    ours
+}
+
 /// How the stored texts differ from the current ones.
 pub fn difference(job: Job, automation: &Automation) -> Difference {
     let texts = texts(job);

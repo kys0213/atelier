@@ -1,8 +1,8 @@
 //! Plans an uninstall from what was read, and does what was approved.
 
 use super::facts::{read_runtime, Files, Unready};
-use super::install::{same_automations, Approved, Halted};
-use super::plan::{uninstall, Kept, RecordFile, Uninstall, UninstallStep};
+use super::install::{Approved, Halted};
+use super::plan::{has_changed, uninstall, Kept, RecordFile, Uninstall, UninstallStep};
 use super::record::InstallRecord;
 use crate::config::core::draft::Draft;
 use crate::config::core::key::Job;
@@ -157,7 +157,7 @@ impl Uninstaller<'_> {
     pub fn apply(&self, plan: Approved<UninstallPlan>) -> Result<Vec<Left>, Halted> {
         let plan = plan.into_inner();
         let now = self.orca.automations().map_err(Halted::Orca)?;
-        if !same_automations(&now, &plan.registered.automations) {
+        if has_changed(&plan.registered.record, &plan.registered.automations, &now) {
             return Err(Halted::Changed);
         }
         let before = &plan.registered.automations;

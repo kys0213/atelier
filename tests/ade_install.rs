@@ -4,7 +4,7 @@ mod ade_support;
 
 use ade_support::dialog::{assert_says, Answers, Said};
 use ade_support::orca::{bot, exited, until_killed, Fault, Meanwhile, World, FAULTS};
-use ade_support::{document, unrelated, AT};
+use ade_support::{change_lookalikes, document, lookalikes, theirs, unrelated, AT};
 use atelier::ade::commands::install::{run, Call, Mode, Options};
 use atelier::ade::commands::output::{Ask, Output};
 use atelier::ade::core::install::Installer;
@@ -227,21 +227,94 @@ fn a_second_install_has_nothing_to_do_and_does_not_ask() {
     assert_eq!((world.changes(), state(&world)), (vec![], before));
 }
 
-#[test]
-fn an_automation_that_changes_while_the_question_waits_stops_the_install() {
-    let world = World::new();
-    let before = || {
-        let mut automations = world.automations.borrow_mut();
-        automations.push(unrelated());
-    };
+/// Something else changes while the question waits.
+fn interrupted(world: &World, repos: &[&str], meanwhile: Meanwhile) -> Said {
+    let before = || meanwhile(world);
     let mut answers = Answers {
         given: vec!["y"],
         before: &before,
     };
-    let said = act(&world, options(Mode::Ask, &[REPO], None), &mut answers);
-    assert_says(&said, 1, &["실패:", "바꾸지 않았습니다"]);
+    act(world, options(Mode::Ask, repos, None), &mut answers)
+}
+
+#[test]
+fn an_automation_of_ours_that_changes_while_the_question_waits_stops_the_install() {
+    let marked: Meanwhile = |world| {
+        let automation = ade_support::stored(INTAKE);
+        world.automations.borrow_mut().push(automation);
+    };
+    let namesake: Meanwhile = |world| {
+        world.automations.borrow_mut().push(Automation {
+            name: texts(HEALTH).name.to_string(),
+            ..unrelated()
+        });
+    };
+    let gets_the_mark: Meanwhile = |world| {
+        let mut automations = world.automations.borrow_mut();
+        automations[0].prompt = texts(HEALTH).prompt.to_string();
+    };
+    for meanwhile in [marked, namesake, gets_the_mark] {
+        let world = World::new();
+        world.automations.borrow_mut().push(unrelated());
+        let said = interrupted(&world, &[REPO], meanwhile);
+        assert_says(&said, 1, &["실패:", "바꾸지 않았습니다"]);
+        assert_eq!(world.changes(), [""; 0]);
+        assert!(!world.path("config.json").exists());
+    }
+
+    let edits: [Meanwhile; 4] = [
+        |world| world.change(INTAKE, |a| a.enabled = false),
+        |world| world.change(INTAKE, |a| a.rrule = None),
+        |world| world.automations.borrow_mut().retain(|a| a.id != "auto-1"),
+        // Only the record knows it from then on.
+        |world| {
+            world.change(HEALTH, |a| {
+                a.prompt = "mine".to_string();
+                a.name = "mine".to_string();
+            })
+        },
+    ];
+    for meanwhile in edits {
+        let world = ready();
+        assert_says(&interrupted(&world, &[OTHER], meanwhile), 1, &["실패:"]);
+        assert_eq!(world.changes(), [""; 0]);
+    }
+    let world = ready();
+    world.change(HEALTH, |a| {
+        a.prompt = "mine".to_string();
+        a.name = "mine".to_string();
+    });
+    let edit: Meanwhile = |world| {
+        let mut automations = world.automations.borrow_mut();
+        automations[1].enabled = false;
+    };
+    assert_says(&interrupted(&world, &[OTHER], edit), 1, &["실패:"]);
     assert_eq!(world.changes(), [""; 0]);
-    assert!(!world.path("config.json").exists());
+}
+
+#[test]
+fn automations_that_are_not_ours_neither_stop_an_install_nor_change() {
+    let world = World::new();
+    *world.automations.borrow_mut() = lookalikes();
+    let said = interrupted(&world, &[REPO], change_lookalikes);
+    assert_says(&said, 0, &["atelier/intake: 켜짐", "atelier/health: 켜짐"]);
+    let expected = World::new();
+    *expected.automations.borrow_mut() = lookalikes();
+    change_lookalikes(&expected);
+    let expected = expected.automations.take();
+    assert_eq!(theirs(&world), expected);
+
+    outdate(&world);
+    assert_says(&apply(&world, &[OTHER], None), 0, &["새 글로 바꿨습니다"]);
+    assert_eq!(theirs(&world), expected);
+    assert_eq!(world.automations.borrow().len(), expected.len() + 2);
+    for change in world.changes() {
+        let named = ["create", "on", "off", "edit", "remove"];
+        let ours = ["atelier/intake", "atelier/health", "auto-1", "auto-2"];
+        let words: Vec<_> = change.split(' ').collect();
+        let is_ours = !named.contains(&words[0]) || ours.contains(&words[1]);
+        assert!(is_ours, "{change}");
+    }
 }
 
 #[test]

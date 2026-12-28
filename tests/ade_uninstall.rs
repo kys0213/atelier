@@ -4,7 +4,8 @@ mod ade_support;
 
 use ade_support::dialog::{assert_says, Answers, Said};
 use ade_support::orca::{until_killed, Fault, Meanwhile, World, FAULTS};
-use ade_support::{armed, claimed, nothing, registered, stored, unrelated};
+use ade_support::{armed, change_lookalikes, claimed, lookalikes, nothing};
+use ade_support::{registered, stored, theirs, unrelated};
 use atelier::ade::commands::install::{self, Mode};
 use atelier::ade::commands::uninstall::{run, Call};
 use atelier::ade::core::install::Installer;
@@ -380,6 +381,65 @@ fn an_automation_that_changes_while_the_question_waits_is_not_removed() {
     let said = answering(&world, Mode::Ask, &["y"], &edit);
     assert_says(&said, 1, &["실패:", "아무것도 바꾸지 않았습니다"]);
     assert_eq!(world.changes(), [""; 0]);
+}
+
+#[test]
+fn a_new_automation_with_our_mark_or_name_stops_the_uninstall() {
+    let marked: Meanwhile = |world| world.automations.borrow_mut().push(copy("twin", true));
+    let namesake: Meanwhile = |world| {
+        world.automations.borrow_mut().push(Automation {
+            name: texts(INTAKE).name.to_string(),
+            ..unrelated()
+        });
+    };
+    for meanwhile in [marked, namesake] {
+        let world = whole();
+        let said = answering(&world, Mode::Ask, &["y"], &|| meanwhile(&world));
+        assert_says(&said, 1, &["실패:", "아무것도 바꾸지 않았습니다"]);
+        assert_eq!(world.changes(), [""; 0]);
+    }
+    // Only the record knows this one.
+    let world = whole();
+    let edit = |a: &mut Automation| {
+        a.prompt = "mine".to_string();
+        a.name = "mine".to_string();
+    };
+    world.change(INTAKE, edit);
+    let off = || {
+        let mut automations = world.automations.borrow_mut();
+        automations[0].enabled = false;
+    };
+    let said = answering(&world, Mode::Ask, &["y"], &off);
+    assert_says(&said, 1, &["실패:"]);
+    assert_eq!(world.changes(), [""; 0]);
+}
+
+#[test]
+fn automations_that_are_not_ours_neither_stop_an_uninstall_nor_change() {
+    for record in [None, Some("{")] {
+        let world = whole();
+        world
+            .automations
+            .borrow_mut()
+            .retain(|a| a.id != "auto-other");
+        world.automations.borrow_mut().extend(lookalikes());
+        if let Some(broken) = record {
+            world.write("install.json", broken);
+        }
+        let said = answering(&world, Mode::Ask, &["y"], &|| change_lookalikes(&world));
+        let expected = World::new();
+        *expected.automations.borrow_mut() = lookalikes();
+        change_lookalikes(&expected);
+        assert_eq!(theirs(&world), expected.automations.take());
+        let changes = world.changes();
+        if record.is_none() {
+            assert_says(&said, 0, &["지운 자동화"]);
+            assert_eq!(changes, ["remove auto-intake", "remove auto-health"]);
+        } else {
+            assert_says(&said, 1, &["끄기만 한"]);
+            assert_eq!(changes, ["off auto-intake", "off auto-health"]);
+        }
+    }
 }
 
 #[test]
