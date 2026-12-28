@@ -3,6 +3,7 @@
 mod ade_support;
 mod check_home;
 mod fake_command;
+mod orca_inside;
 
 use ade_support::orca::{bot, World};
 use atelier::ade::core::texts::texts;
@@ -12,6 +13,7 @@ use atelier::shared::store::{AtelierHome, LOCK_WAIT};
 use atelier::sources::orca::{Automation, ContentChange, NewAutomation, Orca as _};
 use check_home::{issue, Home, Outcome, APP, OTHER};
 use fake_command::add_command;
+use orca_inside::assert_command_inside;
 use serde_json::{json, Value};
 use std::fs::{self, File};
 use std::io::{Read as _, Write as _};
@@ -61,19 +63,7 @@ impl Ade {
         fs::write(self.at("bin/gh.answers/login"), format!("{login}\n")).unwrap();
     }
 
-    fn configured_orca(&self) -> Option<String> {
-        let config = fs::read(self.at(".atelier/config.json")).ok()?;
-        let config: Value = serde_json::from_slice(&config).ok()?;
-        config["paths"]["orca"].as_str().map(str::to_string)
-    }
-
-    /// Fails instead of starting a program that could find the real Orca.
     fn command(&self, args: &[&str]) -> Command {
-        let inside = |path: &Path| path.starts_with(self.at(""));
-        match self.configured_orca() {
-            Some(path) => assert!(inside(Path::new(&path)), "{path}"),
-            None => assert!(self.at("bin/orca").is_file(), "no fake orca"),
-        }
         let mut command = Command::new(env!("CARGO_BIN_EXE_atelier"));
         command.arg("ade").args(args).env_clear();
         command.env("HOME", self.at("")).current_dir(self.at(""));
@@ -86,10 +76,12 @@ impl Ade {
         };
         // SAFETY: `limit` only makes a call that is safe in a signal handler.
         unsafe { command.pre_exec(limit) };
+        assert_command_inside(&self.at(""), &command);
         command
     }
 
     fn run(&self, command: &mut Command) -> Outcome {
+        assert_command_inside(&self.at(""), command);
         let limit = Duration::from_secs(LIMIT.into());
         let ended = exec::run(command, &self.at(""), limit).unwrap();
         Outcome {
@@ -490,4 +482,47 @@ fn a_check_that_this_version_does_not_know_keeps_a_new_automation_off() {
     assert_ends(&ade.install(&["--yes"]), 0, &["atelier/intake: 켜짐"]);
     assert_eq!(is_on("atelier/intake"), true);
     assert_eq!(ade.automations().len(), 2);
+}
+
+#[test]
+fn an_orca_outside_the_test_is_refused_before_atelier_starts() {
+    let ade = Ade::new();
+    let outside = tempfile::TempDir::new().unwrap();
+    let theirs = outside.path().join("orca");
+    add_command(&theirs, ": > \"$0.ran\"");
+    let refuses = |change: &dyn Fn(&mut Command)| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_atelier"));
+        command
+            .args(["ade", "plugin", "install", "--orca"])
+            .env_clear();
+        command.env("HOME", ade.at("")).env("PATH", ade.at("bin"));
+        change(&mut command);
+        let run = std::panic::AssertUnwindSafe(|| ade.run(&mut command));
+        assert!(std::panic::catch_unwind(run).is_err());
+    };
+    refuses(&|command| {
+        command.env("PATH", outside.path());
+    });
+    // Without one in PATH, atelier looks in the macOS app.
+    refuses(&|command| {
+        command.env("PATH", "/nonexistent");
+    });
+    refuses(&|command| {
+        command.env_remove("PATH");
+    });
+    let configured = json!({"schema": 1, "paths": {"orca": theirs}});
+    ade.0.configure(&configured);
+    refuses(&|_| {});
+    let started = std::panic::AssertUnwindSafe(|| ade.command(&INSTALL));
+    assert!(std::panic::catch_unwind(started).is_err());
+    assert!(!outside.path().join("orca.ran").exists());
+    assert!(!ade.orca_was_called());
+
+    orca_inside::point_at_no_orca(&ade.at(""));
+    refuses(&|command| {
+        command
+            .env("HOME", outside.path())
+            .env("PATH", outside.path());
+    });
+    assert_ends(&ade.install(&["--yes"]), 1, &["paths.orca"]);
 }
