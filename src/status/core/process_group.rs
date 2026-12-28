@@ -17,6 +17,9 @@ static PENDING: AtomicI32 = AtomicI32::new(0);
 /// A terminal does not send its signals to the group. So the signals that end
 /// this process end the group first for as long as this value lives. Dropping it
 /// ends the group unless the program was seen to end by itself.
+///
+/// A caller of this library may have handlers of its own for these signals. They
+/// are not called while the program runs: the signal ends this process.
 pub struct ProcessGroup {
     /// `None` before the start, and again after it was waited for: the system
     /// can then give its id to another process.
@@ -161,5 +164,37 @@ extern "C" fn end_group_and_self(signal: libc::c_int) {
     unsafe {
         libc::signal(signal, libc::SIG_DFL);
         libc::raise(signal);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static CALLED_WITH: AtomicI32 = AtomicI32::new(0);
+
+    extern "C" fn note(signal: libc::c_int) {
+        CALLED_WITH.store(signal, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn a_signal_before_the_start_reaches_the_handler_of_the_caller_at_the_end() {
+        let raise = || {
+            // SAFETY: the call has no preconditions.
+            assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+        };
+        // SAFETY: `note` only stores into an atomic.
+        let before =
+            unsafe { libc::signal(libc::SIGTERM, note as *const () as libc::sighandler_t) };
+
+        let group = ProcessGroup::new();
+        raise();
+        let during = CALLED_WITH.load(Ordering::SeqCst);
+        drop(group);
+        let after = CALLED_WITH.load(Ordering::SeqCst);
+
+        // SAFETY: `before` came from the system.
+        unsafe { libc::signal(libc::SIGTERM, before) };
+        assert_eq!((during, after), (0, libc::SIGTERM));
     }
 }

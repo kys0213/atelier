@@ -74,6 +74,24 @@ fn a_signal_to_atelier_alone_ends_everything_and_atelier() {
 }
 
 #[test]
+fn a_signal_ends_a_program_that_closed_its_output() {
+    let fake = FakeClaude::script(
+        "exec >&-\n/bin/sleep 20 &\necho $! >\"${0%/*}/child\"\n\
+         echo $$ >\"${0%/*}/leader\"\nwait",
+    );
+    let mut atelier = start(&fake, libc::SIG_DFL);
+    // By now `atelier` has asked at least once whether the program still runs.
+    std::thread::sleep(Duration::from_millis(300));
+    let sent = Instant::now();
+    send(libc::SIGTERM, &atelier);
+    assert_eq!(atelier.wait().unwrap().signal(), Some(libc::SIGTERM));
+    assert!(sent.elapsed() < Duration::from_secs(3));
+    for name in ["leader", "child"] {
+        assert_gone(&fake.noted(name).unwrap());
+    }
+}
+
+#[test]
 fn a_signal_that_was_ignored_before_stays_ignored() {
     let fake = quiet(1);
     let mut atelier = start(&fake, libc::SIG_IGN);
