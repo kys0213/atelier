@@ -134,12 +134,13 @@ set +e; A="$HOME/.local/bin/atelier"; "$A" check run health --wake-on-failure; c
       "claimed_at": 1798370000,
       "id": "<자동화의 ID>",
       "written": {
-        "name": "<sha256>",
-        "prompt": "<sha256>",
-        "precheck": "<sha256>",
-        "schedule": "<sha256>",
-        "bot": "<sha256>",
-        "model": "<sha256>"
+        "name": "v1:<sha256>",
+        "prompt": "v1:<sha256>",
+        "precheck": "v1:<sha256>",
+        "schedule": "v1:<sha256>",
+        "bot": "v1:<sha256>",
+        "model": "v1:<sha256>",
+        "others": "v1:<sha256>"
       },
       "armed_at": 1798370050
     }
@@ -147,7 +148,7 @@ set +e; A="$HOME/.local/bin/atelier"; "$A" check run health --wake-on-failure; c
 }
 ```
 
-끝나지 않은 일이 있을 때만 있는 필드가 셋 더 있어요: `"replacing": {"prompt": "<sha256>"}`, `"arming_at": 1798370040`, `"told_at": 1798370045`.
+끝나지 않은 일이 있을 때만 있는 필드가 셋 더 있어요: `"replacing": {"prompt": "v1:<sha256>"}`, `"arming_at": 1798370040`, `"told_at": 1798370045`.
 
 | 필드 | 뜻 | 쓰는 때 |
 |---|---|---|
@@ -159,19 +160,20 @@ set +e; A="$HOME/.local/bin/atelier"; "$A" check run health --wake-on-failure; c
 | `told_at` | `arming_at` 이 있는 채로 꺼져 있다고 사용자에게 알린 시각. 시험을 통과했다는 뜻은 아니에요. epoch 초 | 켜는 방법을 알린 뒤. `arming_at` 을 새로 적거나 지울 때 함께 지워요 |
 | `armed_at` | 시험을 통과하고 켜진 것을 확인한 시각. epoch 초 | 켠 뒤 목록에서 확인했을 때. 이미 켜져 있던 것은 시험 뒤 목록에서 확인했을 때 |
 
-digest 는 목록에서 읽은 값을 key 를 정렬하고 공백 없이 쓴 JSON 의 SHA-256 이에요.
+digest 는 목록에서 읽은 값을 key 를 정렬하고 공백 없이 쓴 JSON 의 SHA-256 이고, 앞에 형식의 버전 `v1:` 을 붙여요. 없는 값은 빈 글의 SHA-256 이에요.
 
 | `written` | 목록의 값 |
 |---|---|
 | `name`, `prompt` | 같은 이름의 필드 |
-| `precheck` | `precheck` 의 `command` 와 `timeoutSeconds`. 없으면 `null` |
+| `precheck` | `precheck` 의 `command` 와 `timeoutSeconds` |
 | `schedule` | `rrule` |
 | `bot` | `bot.botId` |
-| `model` | `bot.agentSetup`. 에이전트, 모델, 추론 강도가 들어 있어요. 없으면 `null` |
+| `model` | `bot.agentSetup`. 에이전트, 모델, 추론 강도가 들어 있어요 |
+| `others` | 위에 없는 모든 값. 결과를 보낼 곳, 대화를 여는 방식, 시간대와 이 버전이 모르는 값이 들어가요. 켜짐과, Orca 가 정하는 값은 빼요 |
 
 - **고쳤는지는 보낸 글이 아니라 저장된 값의 digest 와 비교해요.** Orca 가 저장하면서 글이나 주기의 표기를 바꿔도 사용자가 고친 것으로 잘못 보지 않아요.
 - 켜짐 여부는 `written` 에 넣지 않아요. 사용자가 끈 것은 `armed_at` 이 있는데 꺼진 것으로 알아요.
-- `written` 이나 그 안의 값이 없으면 고친 것으로 봐요.
+- `written` 이나 그 안의 값이 없거나 digest 의 버전을 모르면 고쳤는지 알 수 없는 것이에요. 글을 덮어쓰지 않고, 지우지 않고 꺼요.
 - `replacing` 의 digest 와 같은 글도 우리가 쓴 것으로 봐요. `uninstall` 도 같아요.
 - baseline 과 시험의 결과는 적지 않아요. baseline 은 처리 기록에 있어서 그것을 읽고, 시험은 켜기 전에 매번 다시 해요.
 
@@ -184,7 +186,7 @@ digest 는 목록에서 읽은 값을 key 를 정렬하고 공백 없이 쓴 JSO
 | 없음 | 표시 0개 | `claimed_at` 을 적고 꺼진 채로 만듦. 다시 읽어 `id` 와 `written` 을 적고 아래 "켜기"로 | 할 일 없음 |
 | 없음 | 표시 1개 | 고친 것으로 봄. 만들거나 고치지 않고 1 | 끄기만 함 |
 | `claimed_at` 만 | 표시 0개 | 다시 만듦 | 항목을 지움 |
-| `claimed_at` 만 | 표시 1개, 글이 지금 것과 같음 | 읽은 값을 `id` 와 `written` 에 적고 이어 감 | 끄기만 함 |
+| `claimed_at` 만 | 표시 1개, 글이 지금 것과 같음 | `id` 와 글 두 개의 digest 만 적고 이어 감. 나머지는 누가 정했는지 알 수 없어요 | 끄기만 함 |
 | `claimed_at` 만 | 표시 1개, 글이 다름 | 고친 것으로 봄. 만들거나 고치지 않고 1 | 끄기만 함 |
 | `id` 없음 | 표시 2개 이상 | 멈추고 ID 를 보여 줌. 1 | 같음 |
 | `id` 없음 | 표시 0개, 이름이 `atelier/<작업>` 인 것이 있음 | 만들지 않고 ID 를 보여 줌. 1 | 건드리지 않고 알림. 기록의 항목은 지움 |
@@ -199,7 +201,7 @@ digest 는 목록에서 읽은 값을 key 를 정렬하고 공백 없이 쓴 JSO
 
 - **글의 갱신**: 프롬프트와 사전 확인을 따로 봐요. 저장된 값이 지금 글과 같으면(아래 허용 차이 포함) 그대로 두고, digest 만 다르면 다시 적어요. 다르고 digest 가 같으면 새 글로 바꿔요. 다르고 digest 도 다르면 사용자가 고친 것이라 두고 알려요.
 - **바꾸다 멈춘 글**: `replacing` 이 있는데 저장된 글이 옛 글도 새 글도 아니면, Orca 가 다르게 저장했는지 사용자가 고쳤는지 알 수 없어요. 켜져 있으면 끄고, 글은 두고, 확인한 뒤 켜는 방법을 알리고 1 이에요. 그 뒤로는 사용자의 글로 봐서 다시 끄지 않아요.
-- **고쳤는지의 범위**: `install` 은 바꾸려는 글만 봐요. 주기나 모델을 바꾼 자동화의 글도 갱신하고, 주기와 모델은 건드리지 않아요. `uninstall` 은 `written` 의 여섯 값을 모두 봐요. 하나라도 다르면 지우지 않고 꺼요.
+- **고쳤는지의 범위**: `install` 은 바꾸려는 글만 봐요. 주기나 모델을 바꾼 자동화의 글도 갱신하고, 주기와 모델은 건드리지 않아요. `uninstall` 은 `written` 의 일곱 값을 모두 봐요. 하나라도 다르거나 없으면 지우지 않고 꺼요. `others` 가 있어서 이 버전이 모르는 값을 바꾼 것도 고친 것으로 봐요.
 - **켜기**: `gh` 로그인과 저장소를 확인하고(`intake`), baseline, 시험, 목록에서 다시 확인, `arming_at`, `--enabled`, 목록에서 확인, `armed_at` 순서예요. 하나라도 실패하면 끈 채로 두고 1 이에요. 사용자가 글을 고쳐 두었으면 켜지 않고, Orca 에서 직접 켜라고 알리고 1 이에요.
 - **바꾸기 직전의 확인**: 글을 바꾸기 직전과 켜기 직전에 목록을 다시 읽어요. 글, 봇, 켜짐이 계획의 바탕과 다르면 그 자동화는 바꾸지 않고 1 이에요. 켠 뒤에 읽은 글과 봇이 다르면 켰다고 알리지 않고 1 이고, `armed_at` 을 적지 않아 다음 실행이 다시 시험해요. 켜진 자동화를 시험한 뒤에도 같은 확인을 해요.
 - **켜기의 답을 받지 못했을 때**: 목록에서 꺼져 있으면 1 이고, Orca 에서 켜졌는지 보고 켜는 방법을 바로 알려요. 알린 뒤에 `told_at` 을 적어요. 사용자가 켜면 다음 실행이 시험부터 해요.
@@ -301,7 +303,7 @@ baseline 과 시험은 자동화와 비슷한 좁은 환경에서 돌려요.
 |---|---|---|
 | `runtime` | `status --json` | `result.app.running`, `result.runtime.reachable`, `result.runtime.appVersion` |
 | `bots` | `bot list --json` | `result.bots[]` 의 `id`, `name`, `paused` |
-| `automations` | `automations list --json` | `result.automations[]` 의 `id`, `name`, `prompt`, `precheck`, `rrule`, `enabled`, `bot.botId`, `bot.agentSetup` |
+| `automations` | `automations list --json` | `result.automations[]` 의 `id`, `name`, `prompt`, `precheck`, `rrule`, `enabled`, `bot.botId`, `bot.agentSetup`. 나머지도 모두 읽어 `others` 로 비교해요 |
 | `create` | `automations create --name … --trigger … --prompt … --bot … --runs-in new --precheck … --precheck-timeout 60 --disabled --json` | `ok` |
 | `set_content` | `automations edit <id> [--prompt …] [--precheck …] --json` | `ok` |
 | `set_enabled` | `automations edit <id> --enabled` 또는 `--disabled`, `--json` | `ok` |
@@ -399,7 +401,7 @@ Fable 어드바이저 둘에게 등록의 상태 전이와, Orca 경계·테스�
 | `claimed_at` → 만들기 → `id` → `armed_at` 순서의 기록 | 채택 | 끊긴 자리마다 상태가 달라요 |
 | `claimed_at` 뒤 120초 동안 다른 실행을 막음 | 기각 | 설치 잠금은 시간을 추측하지 않고, 끊긴 뒤 바로 다시 실행할 수 있어요 |
 | 기록이 없어도 글이 같으면 `uninstall` 이 지움 | 기각 | 주기나 모델을 고쳤는지 알 수 없어요. 끄는 것은 되돌릴 수 있어요 |
-| digest 를 저장된 값으로, 프롬프트와 사전 확인을 따로 | 채택하고 넓힘 | 이름, 주기, 봇, 모델도 넣어요. 고친 자동화를 지우지 않으려면 필요해요 |
+| digest 를 저장된 값으로, 프롬프트와 사전 확인을 따로 | 채택하고 넓힘 | 이름, 주기, 봇, 모델도 넣고 나머지는 `others` 하나로 적어요. 고친 자동화를 지우지 않으려면 필요해요 |
 | 답을 못 받은 `create` 를 같은 실행에서 다시 하지 않음 | 채택 | 늦게 만들어지면 둘이 돼요 |
 | `id` 를 쓸 때 항목이 시작 때와 같은지 확인 | 기각 | 설치 잠금이 다른 실행을 막아요 |
 | 봇의 대화와 터미널에서 `ORCA_*` 를 모두 뺌 | 채택 | 환경 변수가 대상을 바꾸지 않아요 |
@@ -453,8 +455,8 @@ Fable 어드바이저 둘에게 등록의 상태 전이와, Orca 경계·테스�
 
 ## 한계
 
-- 결과를 보낼 곳, 대화를 여는 방식처럼 `written` 에 없는 값만 바꾼 자동화는 `uninstall` 이 지워요. 지울 것을 먼저 보여 줘요.
-- 만든 뒤 기록 전에 끊긴 사이에 사용자가 주기나 모델을 바꾸면, 그 값을 우리가 쓴 것으로 적어요.
+- 어느 값이 바뀌었는지는 `others` 안에서는 알 수 없어요. 뺄 이름은 Orca 의 소스로만 확인했어요. Orca 가 스스로 바꾸는 값이 더 있으면 사용자가 고치지 않은 자동화도 `uninstall` 이 지우지 않고 끄기만 해요.
+- `create` 와 그 직후에 목록을 읽는 사이에 사용자가 바꾼 값은 우리가 쓴 것으로 적어요. 기록하기 전에 끊겨 이어받은 자동화는 글 두 개만 적어서, `uninstall` 이 끄기만 해요.
 - 글을 바꾸거나 켜기 직전에 목록을 읽은 뒤 그 명령이 끝날 때까지의 짧은 사이에 Orca 에서 고친 글은 덮어쓸 수 있어요. Orca 의 `edit` 에 버전을 확인하는 인자가 없어요 **[문서]**.
 - 켜기 직전에 끊긴 자동화는 다음 `install` 이 켜지 않아요. 사용자가 끈 것을 켜지 않는 쪽을 골랐어요. 한 번 1 로 끝나며 켜는 방법을 알려요.
 - 답을 잃은 `create` 가 다음 `install` 이 목록을 읽은 뒤에 끝나면 자동화가 둘이 될 수 있어요. 둘 다 꺼진 채로 만들어져요.
