@@ -712,15 +712,92 @@ fn times_ahead_of_the_clock_are_zero_days_old() {
     let fx = Fixture::watching(unit_failure("auth", "fix", ahead, 1));
     assert_eq!(fx.only().1["days"], 0);
 
-    let fx = Fixture::watching(open(&[(1, NOW - HOUR)]));
-    let (key, _) = fx.only();
-    fx.clock.now.set(NOW - DAY);
-    assert_eq!(fx.only().0, key);
+    for ledger in [
+        open(&[(1, NOW - HOUR)]),
+        json!({"schema": 1, "runs": 3}),
+        unclaimed(3, &[NOW - 2 * HOUR]),
+    ] {
+        let fx = Fixture::watching(ledger);
+        fx.check();
+        fx.clock.now.set(NOW - HOUR - 30 * MINUTE);
+        assert!(fx.check().values().all(|facts| facts["days"] == 0));
+    }
+}
 
-    let fx = Fixture::watching(json!({"schema": 1, "runs": 3}));
-    fx.check();
+#[test]
+fn a_failure_found_while_the_clock_was_ahead_is_told_every_day() {
+    for (code, ledger) in [
+        ("round_unfinished", open(&[(1, NOW + 9 * DAY - HOUR)])),
+        ("ledger_unreadable", json!({"schema": 1, "runs": 3})),
+        (
+            "items_unclaimed",
+            unclaimed(3, &[NOW + 9 * DAY - 2 * HOUR, NOW - 2 * HOUR]),
+        ),
+    ] {
+        let fx = Fixture::new();
+        if code == "items_unclaimed" {
+            fx.write(unclaimed(9, &[NOW - 2 * HOUR]));
+            let (key, _) = fx.only();
+            fx.close(&key);
+        }
+        fx.clock.now.set(NOW + 9 * DAY);
+        fx.write(ledger);
+        assert_eq!(fx.only().1["code"], code);
+        fx.clock.now.set(NOW);
+        for day in 0..3 {
+            let (key, facts) = fx.only();
+            assert_eq!(facts["since"], NOW, "{code}");
+            assert_eq!(facts["days"], day, "{code}");
+            fx.close(&key);
+            fx.wait(DAY - 1);
+            assert!(fx.check().is_empty(), "{code}");
+            fx.wait(1);
+        }
+    }
+}
+
+#[test]
+fn a_clock_set_back_and_forth_does_not_bring_back_a_failure() {
+    let fx = Fixture::watching(unclaimed(3, &[NOW - HOUR]));
+    let (first, _) = fx.only();
+    fx.close(&first);
+    fx.write(unclaimed(4, &[NOW - 2 * DAY, NOW - HOUR]));
     fx.clock.now.set(NOW - DAY);
-    assert_eq!(fx.only().1["days"], 0);
+    let (second, _) = fx.only();
+    fx.close(&second);
+    fx.write(unclaimed(1, &[NOW - HOUR]));
+    assert!(fx.check().is_empty());
+    fx.clock.now.set(NOW);
+    fx.write(unclaimed(3, &[NOW - HOUR]));
+    assert_ne!(fx.only().0, first);
+}
+
+#[test]
+fn what_a_newer_version_left_in_the_memo_stays() {
+    let number = "123456789012345678901234567890";
+    let future: Value = serde_json::from_str(&format!(r#"{{"n": [{number}, 1.50]}}"#)).unwrap();
+    let ledgers = [
+        ("round_unfinished", open(&[(1, NOW - HOUR)])),
+        ("ledger_unreadable", json!({"schema": 1, "runs": 3})),
+        ("items_unclaimed", unclaimed(3, &[NOW - HOUR])),
+    ];
+    for (code, ledger) in ledgers {
+        let fx = Fixture::watching(ledger);
+        fx.check();
+        let mut health = fx.json(Job::Health);
+        let memo = &mut health["scopes"]["health.check"]["intake"]["memo"];
+        memo["x_future"] = future.clone();
+        memo[code]["x_future"] = future.clone();
+        fs::write(fx.document(Job::Health).path(), health.to_string()).unwrap();
+        for _ in 0..2 {
+            fx.check();
+            assert_eq!(fx.memo()["x_future"], future, "{code}");
+            assert_eq!(fx.memo()[code]["x_future"], future, "{code}");
+        }
+        fs::remove_file(fx.document(Job::Intake).path()).unwrap();
+        fx.check();
+        assert_eq!(fx.memo(), json!({"x_future": future}));
+    }
 }
 
 #[test]

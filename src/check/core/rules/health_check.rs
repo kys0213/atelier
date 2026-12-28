@@ -126,7 +126,7 @@ impl WatchedJob {
 }
 
 /// When the failures that a ledger does not date began. An entry goes away with
-/// its failure.
+/// its failure. Fields this version does not know are kept in `extra`.
 #[derive(Default, Serialize, Deserialize)]
 struct Memo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -139,6 +139,8 @@ struct Memo {
     /// items from before that time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     items_unclaimed_over: Option<u64>,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
 }
 
 /// `after` is the latest round that ended.
@@ -146,11 +148,15 @@ struct Memo {
 struct Unfinished {
     after: u64,
     since: u64,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Unreadable {
     since: u64,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
 }
 
 /// `rounds` is the latest count. It falls only when the work was taken.
@@ -158,19 +164,35 @@ struct Unreadable {
 struct Unclaimed {
     since: u64,
     rounds: u64,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
 }
 
 impl Memo {
     fn read(memo: Option<&Value>) -> Self {
-        let memo = memo.and_then(|memo| serde_json::from_value(memo.clone()).ok());
+        // `from_value` of serde_json with `arbitrary_precision` rejects integers
+        // beyond `u64` in a flattened map. `from_str` keeps their digits.
+        let memo = memo.and_then(|memo| serde_json::from_str(&memo.to_string()).ok());
         memo.unwrap_or_default()
     }
 
     fn next(self, seen: &Seen, units: &[WatchedUnit], now: u64) -> Self {
         match seen {
-            Seen::NoLedger => Memo::default(),
+            Seen::NoLedger => Memo {
+                extra: self.extra,
+                ..Memo::default()
+            },
             Seen::Unreadable => Memo {
-                ledger_unreadable: self.ledger_unreadable.or(Some(Unreadable { since: now })),
+                ledger_unreadable: Some(match self.ledger_unreadable {
+                    Some(before) => Unreadable {
+                        since: before.since.min(now),
+                        ..before
+                    },
+                    None => Unreadable {
+                        since: now,
+                        extra: Map::new(),
+                    },
+                }),
                 ..self
             },
             Seen::Read(condition) => {
@@ -189,6 +211,7 @@ impl Memo {
                     ledger_unreadable: None,
                     items_unclaimed,
                     items_unclaimed_over,
+                    extra: self.extra,
                 }
             }
         }
@@ -219,13 +242,21 @@ impl Memo {
 fn unfinished(condition: &Condition, before: Option<Unfinished>, now: u64) -> Option<Unfinished> {
     let after = condition.last_ended;
     let same = before.filter(|before| before.after == after);
+    let same = same.map(|before| Unfinished {
+        since: before.since.min(now),
+        ..before
+    });
     same.or_else(|| {
         let open = condition.open.iter();
         let dead = open
             .filter(|round| round.gen > after && now.saturating_sub(round.at) >= ROUND_LIMIT)
             .map(|round| round.at);
         let since = dead.min()?;
-        Some(Unfinished { after, since })
+        Some(Unfinished {
+            after,
+            since,
+            extra: Map::new(),
+        })
     })
 }
 
@@ -241,16 +272,21 @@ fn unclaimed(
     let oldest = condition.oldest_pending.filter(|oldest| {
         rounds >= UNCLAIMED_ROUNDS && now.saturating_sub(*oldest) >= WAITING_LIMIT
     });
-    let goes_on = |before: &Unclaimed| oldest.is_some() && before.rounds <= rounds;
+    let goes_on =
+        |before: &Unclaimed| oldest.is_some() && before.rounds <= rounds && before.since <= now;
     let (same, ended) = match before {
-        Some(before) if goes_on(&before) => (Some(before.since), None),
+        Some(before) if goes_on(&before) => (Some(before), None),
         before => (None, before),
     };
     let ended = ended.map(|ended| now.max(ended.since.saturating_add(1)));
     let over = ended.max(over).filter(|_| condition.has_unfinished);
-    let failure = oldest.map(|oldest| Unclaimed {
-        since: same.unwrap_or_else(|| over.map_or(oldest, |over| oldest.max(over).min(now))),
-        rounds,
+    let failure = oldest.map(|oldest| match same {
+        Some(before) => Unclaimed { rounds, ..before },
+        None => Unclaimed {
+            since: over.map_or(oldest, |over| oldest.max(over).min(now)),
+            rounds,
+            extra: Map::new(),
+        },
     });
     (failure, over)
 }
