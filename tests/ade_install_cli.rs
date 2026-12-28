@@ -370,3 +370,12 @@ fn an_orca_outside_the_test_is_refused_before_atelier_starts() {
     });
     assert_ends(&install(&ade, &["--yes"]), 1, &["paths.orca"]);
 }
+
+#[test]
+fn the_help_tells_which_profile_to_use() {
+    let help = Ade::new()
+        .command(&["plugin", "install", "--help"])
+        .output();
+    let help = String::from_utf8(help.unwrap().stdout).unwrap();
+    assert!(help.contains("Orca profile"), "{help}");
+}

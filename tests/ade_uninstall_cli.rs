@@ -248,3 +248,12 @@ fn what_only_orca_changed_does_not_keep_an_automation() {
     assert_ends(&ended, 0, &parts);
     assert_eq!(ade.automations(), [Value::Null; 0]);
 }
+
+#[test]
+fn the_help_tells_which_profile_to_use() {
+    let help = Ade::new()
+        .command(&["plugin", "uninstall", "--help"])
+        .output();
+    let help = String::from_utf8(help.unwrap().stdout).unwrap();
+    assert!(help.contains("Orca profile"), "{help}");
+}

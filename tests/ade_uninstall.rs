@@ -320,6 +320,27 @@ fn each_state_of_one_job_has_its_end() {
 }
 
 #[test]
+fn a_record_without_its_automation_tells_about_the_profile_before_it_goes() {
+    const PROFILE: &str = "등록한 profile에서 실행하세요";
+    for record in [claimed(INTAKE), registered(INTAKE, &stored(INTAKE))] {
+        let world = world(saved(record), &[]);
+        let shown = answering(&world, Mode::Show, &[], &|| {});
+        assert_says(&shown, 0, &["설치 기록만 지움", PROFILE]);
+        assert_ne!(jobs(&world), json!({}));
+        let said = apply(&world);
+        assert_says(&said, 0, &["설치 기록만 지웠습니다", PROFILE]);
+        assert_eq!(said.out.matches(PROFILE).count(), 2, "{}", said.out);
+        assert_eq!(jobs(&world), json!({}));
+        assert!(!apply(&world).out.contains("profile"));
+    }
+    let world = world(
+        saved(registered(INTAKE, &stored(INTAKE))),
+        &[stored(INTAKE)],
+    );
+    assert!(!apply(&world).out.contains("profile"));
+}
+
+#[test]
 fn nothing_changes_before_a_yes() {
     let world = mixed();
     let before = (

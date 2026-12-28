@@ -919,7 +919,12 @@ fn what_the_user_turned_off_or_removed_is_left_as_it_is() {
     world.change(INTAKE, |a| a.enabled = false);
     world.automations.borrow_mut().retain(|a| a.enabled);
     let said = apply(&world, &[], None);
-    assert_says(&said, 0, &["지운 것이라", "uninstall"]);
+    let parts = [
+        "목록에 없어 다시 만들지 않았습니다",
+        "등록한 profile에서 실행하세요",
+        "정말 지웠을 때만 `atelier ade plugin uninstall --orca`",
+    ];
+    assert_says(&said, 0, &parts);
 
     let world = ready();
     outdate(&world);

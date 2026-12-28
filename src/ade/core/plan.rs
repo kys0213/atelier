@@ -59,7 +59,8 @@ pub enum Install<'a> {
     /// Claim it in the record first.
     Create,
     Continue(Continue<'a>),
-    /// The user removed the automation with this ID.
+    /// Orca does not list the registered automation with this ID: the user
+    /// removed it, or Orca shows another profile.
     Gone(String),
     Stop(Stop),
 }

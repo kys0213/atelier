@@ -42,11 +42,13 @@ enum Commands {
 enum PluginCommands {
     /// Register the automations, or go on with what is left to do (exit 0:
     /// done, or shown for --dry-run, 1: failed, not confirmed, or something is
-    /// left for you, 2: usage)
+    /// left for you, 2: usage). Only one Orca profile is supported: run it in
+    /// the Orca profile that you registered in
     Install(InstallArgs),
     /// Remove the automations, and only turn off the ones you changed (exit 0:
     /// done, or shown for --dry-run, 1: failed, not confirmed, or something is
-    /// left for you, 2: usage)
+    /// left for you, 2: usage). Run it in the Orca profile that you registered
+    /// in
     Uninstall(UninstallArgs),
 }
 

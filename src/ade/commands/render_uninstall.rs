@@ -1,4 +1,4 @@
-use super::render::{because, edit_command, listed, orca_error, running, turn_on};
+use super::render::{because, edit_command, listed, orca_error, running, turn_on, UNLISTED};
 use crate::ade::core::facts::Files;
 use crate::ade::core::plan::{Kept, UninstallStep, Why};
 use crate::ade::core::record::Field;
@@ -22,12 +22,11 @@ pub fn plan(runtime: &Runtime, plan: &UninstallPlan) -> String {
             out += &format!("  자동화 {}\n", planned_step(name, step));
         }
         if planned.steps.is_empty() {
-            let rest = if planned.forgets {
-                ". 설치 기록만 지움"
+            out += &if planned.forgets {
+                format!("  자동화 {name}: 목록에 없음. 설치 기록만 지움. {UNLISTED}\n")
             } else {
-                ""
+                format!("  자동화 {name}: 없음\n")
             };
-            out += &format!("  자동화 {name}: 없음{rest}\n");
         }
     }
     if plan.removes() {
@@ -72,7 +71,7 @@ fn left(left: &Left) -> String {
     let mut out: String = outcomes.map(|found| outcome(name, found)).collect();
     if left.outcomes.is_empty() {
         out += &if left.forgotten {
-            format!("{name}: 자동화가 없어 설치 기록만 지웠습니다\n")
+            format!("{name}: 자동화가 목록에 없어 설치 기록만 지웠습니다. {UNLISTED}\n")
         } else {
             format!("{name}: 등록된 자동화가 없습니다\n")
         };

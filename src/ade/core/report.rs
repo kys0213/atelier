@@ -49,7 +49,7 @@ pub enum Event {
     LeftOff,
     /// The same as `LeftCut` once the user has been told.
     LeftTold,
-    /// The user removed the automation with this ID.
+    /// Orca does not list the registered automation with this ID.
     Gone(String),
 
     Stopped(Stop),
