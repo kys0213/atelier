@@ -96,7 +96,7 @@ JSON 이 아니지만 형식을 고정한 표준 출력이에요. 표준 오류�
 
 ### `code-style check`
 
-이름은 `code-style/<그룹>/<파일>` 이에요. `code-style/` 뒤를 `code-style restore --rule` 에 그대로 쓸 수 있어요. `<STATUS>` 는 여섯이에요.
+이름은 `code-style/<그룹>/<파일>` 이에요. `EXCLUDED` 인 룰은 `code-style/` 뒤를 `code-style restore --rule` 에 그대로 쓸 수 있어요. 파일 이름에 `=` 나 제어 문자가 있으면 쓸 수 없어요. `<STATUS>` 는 여섯이에요.
 
 | STATUS | 뜻 | 이 STATUS 만 있을 때의 종료 코드 |
 |---|---|---|
