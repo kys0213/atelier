@@ -6,7 +6,7 @@ use crate::ade::core::plan::{
 };
 use crate::ade::core::record::{Entry, Field, InstallRecord};
 use crate::check::core::engine::{Condition, FailingUnit, LastCheck, Ledger};
-use crate::check::core::rules::health_check::{needing_help, WatchedUnit};
+use crate::check::core::rules::health_check::{needing_help, unclaimed_since, WatchedUnit};
 use crate::config::core::checks::Rule;
 use crate::config::core::draft::Draft;
 use crate::config::core::key::{Job, Key};
@@ -36,6 +36,7 @@ pub struct JobStatus {
     pub missing: Vec<Missing>,
     pub failing: Failing,
     pub skipping: Skipping,
+    pub unclaimed: Option<Unclaimed>,
     /// It is on, and no check has ended for longer than `QUIET_LIMIT`.
     pub is_quiet: bool,
     /// Automations of the user with the mark of the job.
@@ -56,6 +57,14 @@ pub enum Skipping {
     Some,
     /// No check is left, so the job does not run.
     All,
+}
+
+/// Nobody takes the work of a job.
+pub struct Unclaimed {
+    /// When the oldest item was found.
+    pub since: u64,
+    /// Whether the settings leave the job nothing to check.
+    pub cannot_start: bool,
 }
 
 /// How the units of the settings failed.
@@ -119,6 +128,8 @@ pub struct Runs {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Missing {
+    /// The settings name no check.
+    Checks,
     Repos,
     Baseline,
     Account,
@@ -227,11 +238,27 @@ impl Registration {
                 })),
                 _ => None,
             };
-            let missing = match (&state, &read.settings) {
-                (State::Found { .. }, Ok(settings)) => missing(job, settings, ledger.as_ref()),
+            let own = record.as_ref().and_then(|record| record.entry(job));
+            let is_registered = match &state {
+                State::Found { .. } => true,
+                State::Unknown => own.is_some_and(|entry| entry.registration().is_some()),
+                _ => false,
+            };
+            let missing = match &read.settings {
+                Ok(settings) if is_registered => missing(job, settings, &checked, ledger.as_ref()),
                 _ => Vec::new(),
             };
             let condition = ledger.as_ref().map(Ledger::condition);
+            let unclaimed = match (&condition, &read.settings) {
+                (Some(condition), Ok(settings)) if is_registered && state.is_watched() => {
+                    let cannot_start = WatchedUnit::of(job, settings).is_empty();
+                    unclaimed_since(condition, clock.now()).map(|since| Unclaimed {
+                        since,
+                        cannot_start,
+                    })
+                }
+                _ => None,
+            };
             let failing = match (&condition, &read.settings) {
                 (Some(condition), Ok(settings)) if state.is_watched() => {
                     Failing::find(&WatchedUnit::of(job, settings), condition, clock.now())
@@ -242,7 +269,6 @@ impl Registration {
                 Ok(settings) if state.is_watched() => Skipping::find(job, settings),
                 _ => Skipping::Nothing,
             };
-            let own = listed.as_ref().and_then(|(record, _)| record.entry(job));
             let is_quiet = is_quiet(&state, own, &checked, clock.now());
             let copies = listed
                 .as_ref()
@@ -250,6 +276,7 @@ impl Registration {
             read.jobs.push(JobStatus {
                 failing,
                 skipping,
+                unclaimed,
                 is_quiet,
                 copies: copies.unwrap_or_default(),
                 job,
@@ -315,14 +342,22 @@ fn copied(job: Job, record: &InstallRecord, listed: &[Automation]) -> Vec<Copied
     copied.collect()
 }
 
-fn missing(job: Job, settings: &Settings, ledger: Option<&Ledger>) -> Vec<Missing> {
+fn missing(
+    job: Job,
+    settings: &Settings,
+    checked: &Checked,
+    ledger: Option<&Ledger>,
+) -> Vec<Missing> {
+    if settings.values(Key::Checks(job)).is_empty() {
+        return vec![Missing::Checks];
+    }
     if !settings.rules(job).contains(&Rule::NewIssue) {
         return Vec::new();
     }
     let mut missing = Vec::new();
     if settings.values(Key::Repos).is_empty() {
         missing.push(Missing::Repos);
-    } else if lacks_baseline(ledger, settings) {
+    } else if !matches!(checked, Checked::Unreadable(_)) && lacks_baseline(ledger, settings) {
         missing.push(Missing::Baseline);
     }
     if settings.values(Key::Account).is_empty() {

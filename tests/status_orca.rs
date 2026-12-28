@@ -15,6 +15,9 @@ const INTAKE: Job = Job::Intake;
 const HEALTH: Job = Job::Health;
 const REPO: &str = "example-org/app";
 const INSTALL: &str = "atelier ade plugin install --orca";
+const UNCLAIMED: &str = "아무도 가져가지 않습니다";
+const PERMISSION: &str = "실행할 권한";
+const MINUTE: u64 = 60;
 
 fn shown(world: &World) -> String {
     let files = world.files();
@@ -371,7 +374,6 @@ fn a_copy_of_the_user_is_told() {
 
 #[test]
 fn a_repo_that_goes_on_failing_is_told_beside_work_that_waits() {
-    const MINUTE: u64 = 60;
     let failing = |exit: u8, code: &str, since: u64, count: u64| {
         let world = healthy();
         let class = if code == "network" {
@@ -496,4 +498,149 @@ fn a_check_that_stopped_is_told_after_a_day() {
     }
     let shown = assert_shows(&ended, &["할 일 없음"]);
     assert!(!shown.contains("24시간"), "{shown}");
+}
+
+/// `rounds` ended with work that nobody took, the oldest since `since`.
+fn waiting(job: Job, rounds: u64, since: u64) -> World {
+    let world = healthy();
+    let item = |first: u64| {
+        json!({"state": "pending", "first": first, "seen": first, "tries": 0,
+                                "facts": {}, "untrusted": {}})
+    };
+    let mut left = ledger(0);
+    left["runs"]["unclaimed"] = json!(rounds);
+    left["scopes"]["new.issue"][REPO]["items"] = json!({"7": item(since), "8": item(AT)});
+    world.write(&format!("state/{}.json", job.name()), left);
+    world
+}
+
+#[test]
+fn work_that_nobody_takes_is_told_after_three_rounds_and_an_hour() {
+    for job in Job::ALL {
+        for (rounds, age, todo) in [
+            (0, 0, false),
+            (3, 60 * MINUTE - 1, false),
+            (2, 60 * MINUTE, false),
+            (3, 60 * MINUTE, true),
+        ] {
+            let world = waiting(job, rounds, AT - age);
+            let parts: &[&str] = if todo {
+                &["할 일:", UNCLAIMED, PERMISSION, "atelier"]
+            } else {
+                &["할 일 없음"]
+            };
+            let shown = assert_shows(&world, parts);
+            assert_eq!(shown.contains(UNCLAIMED), todo, "{shown}");
+            assert_eq!(shown.contains("할 일 없음"), !todo, "{shown}");
+        }
+    }
+}
+
+#[test]
+fn work_that_waits_for_a_job_that_the_user_stopped_is_not_told() {
+    let world = waiting(INTAKE, 3, AT - 60 * MINUTE);
+    world.change(INTAKE, |automation| automation.enabled = false);
+    let shown = assert_shows(&world, &["Orca에서 끈", "할 일 없음"]);
+    assert!(!shown.contains(UNCLAIMED), "{shown}");
+    world
+        .automations
+        .borrow_mut()
+        .retain(|automation| automation.id != "auto-intake");
+    let shown = assert_shows(&world, &["Orca에서 지운", "할 일 없음"]);
+    assert!(!shown.contains(UNCLAIMED), "{shown}");
+}
+
+#[test]
+fn work_that_waits_for_a_job_that_cannot_start_needs_the_settings_first() {
+    let checks = |checks: &[&str]| {
+        json!({"schema": 1, "repos": [REPO], "account": "octocat",
+               "jobs": {"intake": {"checks": checks}}})
+    };
+    for config in [
+        json!({"schema": 1, "account": "octocat"}),
+        checks(&[]),
+        checks(&["new.discord"]),
+    ] {
+        let world = waiting(INTAKE, 3, AT - 60 * MINUTE);
+        world.write("config.json", config);
+        let shown = assert_shows(&world, &[UNCLAIMED, "설정"]);
+        assert!(!shown.contains(PERMISSION), "{shown}");
+    }
+}
+
+#[test]
+fn a_job_with_no_check_is_told() {
+    for job in Job::ALL {
+        let world = with_checks(job, &[]);
+        let unset = format!("atelier config set jobs.{}.checks --unset", job.name());
+        let shown = assert_shows(&world, &["할 일: 점검 목록이 비어 있어", &unset]);
+        assert_eq!(shown.matches("할 일:").count(), 1, "{shown}");
+        assert!(!shown.contains("할 일 없음"), "{shown}");
+    }
+}
+
+#[test]
+fn what_the_settings_lack_is_told_without_orca() {
+    let no_repos = json!({"schema": 1, "account": "octocat"});
+    let no_baseline =
+        json!({"schema": 1, "repos": [REPO, "example-org/other"], "account": "octocat"});
+    let no_checks = json!({"schema": 1, "repos": [REPO], "account": "octocat",
+                           "jobs": {"intake": {"checks": []}}});
+    let cases = [
+        (no_repos, "볼 저장소가 없습니다"),
+        (no_baseline, "기준이 없는 저장소"),
+        (no_checks, "점검 목록이 비어 있어"),
+    ];
+    let stops: [fn(&World); 3] = [
+        |world| world.running.set(false),
+        |world| world.fail(1, Fault::NotDone),
+        |world| world.fail(2, Fault::NotDone),
+    ];
+    for (config, told) in cases {
+        for stop in stops {
+            let world = healthy();
+            world.write("config.json", config.clone());
+            stop(&world);
+            let parts = ["atelier/intake: 켜짐을 확인하지 못함", told];
+            let shown = assert_shows(&world, &parts);
+            assert!(!shown.contains("Orca에서 끈"), "{shown}");
+            assert!(!shown.contains("할 일 없음"), "{shown}");
+        }
+
+        let not_registered = healthy();
+        not_registered.write("config.json", config.clone());
+        let mut record = not_registered.json("install.json");
+        record["jobs"].as_object_mut().unwrap().remove("intake");
+        not_registered.write("install.json", record);
+        not_registered.running.set(false);
+        let shown = assert_shows(&not_registered, &["Orca가 실행 중이"]);
+        assert!(!shown.contains(told), "{shown}");
+
+        let broken = healthy();
+        broken.write("config.json", config);
+        broken.write("install.json", "{");
+        let shown = assert_shows(&broken, &["install.json"]);
+        assert!(!shown.contains(told), "{shown}");
+    }
+}
+
+#[test]
+fn work_that_nobody_takes_is_told_without_orca() {
+    let world = waiting(INTAKE, 3, AT - 60 * MINUTE);
+    world.running.set(false);
+    assert_shows(&world, &[UNCLAIMED, PERMISSION]);
+}
+
+#[test]
+fn text_of_a_broken_ledger_cannot_reach_the_terminal() {
+    let of_repo = json!({"schema": 1, "scopes": {"new.issue": {"example-org/a\u{1b}[2Jb": 3}}});
+    let of_item = json!({"schema": 1, "scopes": {"new.issue": {REPO:
+        {"items": {"k\u{1b}[2J\u{202e}": {"state": "done"}}}}}});
+    for broken in [of_repo, of_item] {
+        let world = healthy();
+        world.write("state/intake.json", broken);
+        let shown = assert_shows(&world, &["할 일:", "state/intake.json", "\\u{1b}[2J"]);
+        assert!(!shown.contains(['\u{1b}', '\u{202e}']), "{shown}");
+        assert!(!shown.contains("기준이 없는 저장소"), "{shown}");
+    }
 }

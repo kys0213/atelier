@@ -113,6 +113,17 @@ fn job(found: &JobStatus, now: u64) -> Told {
             "이 버전이 아는 점검이 없어 확인이 멈춰 있습니다. 점검의 이름과 할 일은 위의 경고에 있습니다",
         ),
     }
+    if let Some(unclaimed) = &found.unclaimed {
+        let next = if unclaimed.cannot_start {
+            "설정 때문에 확인이 시작하지 못하니 함께 나온 설정의 할 일부터 하세요"
+        } else {
+            "Orca에서 이 자동화가 켜져 있는지, 봇이 `atelier` 명령을 실행할 권한이 있는지 실행 기록으로 확인하세요"
+        };
+        told.todo(format!(
+            "처리할 건을 {}부터 아무도 가져가지 않습니다. {next}",
+            local_time(unclaimed.since, now)
+        ));
+    }
     if found.is_quiet {
         told.todo(format!(
             "켜져 있지만 24시간 넘게 끝난 확인이 없습니다. Orca에서 이 자동화의 실행 기록을 보세요. 확인만 해 보려면: {}",
@@ -143,6 +154,10 @@ fn job(found: &JobStatus, now: u64) -> Told {
     }
     for missing in &found.missing {
         match missing {
+            Missing::Checks => told.todo(format!(
+                "점검 목록이 비어 있어 확인이 멈춰 있습니다. 기본 점검으로 되돌리려면: atelier config set jobs.{}.checks --unset",
+                found.job.name()
+            )),
             Missing::Repos => told.todo(format!(
                 "새 이슈를 볼 저장소가 없습니다. 더하세요: {INSTALL} --repo <owner/repo>"
             )),
@@ -184,6 +199,7 @@ fn checked(found: &JobStatus, now: u64, told: &mut Told) -> String {
     let last = match &found.checked {
         Checked::Never => return "확인한 적 없음".to_string(),
         Checked::Unreadable(line) => {
+            let line = escape_unprintable(line);
             told.todo(format!("처리 기록을 읽을 수 없습니다. {line}"));
             return "마지막 확인을 알 수 없음".to_string();
         }
