@@ -6,7 +6,7 @@ const SPEC: &str = include_str!("../spec/concerns/check.md");
 /// The rows of the table of codes, as (code, class).
 fn written() -> Vec<(&'static str, &'static str)> {
     let (_, section) = SPEC.split_once("\n## 오류 코드\n").unwrap();
-    let section = section.split("\n## ").next().unwrap();
+    let section = section.split("\n##").next().unwrap();
     let rows = section.lines().filter(|line| line.starts_with("| `"));
     rows.map(|row| {
         let mut cells = row.split('|').skip(1).map(|cell| cell.trim());
