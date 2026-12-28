@@ -650,7 +650,11 @@ fn settings_with_a_repeated_key_are_not_rewritten() {
         for more in [&[][..], &["--dry-run"]] {
             let out = machine.setup("repo", &and(scope, more));
             let path = machine.at(rel).display().to_string();
-            out.assert_refused(&[&path, "at line 1 column", "하나로 합치"]);
+            out.assert_refused(&[
+                &path,
+                "at line 1 column",
+                "객체와 목록이면 합치고, 아니면 하나만 남기세요",
+            ]);
             assert!(!out.stderr.contains("하나만"), "{}", out.stderr);
             assert_eq!(std::fs::read_to_string(machine.at(rel)).unwrap(), content);
         }

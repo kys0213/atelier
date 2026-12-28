@@ -52,7 +52,7 @@ fn refuse_repeated_keys(path: &str, content: &str) -> Result<(), String> {
     check_unique_keys(content.as_bytes()).map_err(|e| {
         format!(
             "{path} 를 바꾸지 않았습니다: {e}\n\
-             그대로 저장하면 앞에 적은 값이 지워집니다. 편집기로 두 값을 하나로 합치고 다시 실행하세요. 줄 번호는 뒤에 적은 key 의 위치이고, Claude Code 는 지금 그 값만 씁니다."
+             그대로 저장하면 앞에 적은 값이 지워집니다. 편집기로 객체와 목록이면 합치고, 아니면 하나만 남기세요. 그다음 다시 실행하세요. 줄 번호는 뒤에 적은 key 의 위치이고, Claude Code 는 지금 그 값만 씁니다."
         )
     })
 }

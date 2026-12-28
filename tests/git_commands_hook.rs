@@ -446,7 +446,11 @@ fn a_repeated_key_is_refused_before_the_file_is_written() {
         hook.register(&reg("Stop", "", "c")).unwrap_err(),
         hook.unregister(&removal).unwrap_err(),
     ] {
-        for part in [settings_path().as_str(), "\"hooks\"", "하나로 합치"] {
+        for part in [
+            settings_path().as_str(),
+            "\"hooks\"",
+            "객체와 목록이면 합치고, 아니면 하나만 남기세요",
+        ] {
             assert!(error.contains(part), "no {part:?} in {error}");
         }
     }
