@@ -220,9 +220,15 @@ describe('ensure-binary.sh ordering versions', () => {
   })
 
   function cannotCompare(cli, plugin, invalid) {
+    const quoted = installed.replaceAll("'", "'\\''")
+    const moveAside = [
+      "The installed CLI's version is not valid. Move it aside:",
+      `  mv -i '${quoted}' '${quoted}.old'`,
+      'If atelier.old already exists, use another name.',
+    ]
     return [
       `ERROR: Cannot compare installed v${cli} with plugin v${plugin}. ${installed} was not changed.`,
-      ...(invalid.cli ? ["The installed CLI's version is not valid. Move it aside:", `  mv -i "${installed}" "${installed}.old"`] : []),
+      ...(invalid.cli ? moveAside : []),
       ...(invalid.plugin ? ['The plugin version is not valid. Update the plugin.'] : []),
       'Then run this again.',
       '',
@@ -240,25 +246,32 @@ describe('ensure-binary.sh ordering versions', () => {
     assert.equal(run.status, 0, run.stderr)
   }
 
-  for (const [name, printed, shown] of [
+  const SHELL_NAMES = ["o'neil", 'a$NAME', 'a$(touch ran)', 'a`touch ran`', 'a"; touch ran; "b', `it's a "$NAME" \\ home`]
+
+  for (const [name, printed, shown, folders = []] of [
     ['a carriage return', '1.0.0\r', '1.0.0\r'],
     ['two lines', '1.0.0\n0.68.2', '1.0.0\n0.68.2'],
     ['a build date', '1.0.0 (abc 2026-12-28)', '2026-12-28)'],
-    ['no version', 'dev', 'dev'],
+    ['no version', 'dev', 'dev', SHELL_NAMES],
   ]) {
-    for (const folder of ['home', 'my home']) {
+    for (const folder of ['home', 'my home', ...folders]) {
       test(`installs anew after following the error for output with ${name} in "${folder}"`, () => {
         home = join(root, folder)
         installDir = join(home, '.local/bin')
         installed = join(installDir, 'atelier')
         pluginIs('1.0.0')
         executable(installed, versionScript(printed))
+        const neighbour = join(root, 'a/.local/bin/atelier')
+        mkdirSync(dirname(neighbour), { recursive: true })
+        writeFileSync(neighbour, 'neighbour')
 
         const failed = ensureBinary()
 
         assert.deepEqual(failed, { code: 1, output: cannotCompare(shown, '1.0.0', { cli: true }) })
 
         moveAsPrinted(failed.output)
+        assert.equal(readFileSync(neighbour, 'utf8'), 'neighbour')
+        assert.equal(existsSync(join(root, 'ran')), false)
         const r = ensureBinary()
 
         assert.equal(r.code, 0, r.output)

@@ -56,7 +56,9 @@ else
       echo "ERROR: Cannot compare installed v${INSTALLED_VERSION} with plugin v${PLUGIN_VERSION}. $BINARY_PATH was not changed." >&2
       if [ "$(compare_versions "$INSTALLED_VERSION" 1.0.0)" = invalid ]; then
         echo "The installed CLI's version is not valid. Move it aside:" >&2
-        echo "  mv -i \"$BINARY_PATH\" \"$BINARY_PATH.old\"" >&2
+        QUOTED=$(printf '%s\n' "$BINARY_PATH" | LC_ALL=C sed "s/'/'\\\\''/g")
+        echo "  mv -i '$QUOTED' '$QUOTED.old'" >&2
+        echo "If atelier.old already exists, use another name." >&2
       fi
       if [ "$(compare_versions "$PLUGIN_VERSION" 1.0.0)" = invalid ]; then
         echo "The plugin version is not valid. Update the plugin." >&2
