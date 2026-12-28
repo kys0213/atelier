@@ -1,6 +1,7 @@
 //! The hook command that runs a guard, and reading back the ones atelier made.
 
-use crate::git::types::{GuardTargetKind, HookScope};
+use crate::git::core::guard::protection_rule;
+use crate::git::types::{DefaultBranchSource, DetectedBranch, GuardTargetKind, HookScope};
 use regex::Regex;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -11,8 +12,9 @@ const PROJECT_DIR_ARG: &str = r#"--project-dir "${CLAUDE_PROJECT_DIR:-.}""#;
 const PROJECT_DIR_FLAG: &str = "--project-dir";
 const DEFAULT_BRANCH_FLAG: &str = "--default-branch";
 const OPAQUE_EXEC_FLAG: &str = "--opaque-exec";
+const PROTECTED_BRANCHES_FLAG: &str = "--protected-branches";
 /// They add protection or only change the message.
-const HARMLESS_FLAGS: [&str; 2] = ["--protected-branches", "--create-branch-script"];
+const HARMLESS_FLAGS: [&str; 2] = [PROTECTED_BRANCHES_FLAG, "--create-branch-script"];
 
 const FOUND_ON_PATH: &str = "atelier git ";
 const INSTALLED: &str = r#""$HOME"/.local/bin/atelier git "#;
@@ -52,11 +54,15 @@ pub struct GuardCommand {
 }
 
 impl GuardCommand {
-    pub fn new(target: GuardTargetKind) -> Self {
+    pub fn new(target: GuardTargetKind, default_branch: Option<&DetectedBranch>) -> Self {
+        let mut args = words(PROJECT_DIR_ARG);
+        if let Some(branch) = default_branch {
+            args.extend([DEFAULT_BRANCH_FLAG.to_string(), branch.as_str().to_string()]);
+        }
         GuardCommand {
             target,
             form: Form::Installed,
-            args: words(PROJECT_DIR_ARG),
+            args,
         }
     }
 
@@ -102,28 +108,32 @@ impl GuardCommand {
         }
     }
 
-    pub fn set_default_branch(&mut self, branch: Option<&str>) {
-        let mut at = self.args.len();
-        while let Some(found) = self.default_branch_at() {
-            let words = if self.args[found].contains('=') { 1 } else { 2 };
-            let end = (found + words).min(self.args.len());
-            self.args.drain(found..end);
-            at = at.min(found);
-        }
-        if let Some(branch) = branch {
-            let at = at.min(self.args.len());
-            self.args.splice(
-                at..at,
-                [DEFAULT_BRANCH_FLAG.to_string(), branch.to_string()],
-            );
-        }
+    /// The branch that every project the hook runs for is taken to have as its
+    /// default. `None` when git is asked, or when only the shell knows the name.
+    pub fn fixed_default_branch(&self) -> Option<String> {
+        let options = self.options()?;
+        let value = |flag| options.get(flag).map(|value| unquoted(value));
+        let is_for_one_folder = value(PROJECT_DIR_FLAG).is_some_and(|dir| dir.starts_with('/'));
+        value(DEFAULT_BRANCH_FLAG)
+            .map(|branch| branch.trim().to_string())
+            .filter(|branch| !branch.is_empty() && !branch.contains('$'))
+            .filter(|_| self.target != GuardTargetKind::Pr && !is_for_one_folder)
     }
 
-    fn default_branch_at(&self) -> Option<usize> {
-        self.args.iter().position(|arg| {
-            arg.strip_prefix(DEFAULT_BRANCH_FLAG)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
-        })
+    /// Whether `branch` is protected although `fixed` is taken for the default.
+    pub fn protects_beside(&self, fixed: &str, branch: &str) -> bool {
+        let options = self.options().unwrap_or_default();
+        let extras: Option<Vec<String>> = options.get(PROTECTED_BRANCHES_FLAG).map(|names| {
+            let names = unquoted(names);
+            names.split(',').map(|name| name.trim().into()).collect()
+        });
+        protection_rule(
+            branch,
+            fixed,
+            DefaultBranchSource::Pinned,
+            extras.as_deref(),
+        )
+        .is_some()
     }
 
     /// Whether this blocks every call that `other` blocks. `other` has only
@@ -162,12 +172,30 @@ impl GuardCommand {
         Some(options)
     }
 
+    fn args_without_default_branch(&self) -> Vec<String> {
+        let mut rest = Vec::new();
+        let mut args = self.args.iter();
+        while let Some(arg) = args.next() {
+            match arg.strip_prefix(DEFAULT_BRANCH_FLAG) {
+                Some("") => {
+                    args.next();
+                }
+                Some(value) if value.starts_with('=') => {}
+                _ => rest.push(arg.clone()),
+            }
+        }
+        rest
+    }
+
     /// Nothing in the arguments but what atelier itself writes.
     pub fn has_only_own_args(&self) -> bool {
-        let mut rest = self.clone();
-        rest.set_default_branch(None);
-        rest.args.is_empty() || rest.args == words(PROJECT_DIR_ARG)
+        let rest = self.args_without_default_branch();
+        rest.is_empty() || rest == words(PROJECT_DIR_ARG)
     }
+}
+
+fn unquoted(word: &str) -> String {
+    word.replace(['"', '\''], "")
 }
 
 /// `text` without its trailing `open`, single-quoted message and `close`. The
@@ -205,7 +233,7 @@ fn words(args: &str) -> Vec<String> {
 pub fn mentions_guard(command: &str) -> bool {
     static NAME: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"atelier\s+git\s+(?:guard|pr-guard)\b").unwrap());
-    NAME.is_match(&command.replace(['"', '\''], ""))
+    NAME.is_match(&unquoted(command))
 }
 
 /// The guard that a command runs and passes the result of on, when it is a
@@ -222,7 +250,7 @@ pub fn plain_guard(command: &str) -> Option<GuardCommand> {
     let captures = PLAIN.captures(command.trim())?;
     let program = &captures[1];
     let is_expanded = !(program.contains('$') && program.contains('\''));
-    let program = program.replace(['"', '\''], "");
+    let program = unquoted(program);
     let is_atelier = program == "atelier"
         || ["/", "~/", "$HOME/", "${HOME}/"]
             .iter()
@@ -284,7 +312,7 @@ mod tests {
     #[test]
     fn a_message_of_another_version_is_still_recognised() {
         for scope in SCOPES {
-            let current = GuardCommand::new(GuardTargetKind::Write).render(scope);
+            let current = GuardCommand::new(GuardTargetKind::Write, None).render(scope);
             let other = current.replace("[atelier guard] ", "[atelier guard] 예전 문구 ");
             assert_ne!(other, current);
             assert_eq!(parse(&other).render(scope), current);
@@ -293,7 +321,7 @@ mod tests {
 
     #[test]
     fn commands_changed_beyond_their_arguments_are_not_recognised() {
-        let new = GuardCommand::new(GuardTargetKind::Write).render(HookScope::User);
+        let new = GuardCommand::new(GuardTargetKind::Write, None).render(HookScope::User);
         for command in [
             "atelier git guard write || true",
             "atelier git guard write; true",
@@ -324,24 +352,17 @@ mod tests {
     }
 
     #[test]
-    fn the_pin_is_replaced_where_it_stands() {
-        for (args, pin) in [
-            ("--default-branch main --opaque-exec ask", "main"),
-            ("--default-branch=main --opaque-exec ask", "main"),
-            ("--default-branch 'main' --opaque-exec ask", "'main'"),
+    fn a_default_branch_is_atelier_s_own_argument_in_every_spelling() {
+        for args in [
+            "--default-branch main",
+            "--default-branch=main",
+            "--default-branch 'main'",
+            "--default-branch",
         ] {
-            let mut command = parse(&format!("atelier git guard write {args}"));
-            assert_eq!(command.options().unwrap()[DEFAULT_BRANCH_FLAG], pin);
-            command.set_default_branch(Some("trunk"));
-            assert_eq!(
-                command.args.join(" "),
-                "--default-branch trunk --opaque-exec ask"
-            );
-            command.set_default_branch(None);
-            assert_eq!(command.args.join(" "), "--opaque-exec ask");
+            let command = parse(&format!("atelier git guard write {args}"));
+            assert!(command.has_only_own_args(), "{args}");
+            let more = parse(&format!("atelier git guard write {args} --opaque-exec ask"));
+            assert!(!more.has_only_own_args(), "{args}");
         }
-        let mut bare = parse("atelier git guard write --default-branch");
-        bare.set_default_branch(None);
-        assert!(bare.args.is_empty());
     }
 }

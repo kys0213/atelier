@@ -256,7 +256,7 @@ fn is_misleading(c: char) -> bool {
         || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}')
         || matches!(
             c,
-            '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{3164}' | '\u{feff}'
+            '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
         )
 }
 
@@ -360,7 +360,7 @@ mod tests {
         let hidden = "\n\r\t\u{1b}\u{7f}\u{85}\u{61c}\u{200b}\u{200c}\u{200d}\u{200e}\u{200f}\
                       \u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2060}\
                       \u{2066}\u{2067}\u{2068}\u{2069}\u{feff}\
-                      \u{ad}\u{2028}\u{2029}\u{3164}";
+                      \u{ad}\u{2028}\u{2029}\u{3164}\u{ffa0}";
         for hidden in hidden.chars() {
             let path = format!("/r/a{hidden}b");
             for lines in [closed_by_another_owner(&path), broken_ref(&path)] {

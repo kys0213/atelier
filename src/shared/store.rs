@@ -275,7 +275,8 @@ impl Document {
         }
         let corrupt = |e: serde_json::Error| Unusable::Corrupt(without_value(&e.to_string()));
         let document: Map<String, Value> = serde_json::from_slice(content).map_err(corrupt)?;
-        serde_json::from_slice::<UniqueKeys>(content).map_err(corrupt)?;
+        check_unique_keys(content)
+            .map_err(|e| Unusable::Corrupt(format!("{e}. 하나만 남기세요")))?;
         match document.get("schema").and_then(Value::as_u64) {
             None | Some(0) => Err(Unusable::NoSchema),
             Some(found) if found > self.schema => Err(Unusable::NewerSchema { found }),
@@ -323,7 +324,12 @@ fn prepare_folder(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Any JSON in which no object has a key twice. `Map` keeps only the last one.
+/// Fails when an object has a key twice: `Map` keeps only the last one.
+pub fn check_unique_keys(content: &[u8]) -> serde_json::Result<()> {
+    serde_json::from_slice::<UniqueKeys>(content).map(|_| ())
+}
+
+/// Any JSON in which no object has a key twice.
 struct UniqueKeys;
 
 impl<'de> Deserialize<'de> for UniqueKeys {
@@ -370,7 +376,7 @@ impl<'de> Visitor<'de> for UniqueKeys {
         while let Some(key) = entries.next_key::<String>()? {
             if keys.contains(&key) {
                 return Err(A::Error::custom(format_args!(
-                    "객체 하나에 같은 key가 두 번 이상 있습니다. 하나만 남기세요: {key:?}"
+                    "객체 하나에 같은 key가 두 번 이상 있습니다: {key:?}"
                 )));
             }
             keys.insert(key);
