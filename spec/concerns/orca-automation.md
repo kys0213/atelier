@@ -56,7 +56,12 @@
 | `replacing` | 바꾸는 중인 글의 digest. 끝나면 지워요 |
 | `arming_at`, `told_at`, `armed_at` | 켜기 시작한 시각, 꺼져 있을 수 있다고 알린 시각, 시험을 통과하고 켜진 것을 확인한 시각 |
 
-시각은 Unix 초예요. digest 는 key 를 정렬하고 공백 없이 쓴 JSON 의 SHA-256 이에요.
+시각은 Unix 초예요. digest 는 `v1:` 뒤에 SHA-256 을 16진수로 붙인 글이에요.
+
+- 값을 공백 없는 JSON 으로 써서 계산해요. key 는 안쪽의 객체까지 정렬하고, 배열의 순서는 지켜요.
+- `null` 과 없는 값은 달라요. 없는 값은 빈 글의 SHA-256 이에요. `rrule`, `precheck`, `bot` 은 `null` 도 없는 값으로 봐요. 등록한 자동화에는 언제나 있는 값이에요.
+- 보낸 값이 아니라 만든 뒤 목록에서 읽은 값으로 계산해요. Orca 가 앞뒤 공백과 주기의 표기를 바꿔 저장할 수 있어요. `replacing` 만 보낼 글로 계산해요.
+- 계산하는 방법이나 `others` 에서 빼는 이름이 바뀌면 `v1` 을 올려요.
 
 | `written` 의 이름 | Orca 의 값 |
 |---|---|
@@ -64,10 +69,14 @@
 | `precheck` | `precheck` 의 `command` 와 `timeoutSeconds` |
 | `schedule` | `rrule` |
 | `bot`, `model` | `bot` 의 `botId`, `agentSetup` |
-| `others` | 위에 없는 모든 값. `{"automation": …, "bot": …, "precheck": …}` 로 모아요 |
+| `others` | 위에 없는 모든 값. `{"automation": …, "bot": …, "precheck": …}` 로 모으고, `bot` 이나 `precheck` 가 없으면 `null` 이에요 |
 
-- `others` 는 자동화의 `enabled`, `lastRunAt`, `nextRunAt`, `updatedAt` 만 빼요. Orca 가 스스로 바꾸는 값이거나, 켜고 끈 것은 따로 보기 때문이에요. 이 버전이 모르는 값도 들어가요.
-- digest 가 없는 값은 고쳤는지 알 수 없는 것이에요. 이어받은 자동화는 `prompt` 와 `precheck` 만 있어요.
+- `others` 는 `id` 와 다음을 빼요. 이 버전이 모르는 값은 들어가요.
+  - 켜고 끈 것은 따로 봐요: `enabled`
+  - Orca 가 스스로 바꾸거나 목록을 낼 때 계산해요: `lastRunAt`, `nextRunAt`, `updatedAt`, `agentId`, `launchSetup`
+  - Orca 가 정하고, 봇의 자동화에서는 사용자가 고칠 수 없어요: `workspaceId`, `runContext`, `sourceContext`, `executionTargetType`, `executionTargetId`, `executionTargetGeneration`, `schedulerOwner`, `createdBy`, `bot` 의 `home`
+- 자동화의 agent 를 직접 고른 것은 `agentSetup` 에 있어서 `agentId` 를 빼도 놓치지 않아요.
+- digest 가 없거나 `v1:` 로 시작하지 않는 값은 고쳤는지 알 수 없는 것이에요. 제거는 끄기만 하고, 등록은 그 글을 바꾸지 않아요. 이어받은 자동화는 `prompt` 와 `precheck` 만 있어요.
 - 글을 새 글로 바꿀 때는 그 글의 digest 만 다시 적어요. 사용자가 고친 다른 값이 atelier 의 것으로 바뀌지 않아요.
 
 ## 실패 처리

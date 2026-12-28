@@ -149,16 +149,19 @@ fn a_value_without_a_name_here_is_the_users_own_once_it_is_changed() {
 }
 
 #[test]
-fn an_automation_without_a_digest_is_only_turned_off() {
+fn an_automation_without_a_known_digest_is_only_turned_off() {
     let full = saved(armed(INTAKE, &stored(INTAKE)));
     let mut without = full.clone();
     let written = &mut without["jobs"]["intake"]["written"];
     written.as_object_mut().unwrap().shift_remove("others");
+    let mut newer = full.clone();
+    let digest = &mut newer["jobs"]["intake"]["written"]["others"];
+    *digest = json!(digest.as_str().unwrap().replace("v1:", "v2:"));
     let mut taken_over = claimed(INTAKE);
     let entry = taken_over.entry_mut(INTAKE).unwrap();
     entry.adopt(&stored(INTAKE));
     entry.registration_mut().unwrap().arm(1);
-    for record in [without, saved(taken_over)] {
+    for record in [without, newer, saved(taken_over)] {
         let world = world(record, &[on(stored(INTAKE))]);
         let said = apply(&world);
         assert_says(&said, 0, &["고쳤는지 알 수 없어"]);

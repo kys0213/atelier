@@ -205,3 +205,23 @@ fn a_changed_value_that_atelier_does_not_know_keeps_the_automation() {
     let left = ade.automations();
     assert_eq!((left.len(), &left[0]["enabled"]), (1, &json!(false)));
 }
+
+#[test]
+fn what_only_orca_changed_does_not_keep_an_automation() {
+    let ade = Ade::new();
+    fs::write(ade.at("bin/orca.tidies"), "").unwrap();
+    let install = ["plugin", "install", "--orca", "--repo", APP, "--yes"];
+    let ended = ade.run(&mut ade.command(&install));
+    let parts = ["atelier/intake: 켜짐", "atelier/health: 켜짐"];
+    assert_ends(&ended, 0, &parts);
+    let again = ade.run(&mut ade.command(&install));
+    assert_ends(&again, 0, &["바꿀 것이 없습니다"]);
+    let rrule = &ade.automations()[0]["rrule"];
+    assert_eq!(rrule, "RRULE:FREQ=HOURLY;INTERVAL=1");
+
+    fs::write(ade.at("bin/orca.agent"), "codex").unwrap();
+    let ended = uninstall(&ade, &["--yes"]);
+    let parts = ["지운 자동화: atelier/intake", "지운 자동화: atelier/health"];
+    assert_ends(&ended, 0, &parts);
+    assert_eq!(ade.automations(), [Value::Null; 0]);
+}

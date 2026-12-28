@@ -264,7 +264,7 @@ fn the_automations_are_read_as_they_are_stored() {
                 agent_setup: Some(automation()["bot"]["agentSetup"].clone()),
                 others: map(json!({"runsIn": "new", "resultsTo": "chat"})),
             }),
-            others: map(json!({"agentId": "claude", "x_large": automation()["x_large"]})),
+            others: map(json!({"x_large": automation()["x_large"]})),
         };
         assert_eq!(fx.orca().automations(), Ok(vec![full.clone()]));
         assert_eq!(fx.args(), ["automations", "list", "--json"]);
@@ -287,6 +287,10 @@ fn the_automations_are_read_as_they_are_stored() {
         let fx = Fixture::answering(json!({"automations": [default_agent]}));
         let found = fx.orca().automations().unwrap().remove(0);
         assert_eq!(found.bot.unwrap().agent_setup, None);
+        let null_agent = with(automation(), "/bot/agentSetup", Value::Null);
+        let fx = Fixture::answering(json!({"automations": [null_agent]}));
+        let found = fx.orca().automations().unwrap().remove(0);
+        assert_eq!(found.bot.unwrap().agent_setup, Some(Value::Null));
     });
 }
 
