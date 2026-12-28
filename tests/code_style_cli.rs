@@ -291,12 +291,111 @@ fn install_without_lang_exits_two() {
 }
 
 #[test]
-fn check_with_nothing_installed_exits_two() {
+fn check_with_nothing_installed_says_so_on_one_line_and_exits_two() {
     let fx = Fixture::new();
-    fx.cmd("check", &[])
+    let root = fx.at("project/.claude/rules/atelier/code-style");
+    let is_not_installed = || {
+        fx.cmd("check", &[])
+            .assert()
+            .code(2)
+            .stdout(format!("code-style=NOT_INSTALLED ({root})\n"))
+            .stderr(format!(
+                "Error: no code-style language installed in {root} — pass --lang or run install\n"
+            ));
+    };
+
+    is_not_installed();
+    write(&fx.copy("base", "comments.md"), "# base/comments.md\n");
+    is_not_installed();
+
+    fx.cmd("update", &[])
         .assert()
         .code(2)
-        .stderr(predicate::str::contains("no code-style language installed"));
+        .stdout(predicate::str::is_empty());
+    fx.cmd("check", &["go"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("code-style/go/go-naming.md=NEW"))
+        .stdout(predicate::str::contains("NOT_INSTALLED").not());
+}
+
+/// How a script that knows the status line finds that nothing is installed.
+fn status_line_says_not_installed(checked: &std::process::Output) -> bool {
+    let stdout = std::str::from_utf8(&checked.stdout).unwrap();
+    checked.status.code() == Some(2)
+        && stdout
+            .lines()
+            .any(|line| line.starts_with("code-style=NOT_INSTALLED"))
+}
+
+/// How the plugins that read the error message find it.
+fn error_says_not_installed(checked: &std::process::Output) -> bool {
+    checked.status.code() == Some(2)
+        && checked
+            .stderr
+            .starts_with(b"Error: no code-style language installed")
+}
+
+#[test]
+fn both_ways_to_find_a_missing_install_agree() {
+    let record = "project/.claude/rules/atelier/code-style/installed.json";
+    let absent = Fixture::new();
+    let base_only = Fixture::new();
+    write(
+        &base_only.copy("base", "comments.md"),
+        "# base/comments.md\n",
+    );
+    let broken = Fixture::new();
+    write(&broken.at(record), "{");
+    let repeated = Fixture::new();
+    write(&repeated.at(record), r#"{"langs":["go"],"x":1,"x":2}"#);
+    let not_utf8 = Fixture::new();
+    write(&not_utf8.at(record), "");
+    std::fs::write(not_utf8.at(record), [0xff]).unwrap();
+    let no_source = Fixture::new();
+    std::fs::remove_dir_all(no_source.plugin_root()).unwrap();
+    let installed = Fixture::new();
+    installed.cmd("install", &["go"]).assert().success();
+
+    for (case, fx, code, is_missing) in [
+        ("absent", &absent, 2, true),
+        ("base only", &base_only, 2, true),
+        ("broken record", &broken, 2, false),
+        ("repeated key", &repeated, 2, false),
+        ("record not in UTF-8", &not_utf8, 2, false),
+        ("no source", &no_source, 2, false),
+        ("installed", &installed, 0, false),
+    ] {
+        let checked = fx.cmd("check", &[]).output().unwrap();
+        assert_eq!(checked.status.code(), Some(code), "{case}");
+        assert_eq!(
+            status_line_says_not_installed(&checked),
+            is_missing,
+            "{case}: {checked:?}"
+        );
+        assert_eq!(
+            error_says_not_installed(&checked),
+            is_missing,
+            "{case}: {checked:?}"
+        );
+        if code == 2 && !is_missing {
+            assert!(checked.stdout.is_empty(), "{case}: {checked:?}");
+        }
+    }
+}
+
+#[test]
+fn a_missing_install_is_one_line_when_the_project_path_has_a_line_break() {
+    let fx = Fixture::new();
+    atelier()
+        .args(["code-style", "check", "--plugin-root", &fx.plugin_root()])
+        .args(["--project-dir", &fx.at("a\nfake=OK")])
+        .assert()
+        .code(2)
+        .stdout(format!(
+            "code-style=NOT_INSTALLED ({})\n",
+            fx.at(r"a\u{a}fake=OK/.claude/rules/atelier/code-style")
+        ));
 }
 
 /// The status a script reads for `name`, up to a space or the end of the line.

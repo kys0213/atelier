@@ -6,7 +6,7 @@ use code_style_mocks::*;
 
 fn run(fs: &MemFs, langs: &[&str], apps: &[&str]) -> Result<CheckReport, String> {
     let clock = FixedClock;
-    check::run(&deps(fs, &clock), &paths(), &select(langs, apps))
+    check::run(&deps(fs, &clock), &paths(), &select(langs, apps)).map_err(String::from)
 }
 
 fn ok_lines(group: &str) -> String {

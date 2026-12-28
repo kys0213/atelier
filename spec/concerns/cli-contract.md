@@ -36,7 +36,7 @@ UTF-8 이 아닌 인자는 명령에 닿기 전에 거절해서 모두 2 예요.
 | `status` | 할 일이 있거나 일부를 읽지 못해도 0 | 답을 출력하지 못함 | 틀린 인자 | |
 | `config` | 성공 | `get` 의 값이 없음 | 틀린 명령, 인자, key | 3: 틀린 값, 또는 설정이 잘못됐거나 읽고 쓸 수 없음. 5: 답을 출력하지 못함 |
 | `drift check` | 할 일이 없음. 설치하지 않은 것만 있어도 0 | 원본과 다르거나 새로 생긴 것이 있음 | 틀린 인자, 실행하지 못함 | |
-| `code-style check` | 할 일이 없음 | 원본과 다르거나, 새로 생겼거나, 원본에서 없어진 것이 있음 | 틀린 인자, 실행하지 못함 | |
+| `code-style check` | 할 일이 없음 | 원본과 다르거나, 새로 생겼거나, 원본에서 없어진 것이 있음 | 틀린 인자, 실행하지 못함, 설치된 언어가 없음 | |
 | `drift sync`, `code-style` 의 나머지 | 성공 | | 틀린 인자, 실행하지 못함 | |
 | `git guard`, `git pr-guard` | 허용하거나 사용자에게 물음 | 틀린 인자. 호출을 검사하지 않음 | 막음. git 의 답을 얻지 못해 막는 것도 2 | |
 | `git hook`, `git reviews`, `git setup guard` | 성공 | 실패. `git hook` 의 하위 명령이 없거나 틀린 것, 종류나 명령이 빠졌거나 빈 것, `git hook` 의 남는 인자도 1 | 모르는 옵션, 틀린 값, 빠진 필수 인자. `git hook register` 의 1 보다 작은 `--timeout` 과, `register` 에만 있는 `--timeout`, `--on-failure` 를 `unregister` 나 `list` 에 준 것도 2. `git reviews` 와 `git setup guard` 는 남는 인자도 2 | |
@@ -69,7 +69,7 @@ JSON 이 아니지만 형식을 고정한 표준 출력이에요. 표준 오류�
 |---|---|
 | `atelier --version` | 출력은 `atelier <버전>` 한 줄뿐이에요 |
 | `drift check` | 점검한 것마다 [상태 줄](#상태-줄) 하나가 나와요 |
-| `code-style check` | 점검한 룰마다 [상태 줄](#상태-줄) 하나가 나와요 |
+| `code-style check` | 점검한 룰마다 [상태 줄](#상태-줄) 하나가 나와요. 설치된 언어가 없으면 한 줄뿐이에요 |
 | `config get <key>` | 값마다 한 줄이고, 다른 글은 나오지 않아요 |
 
 ### 상태 줄
@@ -96,7 +96,7 @@ JSON 이 아니지만 형식을 고정한 표준 출력이에요. 표준 오류�
 
 ### `code-style check`
 
-이름은 `code-style/<그룹>/<파일>` 이에요. `code-style/` 뒤를 `code-style restore --rule` 에 그대로 쓸 수 있어요. `<STATUS>` 는 다섯이에요.
+이름은 `code-style/<그룹>/<파일>` 이에요. `code-style/` 뒤를 `code-style restore --rule` 에 그대로 쓸 수 있어요. `<STATUS>` 는 여섯이에요.
 
 | STATUS | 뜻 | 이 STATUS 만 있을 때의 종료 코드 |
 |---|---|---|
@@ -105,9 +105,14 @@ JSON 이 아니지만 형식을 고정한 표준 출력이에요. 표준 오류�
 | `DRIFTED` | 원본과 다르거나 UTF-8 이 아님 | 1 |
 | `NEW` | 원본에 있는 룰이 프로젝트에 없음. 지웠다는 기록도 없음 | 1 |
 | `ORPHANED` | 원본에 없는 룰이 프로젝트에 남아 있음 | 1 |
+| `NOT_INSTALLED` | 설치된 언어가 없음 | 2 |
 
-- 다섯은 섞여 나와요. `DRIFTED`, `NEW`, `ORPHANED` 가 하나라도 있으면 1 이에요.
+- 앞의 다섯은 섞여 나와요. `DRIFTED`, `NEW`, `ORPHANED` 가 하나라도 있으면 1 이에요.
 - `--lang` 이나 `--app` 을 주면 설치하지 않았어도 고른 것과 base 를 점검해요. 없는 룰은 `NEW` 예요.
+- 설치된 언어가 없으면 `code-style=NOT_INSTALLED (<설치 폴더>)` 한 줄만 나와요. 이름은 룰이 아니라 `code-style` 이에요. `--lang` 과 `--app` 을 모두 주지 않았을 때만 나오고, `--project-dir` 의 폴더가 없어도 같아요.
+- `drift check` 의 `NOT_INSTALLED` 는 0 이지만 여기서는 2 예요. 괄호는 `drift check` 처럼 사람이 볼 경로이고, 상태 줄의 규칙대로 계약이 아니에요.
+- 2 인데 상태 줄이 없으면 점검하지 못한 것이에요. 설치 기록이 깨졌거나 읽지 못한 때도 그래요. 까닭은 표준 오류에 있어요.
+- 설치된 언어가 없는지는 종료 코드 2 와 이 상태 줄로 판단하세요. 플러그인의 스킬도 이 줄을 읽어요. 표준 오류의 `Error: no code-style language installed` 는 계약이 아니에요. 이 문구로 판단하는 옛 플러그인이 있어서 남겨 둬요.
 
 ### `config get`
 

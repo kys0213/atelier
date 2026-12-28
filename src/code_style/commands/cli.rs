@@ -136,7 +136,12 @@ pub fn run(cli: Cli) -> i32 {
         }
         Commands::Check { args } => {
             let (paths, selection) = args.split();
-            commands::check::run(&deps, &paths, &selection).map(|r| (r.render(), r.exit_code()))
+            commands::check::run(&deps, &paths, &selection)
+                .map(|r| (r.render(), r.exit_code()))
+                .map_err(|e| {
+                    print!("{}", e.render_status());
+                    e.into()
+                })
         }
         Commands::Restore { location, rules } => {
             commands::restore::run(&deps, &location.paths(), &rules).map(|r| (r.render(), 0))

@@ -165,6 +165,45 @@ impl CheckReport {
     }
 }
 
+/// Why a command that works on the installed rules stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstalledError {
+    NotInstalled { install_root: String },
+    Failed(String),
+}
+
+impl InstalledError {
+    /// What `check` prints on stdout; only a missing install has a status.
+    pub fn render_status(&self) -> String {
+        match self {
+            InstalledError::NotInstalled { install_root } => {
+                format!(
+                    "code-style=NOT_INSTALLED ({})\n",
+                    escape_unprintable(install_root)
+                )
+            }
+            InstalledError::Failed(_) => String::new(),
+        }
+    }
+}
+
+impl From<String> for InstalledError {
+    fn from(message: String) -> Self {
+        InstalledError::Failed(message)
+    }
+}
+
+impl From<InstalledError> for String {
+    fn from(error: InstalledError) -> Self {
+        match error {
+            InstalledError::NotInstalled { install_root } => format!(
+                "no code-style language installed in {install_root} — pass --lang or run install"
+            ),
+            InstalledError::Failed(message) => message,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApplyAction {
     Installed,

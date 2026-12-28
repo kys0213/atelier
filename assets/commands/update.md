@@ -86,7 +86,7 @@ atelier drift sync --target user-rules --name <파일명> --plugin-root "${CLAUD
 atelier code-style check --plugin-root "${CLAUDE_PLUGIN_ROOT}" --project-dir "${CLAUDE_PROJECT_DIR:-.}"
 ```
 
-- exit 2 이고 stderr 가 `Error: no code-style language installed` 로 시작하면 설치된 언어가 없는 것입니다. 건너뛰고 보고에도 쓰지 않습니다. 그 밖의 exit 2 는 stderr 원문과 함께 보고합니다.
+- exit 2 이고 stdout 에 `code-style=NOT_INSTALLED` 로 시작하는 줄이 있으면 설치된 언어가 없는 것입니다. 건너뛰고 보고에도 쓰지 않습니다. 그 밖의 exit 2 는 stderr 원문과 함께 보고합니다.
 - `NEW` 만 있으면 묻지 않고 갱신합니다. `DRIFTED`·`ORPHANED` 가 있으면 Step 3 정책 룰과 같이 AskUserQuestion 으로 확인한 뒤에만 갱신하고, headless 에서는 건너뜁니다:
   ```bash
   atelier code-style update --plugin-root "${CLAUDE_PLUGIN_ROOT}" --project-dir "${CLAUDE_PROJECT_DIR:-.}"
