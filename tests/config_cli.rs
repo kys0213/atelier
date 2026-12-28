@@ -516,6 +516,24 @@ fn unknown_checks_that_a_write_removes_are_named() {
 }
 
 #[test]
+fn a_removed_name_of_any_length_is_cut() {
+    let longer = "x".repeat(200_000);
+    let home = Home::with_config(json!({"schema": 1, "jobs": {"intake": {"checks": [longer]}}}));
+    let stderr = home.run(&["set", "jobs.intake.checks", "new"]).stderr;
+    assert!(stderr.contains(&format!("\"{}\"…", "x".repeat(100))));
+    assert!(!stderr.contains(&"x".repeat(101)));
+}
+
+#[test]
+fn a_refused_check_is_told_with_the_known_names() {
+    let home = Home::new();
+    let refused = home.run(&["set", "jobs.intake.checks", "New"]);
+    assert_eq!(refused.code, 3);
+    let known = "이 버전이 아는 점검: new, new.issue, health, health.check";
+    assert!(refused.stderr.contains(known), "{}", refused.stderr);
+}
+
+#[test]
 fn unknown_check_names_cannot_rearrange_the_terminal() {
     let home = Home::with_config(
         json!({"schema": 1, "jobs": {"intake": {"checks": ["a\u{202e}b\n\u{1b}[2J"]}}}),
