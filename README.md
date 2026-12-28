@@ -56,7 +56,7 @@ macOS arm64 와 Linux x86_64 에서 `~/.local/bin/atelier` 에 설치해요. 브
 - **proxy**: `install.sh` 는 `~/.curlrc` 를 읽지 않아요. proxy 는 `HTTPS_PROXY` 환경 변수로 지정하세요.
 - **파일 잠금을 지원하지 않는 파일 시스템**: 일부 네트워크 드라이브처럼 잠글 수 없는 곳에 홈 폴더가 있으면 `atelier config set` 처럼 `~/.atelier` 에 쓰는 명령이 저장하지 않고 오류로 끝나요.
 - **Orca 자동화 (선택)**: Orca 를 쓰면 `atelier ade plugin install --orca` 로 새 이슈와 점검 고장을 확인하는 자동화 두 개를 등록할 수 있어요. 무엇을 확인하는지는 아래 [점검](#점검-atelier-check)에 있어요. 바꿀 것을 보여 주고 확인받은 뒤에 등록해요. 1.0.0-rc.1 에는 이 명령이 없고 그다음 버전부터 있어요. 실제 Orca 에서는 아직 확인하지 않았어요.
-- **원격 `origin` 이 없는 저장소의 guard**: guard 는 기본 브랜치를 `origin` 에서 찾아요. 찾지 못하면 `main` 의 편집도 통과시켜요. 이런 저장소에서는 그 저장소에서 `atelier git setup guard --project-dir . --scope project` 로 프로젝트에 등록하고, `.claude/settings.json` 에서 `atelier git guard write` 와 `atelier git guard commit` 바로 뒤에 ` --default-branch main` 을 넣으세요. 다시 등록해도 이 값은 남아요.
+- **원격 `origin` 이 없는 저장소의 guard**: guard 는 기본 브랜치를 `origin` 에서 찾아요. 찾지 못하면 `main` 의 편집도 통과시켜요. 이런 저장소에서는 그 저장소에서 `atelier git setup guard --project-dir . --scope project` 로 프로젝트에 등록하고, `.claude/settings.json` 에서 `atelier git guard write` 와 `atelier git guard commit` 바로 뒤에 ` --default-branch main` 을 넣으세요. 기본 브랜치가 `main` 이 아니면 `main` 대신 그 이름을 적으세요. 다시 등록해도 이 값은 남아요.
 - **상태 확인**: `atelier status` 가 Orca 자동화의 상태와 할 일, 갱신할 옛 플러그인과 명령을 보여 줘요. 아무것도 바꾸지 않아요.
   - **종료 코드**: 할 일이 있거나 일부를 읽지 못해도 0 이에요. 표준 출력에 쓰지 못하면 1, 인자가 틀리면 2 예요. script 에서 할 일이 있는지 알려 주는 값은 `status` 에 없어요.
   - `claude` 를 감싼 스크립트가 터미널(`/dev/tty`)에서 입력을 읽거나 `stty` 로 터미널 설정을 바꾸면 5초 뒤에 "확인하지 못했습니다"가 나와요. 종료 코드는 0 이에요. 그 스크립트에서 `claude plugin list --json` 은 터미널을 쓰지 않고 바로 실행하게 하세요.
@@ -122,24 +122,24 @@ AI 에이전트를 띄우지 않고 할 일이 있는지 먼저 보는 명령이
    atelier check preview intake
    ```
 
-4. 주기적으로 불러요. Orca 를 쓰면 `atelier ade plugin install --orca` 로 등록해요. 다른 도구를 쓰면 `atelier check run intake` 와 `atelier check run health` 를 주기적으로 부르고, 0 일 때 에이전트에게 `atelier check guide <작업>` 의 절차를 맡겨요.
+4. 주기적으로 불러요. Orca 를 쓰면 `atelier ade plugin install --orca` 로 등록해요. 다른 도구를 쓰면 `atelier check run intake` 와 `atelier check run health --wake-on-failure` 를 주기적으로 부르고, 0 일 때 에이전트에게 `atelier check guide <작업>` 의 절차를 맡겨요. `--wake-on-failure` 가 있어야 `health` 자신이 실패한 때도 0 으로 끝나서 에이전트를 깨워요. 같은 실패로는 한동안 한 번만 깨워요.
 
 ### 저장소를 더하고 빼기
 
-- **더하기**: 목록에 더한 뒤 `atelier check baseline intake` 를 실행해요. 이미 보던 저장소는 바뀌지 않아요.
+- **더하기**: 목록에 더한 뒤 `atelier check baseline intake` 를 실행해요. 이미 보던 저장소는 바뀌지 않아요. 저장소를 아직 정하지 않았으면 아래 명령이 1 로 멈추니, "처음 쓰기"의 1번을 쓰세요.
 
   ```bash
-  atelier config set repos $(atelier config get repos) octocat/hello-world
+  atelier config get repos && atelier config set repos $(atelier config get repos) octocat/hello-world
   ```
 
-- **빼기**: `atelier check preview intake` 로 그 저장소에 남은 이슈를 보고 먼저 처리해요. 뺀 뒤의 다음 `run` 이나 `baseline` 이 그 저장소의 처리 기록을 지워서, 남은 이슈는 다시 알리지 않아요.
+- **빼기**: `atelier check preview intake` 로 그 저장소에 남은 이슈를 보고 먼저 처리해요. 다른 저장소가 남아 있으면, 뺀 뒤의 다음 `run` 이나 `baseline` 이 그 저장소의 처리 기록을 지워서, 남은 이슈는 다시 알리지 않아요.
 
   ```bash
   atelier config set repos $(atelier config get repos | grep -vixF 'octocat/hello-world')
   ```
 
-  마지막 하나를 뺄 때는 `atelier config set repos --unset` 을 실행하고 `intake` 의 자동화도 꺼요. 볼 저장소가 없으면 `intake` 는 매번 3 으로 끝나요.
-- **다시 넣기**: 더하기와 같아요. `baseline` 은 그때 열린 이슈를 모두 확인한 것으로 표시하니, 빼 둔 동안 생긴 이슈는 GitHub 에서 직접 확인하세요.
+  마지막 하나를 뺄 때는 `atelier config set repos --unset` 을 실행하고 `intake` 의 자동화도 꺼요. 볼 저장소가 없으면 `intake` 는 매번 3 으로 끝나요. 이때는 처리 기록이 남아서, 다시 넣으면 빼기 전에 이어서 봐요. 남은 이슈와 빼 둔 동안 생긴 이슈도 알려요. 아무도 가져가지 않은 이슈가 남아 있으면 `health` 가 계속 알릴 수 있으니 빼기 전에 처리하세요.
+- **다시 넣기**: 더하기와 같아요. 마지막 하나를 뺐으면 "처음 쓰기"의 1번으로 넣어요. 처리 기록이 지워진 저장소는 `baseline` 이 그때 열린 이슈를 모두 확인한 것으로 표시하니, 빼 둔 동안 생긴 이슈는 GitHub 에서 직접 확인하세요.
 
 ### 한계
 
@@ -153,7 +153,7 @@ AI 에이전트를 띄우지 않고 할 일이 있는지 먼저 보는 명령이
   | 300곳 | 2초 | 336건 |
 
   고장이 나면 저장소를 줄이거나 `intake` 를 더 자주 부르세요. 같은 계산에서 300곳을 5분마다 부르면 0건이에요. 더 자주 부르면 GitHub 의 요청 한도에 닿을 수 있어요.
-- **알림의 수**: 같은 고장은 24시간에 한 건만 알려요. 저장소의 고장은 저장소마다 따로 세고, 하루 전체의 상한은 없어요.
+- **알림의 수**: 같은 고장은 24시간에 한 건만 알려요. 풀렸다가 다시 생긴 고장은 새 고장으로 세서, 24시간이 지나지 않아도 다시 알려요. 저장소의 고장은 저장소마다 따로 세고, 하루 전체의 상한은 없어요.
 - **`health` 가 알리지 못하는 것**
   - 자동화가 꺼져 있어 `intake` 나 `health` 가 아예 불리지 않는 것
   - 등록한 명령이 끝나지 않고 멈춰 있는 것

@@ -67,7 +67,7 @@ atelier git guard <write|commit|pr> --project-dir=<p> [--create-branch-script=<s
   - 경로에 제어 문자, 방향을 바꾸는 문자, 보이지 않는 문자가 있으면 명령을 주지 않는다.
   - 저장소가 아닌 것이 확실하면 통과한다: 폴더와 그 상위 어디에도 `.git` 이나 bare 저장소가 없거나, git 이 `GIT_CEILING_DIRECTORIES`·파일 시스템 경계 때문에 상위 저장소를 찾지 않은 경우다.
   - `gh` 를 실행하지 못하는 `pr` 은 통과한다.
-- `--default-branch` 미지정 시 guard 가 런타임에 readonly 감지(`origin/HEAD` → main/develop/master 추측)한다.
+- `--default-branch` 미지정 시 guard 가 런타임에 readonly 감지(`origin/HEAD` → `origin` 의 main/develop/master 순서)한다. 로컬 브랜치는 보지 않는다. 원격이 없는 저장소처럼 찾지 못하면 `main` 의 변경도 통과시킨다. 이때는 `setup guard` 도 값을 넣지 못하므로, `--scope project` 로 등록한 뒤 편집기로 `guard write`·`guard commit` 바로 뒤에 `--default-branch <이름>` 을 넣는다.
   이 값을 박는 것은 `atelier git setup guard` 의 책임이다 (§4).
 - **틀린 인자는 exit 1**: 없거나 틀린 대상, 모르는 옵션, 틀리거나 빠진 값, 남는 인자가 모두 같다(`pr-guard` 포함). exit 2 는 막을 때에만 쓴다. stderr 에 틀린 것과 이번 호출을 검사하지 않았다는 것이 나온다.
   - `setup guard` 가 등록한 명령(§4)은 0 이 아닌 코드를 모두 2 로 바꾸므로 이 1 도 막는다.
