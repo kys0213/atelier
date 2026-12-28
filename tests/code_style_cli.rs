@@ -573,26 +573,31 @@ fn link(target: &str, path: &str) {
     std::os::unix::fs::symlink(target, path).unwrap();
 }
 
-/// Runs every command, and names those that did not stop with 2, said that
-/// nothing is installed, gave no `reason`, or changed a file in or around the
-/// project.
+type Call = (&'static str, &'static [&'static str]);
+
+/// Calls that all need the record.
+const CALLS: &[Call] = &[
+    ("check", &[]),
+    ("check", &["--lang", "go"]),
+    ("install", &["--lang", "rust"]),
+    ("update", &[]),
+    ("restore", &["--rule", "base/comments.md"]),
+    ("uninstall", &["--lang", "go"]),
+];
+
+/// Runs `calls`, and names those that did not stop with 2, said that nothing
+/// is installed, gave no `reason`, or changed a file in or around the project.
 fn commands_that_went_on(
     fx: &Fixture,
+    calls: &[Call],
     reason: &str,
     around: impl Fn(&mut dyn FnMut()),
 ) -> Vec<String> {
     let mut wrong = Vec::new();
-    for (sub, args) in [
-        ("check", &[][..]),
-        ("check", &["--lang", "go"]),
-        ("install", &["--lang", "rust"]),
-        ("update", &[]),
-        ("restore", &["--rule", "base/comments.md"]),
-        ("uninstall", &["--lang", "go"]),
-    ] {
+    for (sub, args) in calls {
         let before = tree(fx.tmp.path());
         let mut output = None;
-        around(&mut || output = Some(fx.cmd(sub, &[]).args(args).output().unwrap()));
+        around(&mut || output = Some(fx.cmd(sub, &[]).args(*args).output().unwrap()));
         let output = output.unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();
         let has_stopped = output.status.code() == Some(2)
@@ -665,7 +670,7 @@ fn a_record_that_is_there_but_not_a_readable_file_stops_every_command() {
             "device" => link("/dev/null", &path),
             _ => panic!("no way to make {state}"),
         }
-        for call in commands_that_went_on(&fx, reason, |run| run()) {
+        for call in commands_that_went_on(&fx, CALLS, reason, |run| run()) {
             wrong.push(format!("{state}, {copies}: {call}"));
         }
     }
@@ -687,7 +692,7 @@ fn an_install_folder_that_cannot_be_looked_into_stops_every_command() {
         } else {
             write(&fx.at(path), "");
         }
-        for call in commands_that_went_on(&fx, reason, |run| run()) {
+        for call in commands_that_went_on(&fx, CALLS, reason, |run| run()) {
             wrong.push(format!("{path} (link: {is_link}): {call}"));
         }
     }
@@ -722,7 +727,7 @@ fn a_folder_without_permission_stops_every_command() {
             run();
             set_mode(&folder, 0o755);
         };
-        for call in commands_that_went_on(&fx, "no permission to read", without_permission) {
+        for call in commands_that_went_on(&fx, CALLS, "no permission to read", without_permission) {
             wrong.push(format!("{folder} {mode:o}: {call}"));
         }
     }
@@ -1051,4 +1056,376 @@ fn a_first_install_works_whatever_empty_folders_are_there() {
             );
         }
     }
+}
+
+/// `go`, `rust` and `cli` installed, `comments.md` left out, and a folder
+/// outside the project.
+fn with_two_languages() -> Fixture {
+    let fx = Fixture::new();
+    write(&fx.source("base", "testing.md"), "# base/testing.md\n");
+    fx.cmd("install", &["go", "rust"])
+        .args(["--app", "cli"])
+        .assert()
+        .success();
+    std::fs::remove_file(fx.copy("base", "comments.md")).unwrap();
+    write(&fx.at("outside/other.md"), "other\n");
+    fx
+}
+
+fn swap_for_link(fx: &Fixture, path: &str, target: &str) {
+    std::fs::rename(path, fx.at("kept")).unwrap();
+    link(target, path);
+}
+
+/// Calls that all need `go-errors.md`.
+const GO_CALLS: &[Call] = &[
+    ("check", &[]),
+    ("check", &["--lang", "go"]),
+    ("update", &[]),
+    ("install", &["--lang", "go"]),
+    ("restore", &["--rule", "go/go-errors.md"]),
+    (
+        "restore",
+        &["--rule", "base/comments.md", "--rule", "go/go-errors.md"],
+    ),
+    ("uninstall", &["--lang", "go"]),
+    ("uninstall", &["--lang", "go", "--lang", "rust"]),
+];
+
+type Change = fn(&Fixture);
+
+/// Each way a rule of `go` is there but cannot be read.
+const BROKEN: &[(&str, &str, Change)] = &[
+    ("a file missing outside", "broken symbolic link", |fx| {
+        swap_for_link(fx, &fx.copy("go", "go-errors.md"), &fx.at("outside/x.md"))
+    }),
+    ("a folder missing outside", "broken symbolic link", |fx| {
+        swap_for_link(
+            fx,
+            &fx.copy("go", "go-errors.md"),
+            &fx.at("outside/no/x.md"),
+        )
+    }),
+    ("a file missing beside", "broken symbolic link", |fx| {
+        swap_for_link(fx, &fx.copy("go", "go-errors.md"), "gone.md")
+    }),
+    (
+        "the folder is a broken link",
+        "broken symbolic link",
+        |fx| {
+            swap_for_link(
+                fx,
+                &fx.at(&format!("{INSTALL_DIR}/go")),
+                &fx.at("outside/go"),
+            )
+        },
+    ),
+    ("the folder is a file", "is not a folder", |fx| {
+        let folder = fx.at(&format!("{INSTALL_DIR}/go"));
+        std::fs::rename(&folder, fx.at("kept")).unwrap();
+        write(&folder, "");
+    }),
+    ("the folder is a link to a file", "is not a folder", |fx| {
+        swap_for_link(
+            fx,
+            &fx.at(&format!("{INSTALL_DIR}/go")),
+            &fx.at("outside/other.md"),
+        )
+    }),
+];
+
+#[test]
+fn a_rule_that_cannot_be_read_stops_every_command_that_needs_it() {
+    let mut wrong = Vec::new();
+    for (state, reason, make) in BROKEN {
+        let fx = with_two_languages();
+        make(&fx);
+        for call in commands_that_went_on(&fx, GO_CALLS, reason, |run| run()) {
+            wrong.push(format!("{state}: {call}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn base_and_app_rules_that_cannot_be_read_stop_the_commands_that_need_them() {
+    let base = with_two_languages();
+    swap_for_link(&base, &base.copy("base", "testing.md"), "gone.md");
+    let app = with_two_languages();
+    swap_for_link(&app, &app.at(&format!("{INSTALL_DIR}/cli")), "gone");
+    let last: Call = ("uninstall", &["--lang", "go", "--lang", "rust"]);
+
+    let base_calls = [
+        ("check", &[][..]),
+        ("check", &["--lang", "go"]),
+        ("update", &[]),
+        ("install", &["--lang", "go"]),
+        ("restore", &["--rule", "base/testing.md"]),
+        last,
+    ];
+    let app_calls = [
+        ("check", &[][..]),
+        ("update", &[]),
+        ("restore", &["--rule", "cli/cli-output.md"]),
+        ("uninstall", &["--app", "cli"]),
+        last,
+    ];
+    let mut wrong = commands_that_went_on(&base, &base_calls, "base/testing.md", |run| run());
+    wrong.extend(commands_that_went_on(&app, &app_calls, "of cli", |run| {
+        run()
+    }));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_broken_link_is_not_written_through_when_the_rule_is_not_on_record() {
+    let calls: &[Call] = &[
+        ("check", &[]),
+        ("check", &["--lang", "go"]),
+        ("update", &[]),
+        ("install", &["--lang", "go"]),
+        ("restore", &["--rule", "go/go-errors.md"]),
+        ("uninstall", &["--lang", "go"]),
+    ];
+    let fx = with_two_languages();
+    std::fs::remove_file(record_of(&fx)).unwrap();
+    swap_for_link(&fx, &fx.copy("go", "go-errors.md"), &fx.at("outside/x.md"));
+    let wrong = commands_that_went_on(&fx, calls, "broken symbolic link", |run| run());
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_rule_that_cannot_be_read_leaves_the_other_rules_working() {
+    for (state, _, make) in BROKEN {
+        for has_record in [true, false] {
+            for (sub, args) in [
+                ("check", ["--lang", "rust"]),
+                ("update", ["--lang", "rust"]),
+                ("install", ["--lang", "rust"]),
+                ("restore", ["--rule", "rust/rust-naming.md"]),
+                ("uninstall", ["--lang", "rust"]),
+            ] {
+                let fx = with_two_languages();
+                write(&fx.copy("base", "comments.md"), "# base/comments.md\n");
+                if !has_record {
+                    std::fs::remove_file(record_of(&fx)).unwrap();
+                }
+                make(&fx);
+                let output = fx.cmd(sub, &[]).args(args).output().unwrap();
+                assert_eq!(
+                    output.status.code(),
+                    Some(0),
+                    "{state}, record: {has_record}, {sub}: {output:?}"
+                );
+            }
+        }
+    }
+    let fx = with_two_languages();
+    swap_for_link(&fx, &fx.copy("go", "go-errors.md"), "gone.md");
+    fx.cmd("restore", &[])
+        .args(["--rule", "go/go-naming.md"])
+        .assert()
+        .success();
+}
+
+struct RuleAdvice {
+    block: Change,
+    message: fn(&Fixture) -> String,
+    put_back: Change,
+    clear: Change,
+    restored: &'static [&'static str],
+}
+
+fn go_folder(fx: &Fixture) -> String {
+    fx.at(&format!("{INSTALL_DIR}/go"))
+}
+
+#[test]
+fn doing_what_a_rule_error_says_makes_the_commands_work_again() {
+    let one = &["go/go-errors.md"][..];
+    let both = &["go/go-errors.md", "go/go-naming.md"][..];
+    let cases = [
+        RuleAdvice {
+            block: |fx| swap_for_link(fx, &fx.copy("go", "go-errors.md"), &fx.at("outside/x.md")),
+            message: |fx| {
+                format!(
+                    "the rule go/go-errors.md: {} is a broken symbolic link to {target}, and the file {target} is missing. Put the file back there or fix the link, then re-run. Or remove the link: the rule then counts as left out, and restore --rule go/go-errors.md brings it back.",
+                    fx.copy("go", "go-errors.md"),
+                    target = fx.at("outside/x.md")
+                )
+            },
+            put_back: |fx| put_kept_at(fx, &fx.at("outside/x.md")),
+            clear: |fx| std::fs::remove_file(fx.copy("go", "go-errors.md")).unwrap(),
+            restored: one,
+        },
+        RuleAdvice {
+            block: |fx| {
+                swap_for_link(
+                    fx,
+                    &fx.copy("go", "go-errors.md"),
+                    &fx.at("outside/no/x.md"),
+                )
+            },
+            message: |fx| {
+                format!(
+                    "the rule go/go-errors.md: {} is a broken symbolic link to {}, and the folder {} is missing. Put the folder back with what was in it or fix the link, then re-run. Or remove the link: the rule then counts as left out, and restore --rule go/go-errors.md brings it back.",
+                    fx.copy("go", "go-errors.md"),
+                    fx.at("outside/no/x.md"),
+                    fx.at("outside/no")
+                )
+            },
+            put_back: |fx| {
+                std::fs::remove_file(fx.copy("go", "go-errors.md")).unwrap();
+                link(&fx.at("kept"), &fx.copy("go", "go-errors.md"));
+            },
+            clear: |fx| std::fs::remove_file(fx.copy("go", "go-errors.md")).unwrap(),
+            restored: one,
+        },
+        RuleAdvice {
+            block: |fx| swap_for_link(fx, &go_folder(fx), &fx.at("outside/go")),
+            message: |fx| {
+                format!(
+                    "the rules of go: {} is a broken symbolic link to {target}, and the folder {target} is missing. Put the folder back with what was in it or fix the link, then re-run. Or remove the link: the rules of go on record then count as left out, and restore --rule brings each back.",
+                    go_folder(fx),
+                    target = fx.at("outside/go")
+                )
+            },
+            put_back: |fx| put_kept_at(fx, &fx.at("outside/go")),
+            clear: |fx| std::fs::remove_file(go_folder(fx)).unwrap(),
+            restored: both,
+        },
+        RuleAdvice {
+            block: |fx| {
+                std::fs::rename(go_folder(fx), fx.at("kept")).unwrap();
+                write(&go_folder(fx), "");
+            },
+            message: |fx| {
+                format!(
+                    "the rules of go: {} is not a folder. Move it away and put the folder back with what was in it, then re-run. Or only move it away: the rules of go on record then count as left out, and restore --rule brings each back.",
+                    go_folder(fx)
+                )
+            },
+            put_back: |fx| {
+                move_away(fx, &go_folder(fx));
+                put_kept_at(fx, &go_folder(fx));
+            },
+            clear: |fx| move_away(fx, &go_folder(fx)),
+            restored: both,
+        },
+    ];
+    for case in cases {
+        let blocked = || {
+            let fx = with_two_languages();
+            (case.block)(&fx);
+            fx.cmd("check", &[])
+                .assert()
+                .code(2)
+                .stdout(predicate::str::is_empty())
+                .stderr(format!("Error: cannot read {}\n", (case.message)(&fx)));
+            fx
+        };
+        let status = |fx: &Fixture, rule: &str| {
+            let checked = fx.cmd("check", &[]).assert().success();
+            status_of(&checked.get_output().stdout, &format!("code-style/{rule}"))
+        };
+
+        let fx = blocked();
+        (case.put_back)(&fx);
+        assert_works_and_leaves_the_rule_out(&fx);
+        assert_eq!(status(&fx, "go/go-errors.md"), "OK");
+        assert_eq!(status(&fx, "go/go-naming.md"), "OK");
+
+        let fx = blocked();
+        (case.clear)(&fx);
+        assert_works_and_leaves_the_rule_out(&fx);
+        for rule in case.restored {
+            assert_eq!(status(&fx, rule), "EXCLUDED");
+            fx.cmd("restore", &[])
+                .args(["--rule", rule])
+                .assert()
+                .success();
+            assert_eq!(status(&fx, rule), "OK");
+        }
+        assert_eq!(status(&fx, "base/comments.md"), "EXCLUDED");
+        assert_eq!(
+            tree(&fx.tmp.path().join("outside")).len(),
+            1,
+            "wrote outside the project"
+        );
+    }
+}
+
+#[test]
+fn a_rule_error_does_not_promise_what_removing_the_link_cannot_do() {
+    let fx = with_two_languages();
+    std::fs::remove_file(record_of(&fx)).unwrap();
+    swap_for_link(&fx, &fx.copy("go", "go-errors.md"), "gone\n.md");
+    fx.cmd("check", &["go"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains(r"link to gone\u{a}.md, and"))
+        .stderr(predicate::str::ends_with(
+            " Or remove the link: the rule then counts as new, and install brings it in.\n",
+        ));
+    std::fs::remove_file(fx.copy("go", "go-errors.md")).unwrap();
+    fx.cmd("check", &["go"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("go/go-errors.md=NEW"));
+    fx.cmd("install", &["go"]).assert().success();
+    fx.cmd("check", &["go"]).assert().success();
+
+    let fx = Fixture::new();
+    link("gone", &go_folder(&fx));
+    fx.cmd("check", &["go"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::ends_with(
+            " Or remove the link: the rules of go then count as new, and install brings them in.\n",
+        ));
+    std::fs::remove_file(go_folder(&fx)).unwrap();
+    fx.cmd("install", &["go"]).assert().success();
+
+    let fx = with_two_languages();
+    std::fs::remove_file(fx.source("go", "go-errors.md")).unwrap();
+    swap_for_link(&fx, &fx.copy("go", "go-errors.md"), "gone.md");
+    fx.cmd("check", &[])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::ends_with(" Or remove the link.\n"));
+    std::fs::remove_file(fx.copy("go", "go-errors.md")).unwrap();
+    fx.cmd("check", &[]).assert().success();
+}
+
+#[test]
+fn links_and_folders_that_hold_no_broken_rule_are_judged_as_before() {
+    let fx = with_two_languages();
+    link("gone", &fx.copy("go", "notes.txt"));
+    assert_works_and_leaves_the_rule_out(&fx);
+    for file in ["go-errors.md", "go-naming.md"] {
+        std::fs::remove_file(fx.copy("go", file)).unwrap();
+    }
+    let checked = fx.cmd("check", &[]).assert().success();
+    for file in ["go-errors.md", "go-naming.md"] {
+        let name = format!("code-style/go/{file}");
+        assert_eq!(status_of(&checked.get_output().stdout, &name), "EXCLUDED");
+    }
+}
+
+#[test]
+fn a_rule_behind_a_link_is_updated_there_and_uninstalled_here() {
+    let fx = with_two_languages();
+    let outside = fx.at("outside/x.md");
+    let copy = fx.copy("go", "go-errors.md");
+    swap_for_link(&fx, &copy, &outside);
+    write(&outside, "old\n");
+
+    fx.cmd("update", &[]).assert().success();
+    let updated = "# go/go-errors.md\n";
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), updated);
+    assert_eq!(std::fs::read_link(&copy).unwrap(), Path::new(&outside));
+
+    fx.cmd("uninstall", &["go"]).assert().success();
+    assert!(std::fs::symlink_metadata(&copy).is_err());
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), updated);
 }

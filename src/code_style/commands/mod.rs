@@ -13,6 +13,7 @@ use crate::code_style::core::types::{
 };
 use crate::drift::core::artifact::BackupClock;
 use crate::drift::core::types::ArtifactContent;
+use crate::shared::text::escape_unprintable;
 use std::collections::BTreeSet;
 
 pub struct CodeStyleDeps<'a> {
@@ -156,8 +157,68 @@ impl<'w> Workspace<'w> {
         rule_files(self.deps, &self.paths.source_dir(group))
     }
 
+    /// The copies present, once every rule of `group` is known to be either
+    /// readable or missing.
     fn copies(&self, group: &Group) -> Result<BTreeSet<String>, String> {
-        rule_files(self.deps, &self.paths.install_dir(group))
+        self.require_readable_folder(group)?;
+        let dir = self.paths.install_dir(group);
+        if !self.deps.fs.is_dir(&dir) {
+            return Ok(BTreeSet::new());
+        }
+        for file in self.deps.fs.list_dir(&dir)?.broken_links {
+            if self.knows(group, &file) || self.sources(group)?.contains(&file) {
+                self.require_readable_rule(group, &file)?;
+            }
+        }
+        rule_files(self.deps, &dir)
+    }
+
+    fn has_copy(&self, group: &Group, file: &str) -> Result<bool, String> {
+        self.require_readable_folder(group)?;
+        self.require_readable_rule(group, file)?;
+        Ok(rule_files(self.deps, &self.paths.install_dir(group))?.contains(file))
+    }
+
+    fn require_readable_folder(&self, group: &Group) -> Result<(), String> {
+        let dir = self.paths.install_dir(group);
+        let Err(obstacle) = self.deps.fs.has_dir(&dir) else {
+            return Ok(());
+        };
+        let name = group.name();
+        let sources = self.sources(group)?;
+        let once_gone = if sources.is_empty() {
+            String::new()
+        } else if sources.iter().any(|file| self.knows(group, file)) {
+            format!(
+                ": the rules of {name} on record then count as left out, \
+                 and restore --rule brings each back"
+            )
+        } else {
+            format!(": the rules of {name} then count as new, and install brings them in")
+        };
+        match obstacle.for_rules(&dir, &once_gone) {
+            Some(problem) => Err(format!("cannot read the rules of {name}: {problem}")),
+            None => Ok(()),
+        }
+    }
+
+    fn require_readable_rule(&self, group: &Group, file: &str) -> Result<(), String> {
+        let copy = self.copy_path(group, file);
+        let Err(obstacle) = self.deps.fs.has_file(&copy) else {
+            return Ok(());
+        };
+        let rule = escape_unprintable(&format!("{}/{file}", group.name()));
+        let once_gone = if !self.sources(group)?.contains(file) {
+            String::new()
+        } else if self.knows(group, file) {
+            format!(": the rule then counts as left out, and restore --rule {rule} brings it back")
+        } else {
+            ": the rule then counts as new, and install brings it in".to_string()
+        };
+        match obstacle.for_rules(&copy, &once_gone) {
+            Some(problem) => Err(format!("cannot read the rule {rule}: {problem}")),
+            None => Ok(()),
+        }
     }
 
     fn copy_path(&self, group: &Group, file: &str) -> String {
@@ -259,7 +320,10 @@ impl<'w> Workspace<'w> {
         }
         for group in self.installed.iter().chain([&Group::Base]) {
             record.add(group);
-            record.set_rules(group, self.copies(group)?);
+            record.set_rules(
+                group,
+                rule_files(self.deps, &self.paths.install_dir(group))?,
+            );
         }
         Ok(record)
     }
@@ -328,7 +392,7 @@ fn load_record(
     let is_there = deps
         .fs
         .has_file(&path)
-        .map_err(|obstacle| format!("cannot read the install record: {obstacle}"))?;
+        .map_err(|obstacle| format!("cannot read the install record: {}", obstacle.for_record()))?;
     if !is_there {
         return Ok(None);
     }
