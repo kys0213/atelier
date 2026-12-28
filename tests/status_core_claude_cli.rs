@@ -90,6 +90,14 @@ fn a_program_ended_by_a_signal_has_no_exit_code() {
 }
 
 #[test]
+fn the_program_can_be_ended_by_sigterm() {
+    for _ in 0..2 {
+        let fake = FakeClaude::script("kill -TERM $$\nexit 3");
+        assert_eq!(read(&fake, AMPLE), Err(ListError::Failed(None)));
+    }
+}
+
+#[test]
 fn a_hanging_program_times_out() {
     assert_times_out_promptly("exec /bin/sleep 10");
 }

@@ -75,6 +75,38 @@ impl Drop for ProcessGroup {
     }
 }
 
+/// Blocks the ending signals on this thread for as long as this value lives.
+/// Threads and programs that it starts meanwhile keep them blocked. A handler that runs on another thread does not
+/// stop the one that waits for the program. The id of the program could then
+/// belong to another process before the handler sends its signal.
+pub struct EndingSignalsBlocked {
+    before: libc::sigset_t,
+}
+
+impl EndingSignalsBlocked {
+    pub fn new() -> Self {
+        // SAFETY: zeroes are a valid `sigset_t`, and both pointers live through
+        // the calls.
+        unsafe {
+            let mut ending: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut ending);
+            for signal in ENDING_SIGNALS {
+                libc::sigaddset(&mut ending, signal);
+            }
+            let mut before: libc::sigset_t = std::mem::zeroed();
+            libc::pthread_sigmask(libc::SIG_BLOCK, &ending, &mut before);
+            Self { before }
+        }
+    }
+}
+
+impl Drop for EndingSignalsBlocked {
+    fn drop(&mut self) {
+        // SAFETY: `before` came from the system, and no old mask is asked for.
+        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &self.before, std::ptr::null_mut()) };
+    }
+}
+
 fn group_of(leader: &Child) -> libc::pid_t {
     leader.id() as libc::pid_t
 }
