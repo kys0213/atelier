@@ -769,7 +769,11 @@ fn a_kept_rule_is_one_line_when_its_real_path_has_a_line_break() {
 fn a_kept_rule_the_plugin_has_is_not_offered_for_deletion() {
     let note =
         "outside the project, so not removed — the plugin has this rule too, so do not delete it";
-    for (group, file, has_record) in [("cli", "output.md", false), ("base", "comments.md", true)] {
+    for (group, file, has_record) in [
+        ("cli", "output.md", false),
+        ("cli", "output.md", true),
+        ("base", "comments.md", true),
+    ] {
         let sb = Sandbox::new();
         let record = sb.installed("installed.json");
         if has_record {
@@ -781,16 +785,16 @@ fn a_kept_rule_the_plugin_has_is_not_offered_for_deletion() {
             std::fs::remove_file(&record).unwrap();
         }
         sb.swap_for_link(&sb.installed(group), &sb.at("outside/shared"));
-        write(&sb.at("outside/shared/own.md"), "# own\n");
+        write(&sb.at("outside/shared/errors.md"), "# another rule\n");
         let before = rules(&sb.at("outside"));
         let shipped = sb.installed(group).join(file);
-        let own = sb.installed(group).join("own.md");
-        let own_note = advice(&sb.installed(group), "own.md");
+        let own = sb.installed(group).join("errors.md");
+        let own_note = advice(&sb.installed(group), "errors.md");
 
         for _ in 0..2 {
             let (code, stdout) = sb.check();
             assert_eq!(code, Some(1), "{group}: {stdout}");
-            for (file, path, note) in [(file, &shipped, note), ("own.md", &own, &own_note)] {
+            for (file, path, note) in [(file, &shipped, note), ("errors.md", &own, &own_note)] {
                 let line = format!(
                     "code-style/{group}/{file}=ORPHANED ({} — {note})\n",
                     path.display()

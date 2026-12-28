@@ -210,14 +210,18 @@ fn a_rule_without_a_free_backup_name_is_not_changed() {
     let first = format!("{naming}.bak-{TS}");
     fs.insert(&naming, "locally edited\n");
     fs.insert(&first, "old\n");
-    for n in 2..=100 {
+    for n in 2..=99 {
         fs.insert(&format!("{first}-{n}"), "old\n");
     }
+    let last = format!("(backup: {first}-100)\n");
+    assert!(run(&fs, &[], &[]).unwrap().render().contains(&last));
+    fs.insert(&naming, "locally edited\n");
+    let before = fs.mutation_count();
 
     let err = run(&fs, &[], &[]).unwrap_err();
 
     assert!(err.contains(&first), "{err}");
-    assert_eq!(fs.mutation_count(), 0);
+    assert_eq!(fs.mutation_count(), before);
 }
 
 struct OnDisk {
