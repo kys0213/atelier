@@ -1,14 +1,12 @@
+use super::code::{Class, Code};
 use super::exit::{AllRead, Exit};
 use super::ledger::{
     Baseline, Content, DoneRun, Fail, Item, Ledger, OpenRun, RecordedClass, Scope, ScopeId, State,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 pub(super) const LEASE: u64 = 60 * 60;
-/// The code of a unit that was not tried because the time ended.
-pub(super) const OUT_OF_TIME: &str = "budget_exhausted";
 const KEEP_DONE: u64 = 30 * 24 * 60 * 60;
 const KEEP_OPEN: u64 = 24 * 60 * 60;
 
@@ -86,46 +84,14 @@ pub struct Found {
     pub truncated: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Class {
-    /// Stays until someone fixes it.
-    Fix,
-    /// May pass by itself.
-    Transient,
-}
-
-impl Class {
-    /// A code this version does not know has to be fixed.
-    pub fn of(code: &str) -> Self {
-        match code {
-            "timeout" | "network" | "rate_limited" | "server_error" | "budget_exhausted" => {
-                Class::Transient
-            }
-            _ => Class::Fix,
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Class::Fix => "fix",
-            Class::Transient => "transient",
-        }
-    }
-}
-
 #[derive(Debug)]
 pub struct Failure {
-    pub code: String,
-    pub class: Class,
+    pub code: Code,
 }
 
 impl Failure {
-    pub fn new(code: &str) -> Self {
-        Failure {
-            code: code.to_string(),
-            class: Class::of(code),
-        }
+    pub fn new(code: Code) -> Self {
+        Failure { code }
     }
 }
 
@@ -260,8 +226,8 @@ impl Ledger {
                     Outcome::Failed(failure)
                     | Outcome::NotTried(failure)
                     | Outcome::NoBaseline(failure),
-                ) => Some(failure.code.clone()),
-                None => Some("unknown".to_string()),
+                ) => Some(failure.code),
+                None => Some(Code::Unknown),
             };
             let mut scope = self.scopes.known.get_mut(&before.id);
             let current = scope
@@ -277,10 +243,14 @@ impl Ledger {
                 added += scope.apply(outcome, now);
             }
             let left = || Some(scope?.fail.as_ref()?.code.clone());
-            failures.extend(code.or_else(left).map(|code| UnitFailure {
-                scope: before.id.clone(),
-                code,
-            }));
+            failures.extend(
+                code.map(|code| code.name().to_string())
+                    .or_else(left)
+                    .map(|code| UnitFailure {
+                        scope: before.id.clone(),
+                        code,
+                    }),
+            );
         }
 
         let pending = self.count(|state| *state == State::Pending);
@@ -439,16 +409,16 @@ impl Scope {
 
     fn record_failure(&mut self, failure: Failure, now: u64) {
         let fail = self.fail.get_or_insert_with(|| Fail {
-            code: failure.code.clone(),
-            class: RecordedClass::Known(failure.class),
+            code: failure.code.name().to_string(),
+            class: RecordedClass::Known(failure.code.class()),
             since: now,
             count: 0,
             extra: Map::new(),
         });
         fail.count = fail.count.saturating_add(1);
-        if failure.class == Class::Fix || fail.code == OUT_OF_TIME {
-            fail.code = failure.code;
-            fail.class = RecordedClass::Known(failure.class);
+        if failure.code.class() == Class::Fix || fail.code == Code::BudgetExhausted.name() {
+            fail.code = failure.code.name().to_string();
+            fail.class = RecordedClass::Known(failure.code.class());
         }
     }
 

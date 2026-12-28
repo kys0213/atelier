@@ -285,7 +285,7 @@ fn baseline(session: &Session, output: &mut Output) -> Exit {
                 continue;
             }
             Err(failure) => {
-                session.tell_failure(&unit, &failure.code, output);
+                session.tell_failure(&unit, failure.code.name(), output);
                 exit = Exit::FAILED;
                 continue;
             }

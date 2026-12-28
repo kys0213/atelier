@@ -3,7 +3,7 @@
 pub mod health_check;
 pub mod new_issue;
 
-use crate::check::core::engine::{FailingUnit, Failure, Scan};
+use crate::check::core::engine::{Code, FailingUnit, Failure, Scan};
 use crate::config::core::checks::Rule;
 use crate::config::core::key::Job;
 use crate::shared::clock::Deadline;
@@ -61,7 +61,7 @@ pub struct JobFailure {
     /// The name of the check when it is about one that this version does not
     /// know.
     pub check: Option<String>,
-    pub code: &'static str,
+    pub code: Code,
     pub since: u64,
 }
 
@@ -110,22 +110,22 @@ fn digest(text: &str) -> String {
 impl From<GhError> for Failure {
     fn from(error: GhError) -> Self {
         let code = match error {
-            GhError::PathUnusable => "path_unusable",
-            GhError::NotFound => "gh_not_found",
-            GhError::TimedOut => "timeout",
-            GhError::OutputTooLarge => "output_too_large",
-            GhError::Auth => "auth",
-            GhError::RepoNotFound => "repo_not_found",
-            GhError::Incompatible => "gh_incompatible",
-            GhError::Network => "network",
-            GhError::RateLimited => "rate_limited",
-            GhError::ServerError => "server_error",
-            GhError::Forbidden => "forbidden",
-            GhError::IssuesDisabled => "issues_disabled",
-            GhError::UnexpectedFormat => "unexpected_format",
-            GhError::TooManyIssues => "too_many_issues",
-            GhError::BudgetExhausted => "budget_exhausted",
-            GhError::Unknown => "unknown",
+            GhError::PathUnusable => Code::PathUnusable,
+            GhError::NotFound => Code::GhNotFound,
+            GhError::TimedOut => Code::Timeout,
+            GhError::OutputTooLarge => Code::OutputTooLarge,
+            GhError::Auth => Code::Auth,
+            GhError::RepoNotFound => Code::RepoNotFound,
+            GhError::Incompatible => Code::GhIncompatible,
+            GhError::Network => Code::Network,
+            GhError::RateLimited => Code::RateLimited,
+            GhError::ServerError => Code::ServerError,
+            GhError::Forbidden => Code::Forbidden,
+            GhError::IssuesDisabled => Code::IssuesDisabled,
+            GhError::UnexpectedFormat => Code::UnexpectedFormat,
+            GhError::TooManyIssues => Code::TooManyIssues,
+            GhError::BudgetExhausted => Code::BudgetExhausted,
+            GhError::Unknown => Code::Unknown,
         };
         Failure::new(code)
     }

@@ -87,6 +87,7 @@ impl Session<'_> {
             code,
             since,
         } = failure;
+        let code = code.name();
         let check = check.as_deref().map(show_check);
         let check = check.map(|check| format!(" {check}")).unwrap_or_default();
         output.say(&format!(

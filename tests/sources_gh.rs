@@ -553,6 +553,6 @@ fn every_failure_has_its_code_and_class() {
         (GhError::Unknown, "unknown", fix),
     ] {
         let failure = Failure::from(error);
-        assert_eq!((failure.code.as_str(), failure.class), (code, class));
+        assert_eq!((failure.code.name(), failure.code.class()), (code, class));
     }
 }

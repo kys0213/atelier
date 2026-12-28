@@ -1,4 +1,4 @@
-use super::transitions::Class;
+use super::code::Class;
 use crate::check::core::rules;
 use crate::config::core::checks::Rule;
 use serde::de::{DeserializeOwned, Error as _};

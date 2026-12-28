@@ -1,8 +1,8 @@
+use super::code::Code;
 use super::handout::{Acked, Due};
 use super::ledger::{AckResult, Ledger, ScopeId};
 use super::transitions::{
     BaselineMark, CommitReport, Failure, Forgotten, Outcome, Ticket, TicketScope, UnknownRound,
-    OUT_OF_TIME,
 };
 use crate::check::core::rules::{CheckRule, ScanContext, Seen};
 use crate::shared::clock::{Clock, Deadline};
@@ -286,7 +286,7 @@ impl Runner<'_> {
 
     fn context<'a>(&self, deadline: &'a Deadline<'a>) -> Result<ScanContext<'a>, Failure> {
         if deadline.remaining().is_none() {
-            return Err(Failure::new(OUT_OF_TIME));
+            return Err(Failure::new(Code::BudgetExhausted));
         }
         Ok(ScanContext {
             now: self.clock.now(),
@@ -313,7 +313,7 @@ impl Runner<'_> {
     ) -> Outcome {
         let rule = self.rule_of(scope);
         if !self.can_scan(scope) {
-            return Outcome::NoBaseline(Failure::new("baseline_required"));
+            return Outcome::NoBaseline(Failure::new(Code::BaselineRequired));
         }
         let attempt = self.attempt(deadline, had_all_the_time, |context| {
             rule.scan(scope.id().unit(), scope.memo(), context)
@@ -403,7 +403,7 @@ struct Panicked;
 
 impl From<Panicked> for Failure {
     fn from(_: Panicked) -> Self {
-        Failure::new("internal_error")
+        Failure::new(Code::InternalError)
     }
 }
 

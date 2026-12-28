@@ -1,5 +1,5 @@
 use super::{item_key, Age, CheckRule, ScanContext, Seen};
-use crate::check::core::engine::{Failure, Found, Scan};
+use crate::check::core::engine::{Code, Failure, Found, Scan};
 use crate::config::core::checks::Rule;
 use crate::shared::text::cut;
 use crate::sources::gh::{Gh, Issue, NEWEST};
@@ -37,7 +37,7 @@ impl CheckRule for NewIssue {
         memo: Option<&Value>,
         context: &ScanContext,
     ) -> Result<Scan, Failure> {
-        let floor = floor(memo).ok_or_else(|| Failure::new("baseline_required"))?;
+        let floor = floor(memo).ok_or_else(|| Failure::new(Code::BaselineRequired))?;
         let issues = self.gh.open_issues(unit, floor, context.deadline)?;
         Ok(Scan {
             found: issues.into_iter().map(|i| self.found(unit, i)).collect(),

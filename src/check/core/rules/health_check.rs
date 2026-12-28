@@ -1,6 +1,6 @@
 use super::{digest, item_key, CheckRule, JobFailure, Ongoing, ScanContext};
 use crate::check::core::engine::{
-    Class, Condition, FailingUnit, Failure, Found, Ledger, Scan, ScopeId,
+    Class, Code, Condition, FailingUnit, Failure, Found, Ledger, Scan, ScopeId,
 };
 use crate::config::core::checks::{cut_check, Rule, SkippedChecks};
 use crate::config::core::key::Job;
@@ -266,10 +266,10 @@ impl Memo {
         let unfinished = self.round_unfinished.as_ref().map(|it| it.since);
         let unclaimed = self.items_unclaimed.as_ref().map(|it| it.since);
         let began = match unreadable {
-            Some(_) => vec![("ledger_unreadable", unreadable)],
+            Some(_) => vec![(Code::LedgerUnreadable, unreadable)],
             None => vec![
-                ("round_unfinished", unfinished),
-                ("items_unclaimed", unclaimed),
+                (Code::RoundUnfinished, unfinished),
+                (Code::ItemsUnclaimed, unclaimed),
             ],
         };
         let failures = began.into_iter().filter_map(|(code, since)| {
@@ -285,7 +285,7 @@ impl Memo {
             Some(JobFailure {
                 job: watched.job,
                 check: Some(name.clone()),
-                code: "check_unknown",
+                code: Code::CheckUnknown,
                 since: self.check_unknown.get(&digest(name))?.since,
             })
         });
@@ -390,8 +390,8 @@ impl<'a> Trouble<'a> {
             id: check.map(digest).unwrap_or_default(),
             name: start.or(check),
             is_name_cut: start.is_some(),
-            code: failure.code,
-            class: Class::Fix,
+            code: failure.code.name(),
+            class: failure.code.class(),
             since: failure.since,
         }
     }

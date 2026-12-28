@@ -1,6 +1,6 @@
 mod check_engine_mocks;
 
-use atelier::check::core::engine::{Acked, Class, Due, Exit, Ledger, Runner, ScopeId, Ticket};
+use atelier::check::core::engine::{Acked, Due, Exit, Ledger, Runner, ScopeId, Ticket};
 use atelier::check::core::rules::health_check::{HealthCheck, WatchedJob, WatchedUnit};
 use atelier::check::core::rules::CheckRule;
 use atelier::config::core::checks::{Rule, SkippedChecks};
@@ -101,7 +101,7 @@ impl Fixture {
 
     fn failing_round(&self, code: &str) {
         let ticket = self.begin();
-        let outcomes = BTreeMap::from([(scope(APP), failed(code, Class::of(code)))]);
+        let outcomes = BTreeMap::from([(scope(APP), failed(code))]);
         self.change(|ledger, now| ledger.commit(&ticket, outcomes, now).unwrap());
     }
 
@@ -338,10 +338,10 @@ fn a_failed_unit_is_told_when_waiting_does_not_help() {
         ("network", "transient", 9, half_hour, Some("transient")),
         ("budget_exhausted", "transient", 1, half_hour, None),
         ("auth", "fix", 1, 0, Some("fix")),
-        ("a_later_code", "transient", 1, DAY, None),
-        ("a_later_code", "transient", 2, half_hour, Some("transient")),
-        ("a_later_code", "fix", 1, 0, Some("fix")),
-        ("a_later_code", "a_later_class", 1, 0, Some("fix")),
+        ("forbidden", "transient", 1, DAY, None),
+        ("forbidden", "transient", 2, half_hour, Some("transient")),
+        ("forbidden", "fix", 1, 0, Some("fix")),
+        ("forbidden", "a_later_class", 1, 0, Some("fix")),
     ];
     for (code, recorded, count, age, told) in cases {
         let fx = Fixture::watching(unit_failure(code, recorded, NOW - age, count));
