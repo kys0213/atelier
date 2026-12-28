@@ -1,3 +1,5 @@
+use crate::shared::text::escape_unprintable;
+
 pub const SOURCE_ROOT_REL: &str = "rules/code-style";
 pub const INSTALL_ROOT_REL: &str = ".claude/rules/atelier/code-style";
 
@@ -114,9 +116,11 @@ pub struct RuleFinding {
 
 impl RuleFinding {
     fn render(&self) -> String {
+        let name = escape_unprintable(&self.name);
+        let status = self.status.as_str();
         match &self.detail {
-            Some(detail) => format!("{}={} ({})", self.name, self.status.as_str(), detail),
-            None => format!("{}={}", self.name, self.status.as_str()),
+            Some(detail) => format!("{name}={status} ({})", escape_unprintable(detail)),
+            None => format!("{name}={status}"),
         }
     }
 }
@@ -158,6 +162,45 @@ impl CheckReport {
             self.count(RuleStatus::Excluded)
         ));
         out
+    }
+}
+
+/// Why a command that works on the installed rules stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstalledError {
+    NotInstalled { install_root: String },
+    Failed(String),
+}
+
+impl InstalledError {
+    /// What `check` prints on stdout; only a missing install has a status.
+    pub fn render_status(&self) -> String {
+        match self {
+            InstalledError::NotInstalled { install_root } => {
+                format!(
+                    "code-style=NOT_INSTALLED ({})\n",
+                    escape_unprintable(install_root)
+                )
+            }
+            InstalledError::Failed(_) => String::new(),
+        }
+    }
+}
+
+impl From<String> for InstalledError {
+    fn from(message: String) -> Self {
+        InstalledError::Failed(message)
+    }
+}
+
+impl From<InstalledError> for String {
+    fn from(error: InstalledError) -> Self {
+        match error {
+            InstalledError::NotInstalled { install_root } => format!(
+                "no code-style language installed in {install_root} — pass --lang or run install"
+            ),
+            InstalledError::Failed(message) => message,
+        }
     }
 }
 

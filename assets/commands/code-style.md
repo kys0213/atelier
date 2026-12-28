@@ -49,7 +49,8 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/ensure-binary.sh"
 atelier code-style check --plugin-root "${CLAUDE_PLUGIN_ROOT}" --project-dir "${CLAUDE_PROJECT_DIR:-.}"
 ```
 
-- exit 2 이고 stderr 가 `Error: no code-style language installed` 로 시작하면 설치된 언어가 없는 것입니다. `install` 로 진행합니다.
+- exit 2 이고 stdout 에 `code-style=NOT_INSTALLED` 로 시작하는 줄이 있으면 설치된 언어가 없는 것입니다. `install` 로 진행합니다.
+- 그 밖의 exit 2 는 점검하지 못한 것입니다. 아래 에러 처리를 따릅니다.
 - `DRIFTED`·`NEW`·`ORPHANED` 가 있으면 `update` 로 진행합니다.
 - 모두 `OK`·`EXCLUDED` 면 최신 상태임을 알리고 끝냅니다. `EXCLUDED` 가 있으면 그 룰 이름을 함께 보여 줍니다. 다른 언어·앱 성격을 추가하고 싶은지 AskUserQuestion 으로 묻고, 원하면 `install` 로 진행합니다.
 
@@ -113,23 +114,26 @@ atelier code-style restore --plugin-root "${CLAUDE_PLUGIN_ROOT}" --project-dir "
 | `NEW` | 원본에 새로 생긴 룰이 프로젝트에 없음 |
 | `ORPHANED` | 원본에서 없어진 룰의 사본이 프로젝트에 남음 |
 | `EXCLUDED` | 프로젝트에 건넸던 룰을 프로젝트가 지움 — 일부러 뺀 룰 |
+| `NOT_INSTALLED` | 설치된 언어가 없음. 이름이 룰이 아니라 `code-style` 이고 이 한 줄만 나옴 |
 
-- check: exit `0` 갱신할 것 없음 (`OK`·`EXCLUDED` 만) / `1` `DRIFTED`·`NEW`·`ORPHANED` 발견 / `2` CLI 오류.
+- check: exit `0` 갱신할 것 없음 (`OK`·`EXCLUDED` 만) / `1` `DRIFTED`·`NEW`·`ORPHANED` 발견 / `2` 설치된 언어가 없거나(`NOT_INSTALLED`) CLI 오류.
 - install·update·restore·uninstall: exit `0` 성공 / `2` CLI 오류.
 - **exit 1 은 실패가 아니라 update 의 입력입니다.**
 
 ## 에러 처리
 
 - **ensure-binary 실패** → Rust 툴체인 설치(https://rustup.rs/)를 안내하고 끝냅니다.
-- **exit 2** → stderr 원문을 보여 줍니다. 파일을 직접 고치지 않습니다.
-  - `unknown language: <X> — expected one of: …` · `unknown app: <X> — expected one of: …` → 고를 수 있는 것을 다시 안내합니다.
-  - `at least one --lang is required` → install 에는 언어가 하나 이상 필요합니다.
-  - `no code-style language installed in <경로>` → 설치된 언어가 없습니다 (Step 1 참고).
-  - `language not installed: <X> (installed: …)` · `app not installed: <X> (installed: …)` → uninstall 할 수 있는 것을 안내합니다.
-  - `<룰>: <그룹> is not installed` · `unknown rule: <룰>` · `invalid rule: <룰>` → `check` 출력의 룰 이름으로 다시 고르게 안내합니다.
-  - `plugin source directory not found: <경로>` · `<이름> is both a language and an app in the plugin sources` → 플러그인 설치가 깨졌습니다. 플러그인 재설치를 안내합니다.
-  - `<경로>/installed.json: …` → 설치 기록이 깨졌습니다. 손으로 고쳤다면 되돌리거나, 지운 뒤 `update` 로 다시 만들도록 안내합니다 (지우면 뺀 룰 기록도 사라집니다).
-  - `<파일> is not valid UTF-8` → 그 사본의 인코딩을 고치거나 지운 뒤 다시 실행하도록 안내합니다.
+- **check 의 exit 2 이고 stdout 에 `code-style=NOT_INSTALLED` 줄이 있음** → 오류가 아니라 설치된 언어가 없는 것입니다 (Step 1 참고).
+- **그 밖의 exit 2** → stderr 원문을 보여 줍니다. 파일을 직접 고치지 않습니다. 원문을 읽고 아래에서 맞는 원인을 찾아 안내를 덧붙입니다. 맞는 것이 없으면 원문만 전합니다.
+  - 고를 수 없는 언어나 앱 성격 → 고를 수 있는 것을 다시 안내합니다. 원문에 목록이 있습니다.
+  - install 에 언어를 주지 않음 → 언어를 하나 이상 고르게 합니다.
+  - restore 에 룰을, uninstall 에 언어나 앱 성격을 주지 않음 → 되살리거나 뺄 것을 고르게 합니다.
+  - update·restore 를 했는데 설치된 언어가 없음 → `install` 을 먼저 하도록 안내합니다.
+  - 설치하지 않은 언어나 앱 성격을 uninstall 함 → 뺄 수 있는 것을 안내합니다. 원문에 설치된 것의 목록이 있습니다.
+  - restore 의 룰 이름이 틀림 (설치하지 않은 그룹, 원본에 없는 룰, `<그룹>/<파일>.md` 가 아닌 모양) → `check` 출력의 룰 이름으로 다시 고르게 안내합니다.
+  - 플러그인 안의 룰 원본 폴더가 없거나, 원본에서 한 이름이 언어이면서 앱 성격임 → 플러그인 설치가 깨졌습니다. 플러그인 재설치를 안내합니다.
+  - `installed.json` 을 읽지 못함 → 설치 기록이 깨졌습니다. 같은 key 가 두 번 있으면 편집기로 하나만 남기도록 안내합니다. 원문에 key 와 줄 번호가 있습니다. 그 밖에는 손으로 고쳤다면 되돌리거나, 지운 뒤 `update` 로 다시 만들도록 안내합니다 (지우면 뺀 룰 기록도 사라집니다).
+  - 프로젝트의 룰 사본이 UTF-8 이 아님 → 그 사본의 인코딩을 고치거나 지운 뒤 다시 실행하도록 안내합니다.
 
 ## Output Examples
 
@@ -143,6 +147,12 @@ code-style/go/go-errors.md=OK
 code-style/go/go-generics.md=NEW (/work/my-repo/.claude/rules/atelier/code-style/go/go-generics.md)
 code-style/cli/cli-output.md=OK
 → 6 checked, 1 drifted, 1 new, 0 orphaned, 1 excluded
+```
+
+**check — 설치된 언어가 없음 (exit 2):**
+
+```
+code-style=NOT_INSTALLED (/work/my-repo/.claude/rules/atelier/code-style)
 ```
 
 **install --lang go --app cli (exit 0):**

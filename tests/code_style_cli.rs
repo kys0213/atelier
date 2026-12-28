@@ -291,12 +291,183 @@ fn install_without_lang_exits_two() {
 }
 
 #[test]
-fn check_with_nothing_installed_exits_two() {
+fn check_with_nothing_installed_says_so_on_one_line_and_exits_two() {
     let fx = Fixture::new();
-    fx.cmd("check", &[])
+    let root = fx.at("project/.claude/rules/atelier/code-style");
+    let is_not_installed = || {
+        fx.cmd("check", &[])
+            .assert()
+            .code(2)
+            .stdout(format!("code-style=NOT_INSTALLED ({root})\n"))
+            .stderr(format!(
+                "Error: no code-style language installed in {root} — pass --lang or run install\n"
+            ));
+    };
+
+    is_not_installed();
+    write(&fx.copy("base", "comments.md"), "# base/comments.md\n");
+    is_not_installed();
+
+    fx.cmd("update", &[])
         .assert()
         .code(2)
-        .stderr(predicate::str::contains("no code-style language installed"));
+        .stdout(predicate::str::is_empty());
+    fx.cmd("check", &["go"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("code-style/go/go-naming.md=NEW"))
+        .stdout(predicate::str::contains("NOT_INSTALLED").not());
+}
+
+/// How a script that knows the status line finds that nothing is installed.
+fn status_line_says_not_installed(checked: &std::process::Output) -> bool {
+    let stdout = std::str::from_utf8(&checked.stdout).unwrap();
+    checked.status.code() == Some(2)
+        && stdout
+            .lines()
+            .any(|line| line.starts_with("code-style=NOT_INSTALLED"))
+}
+
+/// How the plugins that read the error message find it.
+fn error_says_not_installed(checked: &std::process::Output) -> bool {
+    checked.status.code() == Some(2)
+        && checked
+            .stderr
+            .starts_with(b"Error: no code-style language installed")
+}
+
+#[test]
+fn both_ways_to_find_a_missing_install_agree() {
+    let record = "project/.claude/rules/atelier/code-style/installed.json";
+    let absent = Fixture::new();
+    let base_only = Fixture::new();
+    write(
+        &base_only.copy("base", "comments.md"),
+        "# base/comments.md\n",
+    );
+    let broken = Fixture::new();
+    write(&broken.at(record), "{");
+    let repeated = Fixture::new();
+    write(&repeated.at(record), r#"{"langs":["go"],"x":1,"x":2}"#);
+    let not_utf8 = Fixture::new();
+    write(&not_utf8.at(record), "");
+    std::fs::write(not_utf8.at(record), [0xff]).unwrap();
+    let no_source = Fixture::new();
+    std::fs::remove_dir_all(no_source.plugin_root()).unwrap();
+    let installed = Fixture::new();
+    installed.cmd("install", &["go"]).assert().success();
+
+    for (case, fx, code, is_missing) in [
+        ("absent", &absent, 2, true),
+        ("base only", &base_only, 2, true),
+        ("broken record", &broken, 2, false),
+        ("repeated key", &repeated, 2, false),
+        ("record not in UTF-8", &not_utf8, 2, false),
+        ("no source", &no_source, 2, false),
+        ("installed", &installed, 0, false),
+    ] {
+        let checked = fx.cmd("check", &[]).output().unwrap();
+        assert_eq!(checked.status.code(), Some(code), "{case}");
+        assert_eq!(
+            status_line_says_not_installed(&checked),
+            is_missing,
+            "{case}: {checked:?}"
+        );
+        assert_eq!(
+            error_says_not_installed(&checked),
+            is_missing,
+            "{case}: {checked:?}"
+        );
+        if code == 2 && !is_missing {
+            assert!(checked.stdout.is_empty(), "{case}: {checked:?}");
+        }
+    }
+}
+
+#[test]
+fn a_missing_install_is_one_line_when_the_project_path_has_a_line_break() {
+    let fx = Fixture::new();
+    atelier()
+        .args(["code-style", "check", "--plugin-root", &fx.plugin_root()])
+        .args(["--project-dir", &fx.at("a\nfake=OK")])
+        .assert()
+        .code(2)
+        .stdout(format!(
+            "code-style=NOT_INSTALLED ({})\n",
+            fx.at(r"a\u{a}fake=OK/.claude/rules/atelier/code-style")
+        ));
+}
+
+/// The status a script reads for `name`, up to a space or the end of the line.
+fn status_of(stdout: &[u8], name: &str) -> String {
+    let statuses: Vec<&str> = std::str::from_utf8(stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .filter(|(found, _)| *found == name)
+        .map(|(_, rest)| rest.split(' ').next().unwrap())
+        .collect();
+    assert_eq!(statuses.len(), 1, "{name}: {statuses:?}");
+    statuses[0].to_string()
+}
+
+/// Changes a file so that one rule gets `status`.
+fn bring_about(fx: &Fixture, status: &str) {
+    match status {
+        "OK" => {}
+        "EXCLUDED" => std::fs::remove_file(fx.copy("rust", "rust-naming.md")).unwrap(),
+        "DRIFTED" => write(&fx.copy("go", "go-naming.md"), "changed\n"),
+        "NEW" => write(&fx.source("base", "testing.md"), "# testing\n"),
+        "ORPHANED" => std::fs::remove_file(fx.source("go", "go-errors.md")).unwrap(),
+        _ => panic!("no way to bring about {status}"),
+    }
+}
+
+#[test]
+fn check_prints_the_status_of_each_rule_and_exits_one_when_update_has_work() {
+    let cases = [
+        ("OK", "code-style/base/comments.md", 0),
+        ("EXCLUDED", "code-style/rust/rust-naming.md", 0),
+        ("DRIFTED", "code-style/go/go-naming.md", 1),
+        ("NEW", "code-style/base/testing.md", 1),
+        ("ORPHANED", "code-style/go/go-errors.md", 1),
+    ];
+    let installed = || {
+        let fx = Fixture::new();
+        fx.cmd("install", &["go", "rust"]).assert().success();
+        fx
+    };
+
+    let all = installed();
+    for (status, name, code) in cases {
+        let fx = installed();
+        bring_about(&fx, status);
+        let checked = fx.cmd("check", &[]).assert().code(code);
+        assert_eq!(status_of(&checked.get_output().stdout, name), status);
+        bring_about(&all, status);
+    }
+
+    let checked = all.cmd("check", &[]).assert().code(1);
+    for (status, name, _) in cases {
+        assert_eq!(status_of(&checked.get_output().stdout, name), status);
+    }
+}
+
+#[test]
+fn check_keeps_each_rule_on_one_line_when_a_file_name_has_a_line_break() {
+    let fx = Fixture::new();
+    fx.cmd("install", &["rust"]).assert().success();
+    let file = "x\nfake=OK (\u{1b}[2K.md";
+    write(&fx.copy("base", file), "# mine\n");
+
+    let shown = r"x\u{a}fake=OK (\u{1b}[2K.md";
+    fx.cmd("check", &[]).assert().code(1).stdout(format!(
+        "code-style/base/comments.md=OK\n\
+         code-style/base/{shown}=ORPHANED ({})\n\
+         code-style/rust/rust-naming.md=OK\n\
+         → 3 checked, 0 drifted, 0 new, 1 orphaned, 0 excluded\n",
+        fx.copy("base", shown)
+    ));
 }
 
 #[test]

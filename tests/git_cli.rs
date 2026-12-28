@@ -505,6 +505,144 @@ fn a_wrong_hook_call_keeps_the_settings_file_even_when_it_has_blank_hooks() {
     }
 }
 
+/// Options a `git hook` action does not take or whose value is wrong, and what
+/// is named as wrong.
+const WRONG_HOOK_OPTIONS: [(&[&str], &str); 11] = [
+    (
+        &["register", "Stop", "*", "bash hook.sh", "--timeout=0"],
+        "--timeout",
+    ),
+    (
+        &["register", "Stop", "*", "bash hook.sh", "--timeout", "0"],
+        "--timeout",
+    ),
+    (
+        &["register", "Stop", "*", "bash hook.sh", "--timeout=-5"],
+        "--timeout",
+    ),
+    (
+        &["register", "Stop", "*", "bash hook.sh", "--timeout", "-5"],
+        "-5",
+    ),
+    (&["list", "--timeout", "3"], "--timeout"),
+    (&["list", "Stop", "--on-failure", "block"], "--on-failure"),
+    (
+        &["list", "--timeout=3", "--on-failure=block"],
+        "--timeout, --on-failure",
+    ),
+    (
+        &["unregister", "Stop", "bash hook.sh", "--timeout", "3"],
+        "--timeout",
+    ),
+    (
+        &["unregister", "Stop", "bash hook.sh", "--on-failure=block"],
+        "--on-failure",
+    ),
+    (&["unregister", "Stop", "", "--timeout=3"], "--timeout"),
+    (&["list", "Stop", "extra", "--timeout=3"], "--timeout"),
+];
+
+#[test]
+fn a_wrong_hook_option_exits_two_and_changes_nothing() {
+    let project = tempfile::TempDir::new().unwrap();
+    let refused = |args: &[&str], wrong: &str| {
+        hook(project.path(), args)
+            .code(2)
+            .stdout(predicate::str::is_empty())
+            .stderr(predicate::str::contains(wrong));
+    };
+    for (args, wrong) in WRONG_HOOK_OPTIONS {
+        refused(args, wrong);
+        assert!(!project.path().join(".claude").exists(), "{args:?}");
+    }
+
+    std::fs::create_dir(project.path().join(".claude")).unwrap();
+    let settings = project.path().join(".claude/settings.json");
+    let registered = r#"{"hooks":  {"Stop":[{"matcher":"*","hooks":[{"type":"command","command":"bash hook.sh"}]}]}}"#;
+    for before in [registered, "{"] {
+        std::fs::write(&settings, before).unwrap();
+        for (args, wrong) in WRONG_HOOK_OPTIONS {
+            refused(args, wrong);
+            let after = std::fs::read_to_string(&settings).unwrap();
+            assert_eq!(after, before, "{args:?}");
+        }
+    }
+}
+
+#[test]
+fn an_option_of_register_is_named_with_the_action_that_got_it() {
+    let project = tempfile::TempDir::new().unwrap();
+    for (args, usage) in [
+        (&["list", "--timeout=3"][..], LIST_USAGE),
+        (
+            &["unregister", "Stop", "x", "--on-failure=block"],
+            UNREGISTER_USAGE,
+        ),
+    ] {
+        hook(project.path(), args)
+            .code(2)
+            .stderr(predicate::str::contains("atelier git hook register"))
+            .stderr(predicate::str::contains(usage));
+    }
+}
+
+#[test]
+fn register_accepts_a_timeout_of_one_second() {
+    let project = tempfile::TempDir::new().unwrap();
+    hook(
+        project.path(),
+        &["register", "Stop", "*", "bash hook.sh", "--timeout=1"],
+    )
+    .success();
+    let written = std::fs::read_to_string(project.path().join(".claude/settings.json")).unwrap();
+    assert!(written.contains("\"timeout\": 1"), "{written}");
+}
+
+#[test]
+fn unregister_without_a_type_or_a_command_tells_which_file_to_edit() {
+    let project = tempfile::TempDir::new().unwrap();
+    let settings = project.path().join(".claude/settings.json");
+    for args in [
+        &["unregister", "Stop", ""][..],
+        &["unregister", "", "bash hook.sh"],
+        &["unregister"],
+    ] {
+        hook(project.path(), args)
+            .code(1)
+            .stderr(predicate::str::contains(settings.to_str().unwrap()))
+            .stderr(predicate::str::contains("편집기"));
+    }
+    hook(project.path(), &["register", "Stop", "*", ""])
+        .code(1)
+        .stderr(predicate::str::contains("편집기").not());
+}
+
+#[test]
+fn hook_without_a_known_action_exits_one() {
+    let project = tempfile::TempDir::new().unwrap();
+    for args in [&[][..], &["bogus"], &[""], &["bogus", "Stop"]] {
+        hook(project.path(), args)
+            .code(1)
+            .stdout(predicate::str::is_empty())
+            .stderr(predicate::str::contains("register|unregister|list"));
+        assert!(!project.path().join(".claude").exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn list_of_a_type_without_hooks_is_that_type_with_an_empty_list() {
+    let project = tempfile::TempDir::new().unwrap();
+    let is_empty = || {
+        let listed = hook(project.path(), &["list", "Stop"]).success();
+        let listed: serde_json::Value =
+            serde_json::from_slice(&listed.get_output().stdout).unwrap();
+        assert_eq!(listed, serde_json::json!({ "Stop": [] }));
+    };
+    is_empty();
+    hook(project.path(), &["register", "PreToolUse", "*", "x"]).success();
+    is_empty();
+}
+
 #[test]
 fn a_hook_that_is_not_registered_is_still_not_found() {
     let project = tempfile::TempDir::new().unwrap();

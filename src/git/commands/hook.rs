@@ -3,7 +3,7 @@
 
 use crate::git::types::{
     CmdResult, HookListInput, HookRegisterInput, HookRegisterOutput, HookUnregisterInput,
-    HookUnregisterOutput,
+    HookUnregisterOutput, OnFailure,
 };
 use crate::shared::process::default_project_dir;
 use crate::shared::store::check_unique_keys;
@@ -85,6 +85,28 @@ impl HookAction {
             None | Some([]) => Ok(()),
             Some(extra) => Err(self.refusal(&format!("남는 인자가 있습니다: {extra:?}"))),
         }
+    }
+
+    /// `--timeout` and `--on-failure` describe the hook that `register` writes.
+    pub fn refuse_options(
+        self,
+        timeout: Option<i64>,
+        on_failure: Option<OnFailure>,
+    ) -> Result<(), String> {
+        let given: Vec<&str> = [
+            timeout.map(|_| "--timeout"),
+            on_failure.map(|_| "--on-failure"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if self == Self::Register || given.is_empty() {
+            return Ok(());
+        }
+        Err(self.refusal(&format!(
+            "{} 은 atelier git hook register 의 옵션입니다.",
+            given.join(", ")
+        )))
     }
 
     fn refuse_blank(self, hook_type: &str, command: Option<&str>) -> Result<(), String> {
@@ -224,9 +246,15 @@ impl HookCommand<'_> {
         &self,
         input: &HookUnregisterInput,
     ) -> Result<CmdResult<HookUnregisterOutput>, String> {
-        HookAction::Unregister.refuse_blank(&input.hook_type, Some(&input.command))?;
-        let project_dir = default_project_dir(input.project_dir.clone());
-        self.edit(&settings_path(&project_dir), false, |settings| {
+        let path = settings_path(&default_project_dir(input.project_dir.clone()));
+        HookAction::Unregister
+            .refuse_blank(&input.hook_type, Some(&input.command))
+            .map_err(|refusal| {
+                format!(
+                    "{refusal}\n종류나 명령이 빈 채로 등록된 hook 은 편집기로 {path} 를 열어, 이름이 빈 종류나 `command` 가 빈 항목을 지우세요."
+                )
+            })?;
+        self.edit(&path, false, |settings| {
             let hooks = settings["hooks"].as_object_mut().unwrap();
             let Some(groups) = hooks
                 .get_mut(&input.hook_type)

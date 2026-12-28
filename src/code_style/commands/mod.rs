@@ -8,8 +8,8 @@ pub mod update;
 use crate::code_style::core::record::InstallRecord;
 use crate::code_style::core::rule_fs::RuleTreeFs;
 use crate::code_style::core::types::{
-    rule_name, AppliedChange, ApplyAction, ApplyReport, CodeStylePaths, Group, RuleFinding,
-    RuleStatus, Selection, RULE_EXT,
+    rule_name, AppliedChange, ApplyAction, ApplyReport, CodeStylePaths, Group, InstalledError,
+    RuleFinding, RuleStatus, Selection, RULE_EXT,
 };
 use crate::drift::core::artifact::BackupClock;
 use crate::drift::core::types::ArtifactContent;
@@ -97,12 +97,11 @@ impl<'w> Workspace<'w> {
             .collect()
     }
 
-    fn require_installed(&self) -> Result<(), String> {
+    fn require_installed(&self) -> Result<(), InstalledError> {
         if self.installed_langs().is_empty() {
-            return Err(format!(
-                "no code-style language installed in {} — pass --lang or run install",
-                self.paths.install_root()
-            ));
+            return Err(InstalledError::NotInstalled {
+                install_root: self.paths.install_root(),
+            });
         }
         Ok(())
     }
@@ -130,12 +129,15 @@ impl<'w> Workspace<'w> {
         Ok(groups)
     }
 
-    fn selected_or_installed(&self, selection: &Selection) -> Result<BTreeSet<Group>, String> {
+    fn selected_or_installed(
+        &self,
+        selection: &Selection,
+    ) -> Result<BTreeSet<Group>, InstalledError> {
         if selection.is_empty() {
             self.require_installed()?;
             Ok(self.installed.clone())
         } else {
-            self.selected(selection)
+            Ok(self.selected(selection)?)
         }
     }
 
