@@ -294,8 +294,10 @@ const LATER: &str = "new.discord";
 
 fn watching_with_a_later_check(job: &str, checks: &[&str]) -> Home {
     let home = Home::watching(&[APP]);
-    home.configure(json!({"schema": 1, "repos": [APP], "paths": {"gh": home.at("bin/gh")},
-                          "jobs": {job: {"checks": checks}}}));
+    home.configure(
+        json!({"schema": 1, "repos": [APP], "paths": {"gh": home.at("bin/gh")},
+                          "jobs": {job: {"checks": checks}}}),
+    );
     home
 }
 
