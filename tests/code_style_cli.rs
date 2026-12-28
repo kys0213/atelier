@@ -299,6 +299,78 @@ fn check_with_nothing_installed_exits_two() {
         .stderr(predicate::str::contains("no code-style language installed"));
 }
 
+/// The status a script reads for `name`, up to a space or the end of the line.
+fn status_of(stdout: &[u8], name: &str) -> String {
+    let statuses: Vec<&str> = std::str::from_utf8(stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .filter(|(found, _)| *found == name)
+        .map(|(_, rest)| rest.split(' ').next().unwrap())
+        .collect();
+    assert_eq!(statuses.len(), 1, "{name}: {statuses:?}");
+    statuses[0].to_string()
+}
+
+/// Changes a file so that one rule gets `status`.
+fn bring_about(fx: &Fixture, status: &str) {
+    match status {
+        "OK" => {}
+        "EXCLUDED" => std::fs::remove_file(fx.copy("rust", "rust-naming.md")).unwrap(),
+        "DRIFTED" => write(&fx.copy("go", "go-naming.md"), "changed\n"),
+        "NEW" => write(&fx.source("base", "testing.md"), "# testing\n"),
+        "ORPHANED" => std::fs::remove_file(fx.source("go", "go-errors.md")).unwrap(),
+        _ => panic!("no way to bring about {status}"),
+    }
+}
+
+#[test]
+fn check_prints_the_status_of_each_rule_and_exits_one_when_update_has_work() {
+    let cases = [
+        ("OK", "code-style/base/comments.md", 0),
+        ("EXCLUDED", "code-style/rust/rust-naming.md", 0),
+        ("DRIFTED", "code-style/go/go-naming.md", 1),
+        ("NEW", "code-style/base/testing.md", 1),
+        ("ORPHANED", "code-style/go/go-errors.md", 1),
+    ];
+    let installed = || {
+        let fx = Fixture::new();
+        fx.cmd("install", &["go", "rust"]).assert().success();
+        fx
+    };
+
+    let all = installed();
+    for (status, name, code) in cases {
+        let fx = installed();
+        bring_about(&fx, status);
+        let checked = fx.cmd("check", &[]).assert().code(code);
+        assert_eq!(status_of(&checked.get_output().stdout, name), status);
+        bring_about(&all, status);
+    }
+
+    let checked = all.cmd("check", &[]).assert().code(1);
+    for (status, name, _) in cases {
+        assert_eq!(status_of(&checked.get_output().stdout, name), status);
+    }
+}
+
+#[test]
+fn check_keeps_each_rule_on_one_line_when_a_file_name_has_a_line_break() {
+    let fx = Fixture::new();
+    fx.cmd("install", &["rust"]).assert().success();
+    let file = "x\nfake=OK (\u{1b}[2K.md";
+    write(&fx.copy("base", file), "# mine\n");
+
+    let shown = r"x\u{a}fake=OK (\u{1b}[2K.md";
+    fx.cmd("check", &[]).assert().code(1).stdout(format!(
+        "code-style/base/comments.md=OK\n\
+         code-style/base/{shown}=ORPHANED ({})\n\
+         code-style/rust/rust-naming.md=OK\n\
+         → 3 checked, 0 drifted, 0 new, 1 orphaned, 0 excluded\n",
+        fx.copy("base", shown)
+    ));
+}
+
 #[test]
 fn record_fields_this_version_does_not_know_survive_every_rewrite() {
     let fx = Fixture::new();

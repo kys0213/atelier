@@ -1,3 +1,5 @@
+use crate::shared::text::escape_unprintable;
+
 pub const SOURCE_ROOT_REL: &str = "rules/code-style";
 pub const INSTALL_ROOT_REL: &str = ".claude/rules/atelier/code-style";
 
@@ -114,9 +116,11 @@ pub struct RuleFinding {
 
 impl RuleFinding {
     fn render(&self) -> String {
+        let name = escape_unprintable(&self.name);
+        let status = self.status.as_str();
         match &self.detail {
-            Some(detail) => format!("{}={} ({})", self.name, self.status.as_str(), detail),
-            None => format!("{}={}", self.name, self.status.as_str()),
+            Some(detail) => format!("{name}={status} ({})", escape_unprintable(detail)),
+            None => format!("{name}={status}"),
         }
     }
 }
