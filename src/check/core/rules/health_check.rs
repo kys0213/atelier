@@ -1,4 +1,4 @@
-use super::{item_key, CheckRule, Ongoing, ScanContext};
+use super::{item_key, CheckRule, JobFailure, Ongoing, ScanContext};
 use crate::check::core::engine::{
     Class, Condition, FailingUnit, Failure, Found, Ledger, Scan, ScopeId,
 };
@@ -55,9 +55,7 @@ impl CheckRule for HealthCheck {
         memo: Option<&Value>,
         context: &ScanContext,
     ) -> Result<Scan, Failure> {
-        let mut jobs = self.jobs.iter();
-        let watched = jobs.find(|watched| watched.job.name() == unit);
-        let watched = watched.expect("every unit is a watched job");
+        let watched = self.watched(unit);
         let seen = watched.look(context.now);
         Ok(judge(watched.job, &watched.units, &seen, memo, context.now))
     }
@@ -81,6 +79,18 @@ impl CheckRule for HealthCheck {
     fn ongoing(&self, now: u64) -> Vec<Ongoing> {
         let jobs = self.jobs.iter();
         jobs.flat_map(|watched| watched.ongoing(now)).collect()
+    }
+
+    fn ongoing_of_job(&self, unit: &str, memo: &Value) -> Vec<JobFailure> {
+        Memo::read(Some(memo)).failures(self.watched(unit).job)
+    }
+}
+
+impl HealthCheck {
+    fn watched(&self, unit: &str) -> &WatchedJob {
+        let mut jobs = self.jobs.iter();
+        let watched = jobs.find(|watched| watched.job.name() == unit);
+        watched.expect("every unit is a watched job")
     }
 }
 
@@ -125,6 +135,10 @@ struct Memo {
     ledger_unreadable: Option<Unreadable>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     items_unclaimed: Option<Unclaimed>,
+    /// When `items_unclaimed` was last seen to be over. Stays while there are
+    /// items from before that time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    items_unclaimed_over: Option<u64>,
 }
 
 /// `after` is the latest round that ended.
@@ -152,19 +166,51 @@ impl Memo {
         memo.unwrap_or_default()
     }
 
-    fn next(self, seen: &Seen, now: u64) -> Self {
+    fn next(self, seen: &Seen, units: &[WatchedUnit], now: u64) -> Self {
         match seen {
             Seen::NoLedger => Memo::default(),
             Seen::Unreadable => Memo {
                 ledger_unreadable: self.ledger_unreadable.or(Some(Unreadable { since: now })),
                 ..self
             },
-            Seen::Read(condition) => Memo {
-                round_unfinished: unfinished(condition, self.round_unfinished, now),
-                ledger_unreadable: None,
-                items_unclaimed: unclaimed(condition, self.items_unclaimed, now),
-            },
+            Seen::Read(condition) => {
+                let (items_unclaimed, items_unclaimed_over) = unclaimed(
+                    condition,
+                    self.items_unclaimed,
+                    self.items_unclaimed_over,
+                    now,
+                );
+                let before = self.round_unfinished;
+                Memo {
+                    // No round can end without a unit to read.
+                    round_unfinished: (!units.is_empty())
+                        .then(|| unfinished(condition, before, now))
+                        .flatten(),
+                    ledger_unreadable: None,
+                    items_unclaimed,
+                    items_unclaimed_over,
+                }
+            }
         }
+    }
+
+    /// While a ledger cannot be read, the other entries only wait for it.
+    fn failures(&self, job: Job) -> Vec<JobFailure> {
+        let unreadable = self.ledger_unreadable.as_ref().map(|it| it.since);
+        let unfinished = self.round_unfinished.as_ref().map(|it| it.since);
+        let unclaimed = self.items_unclaimed.as_ref().map(|it| it.since);
+        let began = match unreadable {
+            Some(_) => vec![("ledger_unreadable", unreadable)],
+            None => vec![
+                ("round_unfinished", unfinished),
+                ("items_unclaimed", unclaimed),
+            ],
+        };
+        let failures = began.into_iter().filter_map(|(code, since)| {
+            let since = since?;
+            Some(JobFailure { job, code, since })
+        });
+        failures.collect()
     }
 }
 
@@ -183,15 +229,30 @@ fn unfinished(condition: &Condition, before: Option<Unfinished>, now: u64) -> Op
     })
 }
 
-fn unclaimed(condition: &Condition, before: Option<Unclaimed>, now: u64) -> Option<Unclaimed> {
+/// Returns the failure and when the one before was seen to be over. An item can
+/// be older than that time, so a new failure begins at the later of the two.
+fn unclaimed(
+    condition: &Condition,
+    before: Option<Unclaimed>,
+    over: Option<u64>,
+    now: u64,
+) -> (Option<Unclaimed>, Option<u64>) {
     let rounds = condition.unclaimed;
-    let oldest = condition.oldest_pending?;
-    if rounds < UNCLAIMED_ROUNDS || now.saturating_sub(oldest) < WAITING_LIMIT {
-        return None;
-    }
-    let same = before.filter(|before| before.rounds <= rounds);
-    let since = same.map_or(oldest, |before| before.since);
-    Some(Unclaimed { since, rounds })
+    let oldest = condition.oldest_pending.filter(|oldest| {
+        rounds >= UNCLAIMED_ROUNDS && now.saturating_sub(*oldest) >= WAITING_LIMIT
+    });
+    let goes_on = |before: &Unclaimed| oldest.is_some() && before.rounds <= rounds;
+    let (same, ended) = match before {
+        Some(before) if goes_on(&before) => (Some(before.since), None),
+        before => (None, before),
+    };
+    let ended = ended.map(|ended| now.max(ended.since.saturating_add(1)));
+    let over = ended.max(over).filter(|_| condition.has_unfinished);
+    let failure = oldest.map(|oldest| Unclaimed {
+        since: same.unwrap_or_else(|| over.map_or(oldest, |over| oldest.max(over).min(now))),
+        rounds,
+    });
+    (failure, over)
 }
 
 fn needs_help(unit: &FailingUnit, now: u64) -> bool {
@@ -218,27 +279,18 @@ fn needing_help<F: Borrow<FailingUnit>>(
 }
 
 fn judge(job: Job, units: &[WatchedUnit], seen: &Seen, memo: Option<&Value>, now: u64) -> Scan {
-    let memo = Memo::read(memo).next(seen, now);
-    let mut troubles = Vec::new();
-    match seen {
-        Seen::NoLedger => {}
-        Seen::Unreadable => {
-            let began = memo.ledger_unreadable.iter();
-            troubles.extend(began.map(|it| Trouble::of_job("ledger_unreadable", it.since)));
-        }
-        Seen::Read(condition) => {
-            let began = memo.round_unfinished.iter();
-            troubles.extend(began.map(|it| Trouble::of_job("round_unfinished", it.since)));
-            let began = memo.items_unclaimed.iter();
-            troubles.extend(began.map(|it| Trouble::of_job("items_unclaimed", it.since)));
-            let failing = needing_help(&condition.failing, units, now);
-            troubles.extend(failing.map(|(unit, failing)| Trouble {
-                unit: Some(unit),
-                code: &failing.code,
-                class: failing.class,
-                since: failing.since,
-            }));
-        }
+    let memo = Memo::read(memo).next(seen, units, now);
+    let failures = memo.failures(job);
+    let whole = failures.iter().map(Trouble::of_job);
+    let mut troubles: Vec<_> = whole.collect();
+    if let Seen::Read(condition) = seen {
+        let failing = needing_help(&condition.failing, units, now);
+        troubles.extend(failing.map(|(unit, failing)| Trouble {
+            unit: Some(unit),
+            code: &failing.code,
+            class: failing.class,
+            since: failing.since,
+        }));
     }
     let found = troubles.iter().map(|trouble| trouble.found(job, now));
     Scan {
@@ -256,12 +308,12 @@ struct Trouble<'a> {
 }
 
 impl<'a> Trouble<'a> {
-    fn of_job(code: &'a str, since: u64) -> Self {
+    fn of_job(failure: &JobFailure) -> Self {
         Trouble {
             unit: None,
-            code,
+            code: failure.code,
             class: Class::Fix,
-            since,
+            since: failure.since,
         }
     }
 

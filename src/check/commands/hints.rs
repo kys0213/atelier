@@ -47,7 +47,7 @@ pub fn hint(code: &str, job: Job, unit: &str) -> String {
         }
         "items_unclaimed" => {
             return format!(
-                "대기 건을 아무도 가져가지 않습니다. `atelier check due {}`를 부르는 자동화가 도는지 확인하세요",
+                "대기 건을 아무도 가져가지 않습니다. `atelier check due {}`를 부르는 자동화가 도는지 확인하세요. 직접 실행하면 건을 받아 갑니다",
                 job.name()
             )
         }

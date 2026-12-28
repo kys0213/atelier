@@ -154,6 +154,32 @@ impl Fixture {
         self.with_runner(|runner| runner.claim()).result.unwrap()
     }
 
+    fn close(&self, key: &str) {
+        self.due();
+        assert_eq!(self.ack(key), [Acked::Done(None)]);
+    }
+
+    /// Rounds of `intake` in an hour in which nobody takes the work.
+    fn hour_of_rounds(&self, keys: &[&str]) {
+        for _ in 0..6 {
+            self.wait(10 * MINUTE);
+            self.round(keys);
+        }
+    }
+
+    /// Someone takes up to ten items and finishes them.
+    fn work_is_done(&self) {
+        self.change(|ledger, now| {
+            let taken = ledger.claim(now).items;
+            let keys: Vec<_> = taken.into_iter().map(|item| item.key).collect();
+            ledger.ack(&keys, None, now);
+        });
+    }
+
+    fn memo(&self) -> Value {
+        self.json(Job::Health)["scopes"]["health.check"]["intake"]["memo"].clone()
+    }
+
     fn ack(&self, key: &str) -> Vec<Acked> {
         let keys = [key.to_string()];
         self.with_runner(|runner| runner.ack(&keys, None))
@@ -215,6 +241,16 @@ fn a_round_has_ten_minutes_to_end() {
         let fx = Fixture::watching(open(&[(1, NOW - age)]));
         assert_eq!(fx.codes(), codes, "{age}");
     }
+}
+
+#[test]
+fn several_dead_rounds_are_as_old_as_the_first() {
+    let fx = Fixture::watching(open(&[
+        (1, NOW - 2 * HOUR),
+        (2, NOW - 3 * HOUR),
+        (3, NOW - HOUR),
+    ]));
+    assert_eq!(fx.only().1["since"], NOW - 3 * HOUR);
 }
 
 #[test]
@@ -353,12 +389,11 @@ fn nothing_is_remembered_of_a_failure_that_is_over() {
             json!({"schema": 1, "runs": 3}),
         ] {
             let fx = Fixture::watching(ledger);
-            let memo = || fx.json(Job::Health)["scopes"]["health.check"]["intake"]["memo"].clone();
             fx.only();
-            assert_ne!(memo(), json!({}));
+            assert_ne!(fx.memo(), json!({}));
             recover(&fx, ended.clone());
             assert!(fx.check().is_empty());
-            assert_eq!(memo(), json!({}));
+            assert_eq!(fx.memo(), json!({}));
         }
     }
 }
@@ -438,7 +473,133 @@ fn work_taken_between_two_checks_starts_a_new_failure() {
     fx.write(unclaimed(4, &[NOW - HOUR]));
     let (second, facts) = fx.only();
     assert_ne!(first, second);
-    assert_eq!(facts["since"], NOW - HOUR);
+    assert_eq!(facts["since"], NOW);
+}
+
+const TWELVE: [&str; 12] = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"];
+
+#[test]
+fn work_left_over_after_some_was_taken_is_a_new_failure() {
+    for seen_in_between in [true, false] {
+        let fx = Fixture::new();
+        fx.round(&TWELVE);
+        fx.hour_of_rounds(&TWELVE);
+        let (first, facts) = fx.only();
+        assert_eq!(facts["since"], NOW);
+        fx.close(&first);
+        fx.wait(MINUTE);
+        fx.work_is_done();
+        if seen_in_between {
+            assert!(fx.check().is_empty());
+        }
+        let seen = fx.clock.now();
+        fx.hour_of_rounds(&TWELVE);
+        let (second, facts) = fx.only();
+        assert_ne!(first, second);
+        let since = if seen_in_between {
+            seen
+        } else {
+            fx.clock.now()
+        };
+        assert_eq!(facts["since"], since);
+
+        fx.close(&second);
+        for _ in 0..22 {
+            fx.hour_of_rounds(&TWELVE);
+            assert!(fx.check().is_empty());
+        }
+        fx.hour_of_rounds(&TWELVE);
+        fx.hour_of_rounds(&TWELVE);
+        let (_, facts) = fx.only();
+        assert_eq!(
+            (&facts["since"], &facts["days"]),
+            (&json!(since), &json!(1))
+        );
+    }
+}
+
+#[test]
+fn work_that_comes_back_after_its_lease_is_a_new_failure() {
+    let fx = Fixture::new();
+    fx.round(&["k"]);
+    fx.hour_of_rounds(&["k"]);
+    let (first, _) = fx.only();
+    fx.close(&first);
+    fx.change(|ledger, now| ledger.claim(now));
+    assert!(fx.check().is_empty());
+    let over = fx.clock.now();
+    fx.hour_of_rounds(&["k"]);
+    assert!(fx.check().is_empty());
+    fx.hour_of_rounds(&["k"]);
+    let (second, facts) = fx.only();
+    assert_ne!(first, second);
+    assert_eq!(facts["since"], over);
+
+    fx.work_is_done();
+    assert!(fx.check().is_empty());
+    assert_eq!(fx.memo(), json!({}));
+}
+
+#[test]
+fn a_clock_that_goes_back_does_not_hide_or_repeat_the_work_left_over() {
+    let fx = Fixture::watching(unclaimed(5, &[NOW - 2 * HOUR]));
+    let (first, _) = fx.only();
+    fx.close(&first);
+    fx.clock.now.set(NOW - 30 * MINUTE);
+    assert!(fx.check().is_empty());
+
+    fx.clock.now.set(NOW - DAY);
+    fx.write(unclaimed(1, &[NOW - 2 * HOUR]));
+    assert!(fx.check().is_empty());
+    fx.clock.now.set(NOW);
+    fx.write(unclaimed(3, &[NOW - 2 * HOUR]));
+    let (second, facts) = fx.only();
+    assert_ne!(first, second);
+    assert_eq!(facts["since"], NOW - 2 * HOUR + 1);
+    for _ in 0..3 {
+        fx.wait(HOUR);
+        assert_eq!(fx.only(), (second.clone(), facts.clone()));
+    }
+
+    fx.clock.now.set(NOW + 9 * DAY);
+    fx.write(unclaimed(1, &[NOW - 2 * HOUR]));
+    assert!(fx.check().is_empty());
+    fx.clock.now.set(NOW + 4 * HOUR);
+    fx.write(unclaimed(3, &[NOW - 2 * HOUR]));
+    let (third, facts) = fx.only();
+    assert_eq!(facts["since"], NOW + 4 * HOUR);
+    fx.wait(HOUR);
+    assert_eq!(fx.only().0, third);
+}
+
+#[test]
+fn a_failure_while_the_clock_is_behind_does_not_bring_back_an_earlier_one() {
+    let fx = Fixture::watching(unclaimed(3, &[NOW - 2 * HOUR]));
+    let (first, _) = fx.only();
+    fx.close(&first);
+    fx.clock.now.set(NOW - DAY);
+    for (rounds, told) in [(1, false), (3, true), (1, false)] {
+        fx.write(unclaimed(rounds, &[NOW - 2 * DAY]));
+        assert_eq!(!fx.check().is_empty(), told);
+        fx.wait(MINUTE);
+    }
+    fx.clock.now.set(NOW);
+    fx.write(unclaimed(3, &[NOW - 2 * HOUR]));
+    assert_ne!(fx.only().0, first);
+}
+
+#[test]
+fn a_memo_without_the_time_of_a_recovery_goes_on() {
+    let fx = Fixture::watching(unclaimed(4, &[NOW - 2 * HOUR]));
+    let memo = json!({"items_unclaimed": {"since": NOW - 2 * HOUR, "rounds": 4}});
+    let health = json!({"schema": 1, "scopes": {"health.check": {"intake": {"memo": memo}}}});
+    fs::write(fx.document(Job::Health).path(), health.to_string()).unwrap();
+    let (first, facts) = fx.only();
+    assert_eq!(facts["since"], NOW - 2 * HOUR);
+    fx.write(unclaimed(3, &[NOW - 2 * HOUR]));
+    let (second, facts) = fx.only();
+    assert_ne!(first, second);
+    assert_eq!(facts["since"], NOW);
 }
 
 #[test]

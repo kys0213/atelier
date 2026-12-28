@@ -171,6 +171,87 @@ fn only_failures_that_need_help_go_on_in_the_answer() {
     assert_eq!(due_errors(&home), json!([]));
 }
 
+fn waiting(rounds: u64) -> Value {
+    let item = json!({"state": "pending", "first": PAST, "seen": PAST, "tries": 0,
+                      "facts": {}, "untrusted": {}});
+    json!({"schema": 1, "runs": {"unclaimed": rounds},
+           "scopes": {"new.issue": {APP: {"items": {"k": item}}}}})
+}
+
+fn dead_round() -> Value {
+    json!({"schema": 1, "gen": 1, "runs": {"open": {"1": {"at": PAST}}}})
+}
+
+#[test]
+fn a_failure_of_a_whole_job_is_told_after_its_item_is_closed() {
+    for (code, ledger) in [
+        ("round_unfinished", dead_round().to_string()),
+        ("items_unclaimed", waiting(3).to_string()),
+        ("ledger_unreadable", "{".to_string()),
+    ] {
+        let home = with_intake(ledger);
+        let start = format!("이어지는 고장: intake ({code}): ");
+        let told = |exit| {
+            let run = home.run(&["run", "health"]);
+            assert_eq!(run.code, exit, "{}", run.stderr);
+            let lines: Vec<_> = run.stderr.lines().collect();
+            let lines: Vec<_> = lines.iter().filter(|line| line.contains("고장")).collect();
+            assert_eq!(lines.len(), 1, "{code}: {}", run.stderr);
+            assert!(lines[0].starts_with(&start), "{}", lines[0]);
+            assert!(lines[0].contains(" UTC부터 "), "{}", lines[0]);
+            assert!(lines[0].contains("`atelier check "), "{}", lines[0]);
+        };
+        told(0);
+        let items = due(&home);
+        assert_eq!(items[0]["facts"]["code"], code);
+        told(1);
+        let key = items[0]["key"].as_str().unwrap();
+        assert_eq!(home.code(&["ack", "health", key]), 0);
+        told(1);
+        assert_eq!(due_errors(&home), json!([]));
+
+        let ended = json!({"gen": 9, "at": PAST, "end": PAST, "exit": 1});
+        home.write_ledger(json!({"schema": 1, "gen": 9, "runs": {"done": ended}}));
+        let run = home.run(&["run", "health"]);
+        assert_eq!((run.code, run.stderr.as_str()), (1, ""), "{code}");
+    }
+}
+
+#[test]
+fn a_dead_round_is_not_told_while_there_is_no_repo_to_read() {
+    let home = with_intake(dead_round());
+    let run = || {
+        let run = home.run(&["run", "health"]);
+        (run.code, run.stderr.contains("intake (round_unfinished): "))
+    };
+    assert_eq!(run(), (0, true));
+    home.configure(json!({"schema": 1}));
+    assert_eq!(run(), (1, false));
+
+    home.configure(json!({"schema": 1, "repos": [APP]}));
+    assert_eq!(run(), (0, true));
+    for state in ["all", "open"] {
+        home.lists(APP, state, &[]);
+    }
+    assert_eq!(home.code(&["baseline", "intake"]), 0);
+    assert_eq!(run(), (0, true));
+    assert_eq!(home.code(&["run", "intake"]), 1);
+    assert_eq!(run(), (1, false));
+}
+
+#[test]
+fn the_other_failures_of_a_job_are_told_without_a_repo() {
+    for (code, ledger) in [
+        ("items_unclaimed", waiting(3).to_string()),
+        ("ledger_unreadable", "{".to_string()),
+    ] {
+        let home = Home::with_config(json!({"schema": 1}));
+        home.write_ledger(ledger);
+        assert_eq!(home.code(&["run", "health"]), 0);
+        assert_eq!(due(&home)[0]["facts"]["code"], code);
+    }
+}
+
 #[test]
 fn without_a_job_to_watch_the_ledger_stays() {
     let home = with_intake(failing("auth"));
@@ -279,6 +360,10 @@ fn a_preview_tells_what_failed_and_what_to_do() {
     for (start, advice) in [
         ("  intake (round_unfinished): ", "atelier check run intake"),
         ("  intake (items_unclaimed): ", "atelier check due intake"),
+        (
+            "  intake (items_unclaimed): ",
+            "직접 실행하면 건을 받아 갑니다",
+        ),
         (
             "  new.issue example-org/app (baseline_required): ",
             "atelier check baseline intake",
