@@ -240,6 +240,73 @@ fn the_guide_of_health_closes_what_was_handed_out() {
     }
 }
 
+/// Hands out as the guide says: until nothing is left, or nothing comes.
+fn due_until_none_is_left(home: &Home, guide: &str) -> Vec<Value> {
+    let mut answers = Vec::new();
+    loop {
+        let answer = due(home, guide);
+        let is_last = answer["pending_remaining"] == 0 || answer["items"] == json!([]);
+        answers.push(answer);
+        if is_last {
+            return answers;
+        }
+    }
+}
+
+fn keys_of(answers: &[Value]) -> BTreeSet<String> {
+    let items = answers.iter().flat_map(|a| a["items"].as_array().unwrap());
+    items
+        .map(|item| item["key"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn failures_that_begin_together_wake_the_agent_once() {
+    let guide = guide("health");
+    let ack = the_command(&guide, "check ack health <key> --result acted");
+    let run = the_command(&guide, "check run");
+    let repos: Vec<_> = (0..12).map(|n| format!("example-org/app-{n}")).collect();
+    let repos: Vec<_> = repos.iter().map(String::as_str).collect();
+    for (takes_all, handed_out, next_run) in [(true, 12, 1), (false, 10, 0)] {
+        let home = Home::watching(&repos);
+        for repo in &repos {
+            home.fails(repo, "HTTP 401: Bad credentials");
+        }
+        assert_eq!(home.code(&["run", "intake"]), 5);
+        assert_eq!(follow(&home, &run).code, 0);
+
+        let answers = if takes_all {
+            due_until_none_is_left(&home, &guide)
+        } else {
+            vec![due(&home, &guide)]
+        };
+        for answer in &answers {
+            assert_eq!(answer["errors"].as_array().unwrap().len(), 12);
+        }
+        let keys = keys_of(&answers);
+        assert_eq!(keys.len(), handed_out);
+        let keys = Vec::from_iter(keys).join(" ");
+        assert_eq!(follow(&home, &ack.replace("<key>", &keys)).code, 0);
+        assert_eq!(follow(&home, &run).code, next_run, "{takes_all}");
+    }
+}
+
+#[test]
+fn only_the_guide_of_health_takes_all_that_waits() {
+    let first = the_step(&guide("health"), "1. ");
+    for part in [
+        "`pending_remaining`이 0이 될 때까지",
+        "`items`가 비었는데 `pending_remaining`이 0이 아니면 더 부르지 마세요",
+        "명령이 실패하거나 출력이 JSON이 아니면 더 부르지 마세요",
+        "마지막 답의 것만",
+    ] {
+        assert!(first.contains(part), "{part}\n{first}");
+    }
+    assert!(!first.contains("한 번만 받으세요"), "{first}");
+    assert!(the_step(&guide("health"), "2. ").contains("작업마다 한 번만"));
+    assert!(the_step(&guide("intake"), "1. ").contains("한 번만 받으세요"));
+}
+
 #[test]
 fn the_guide_of_health_finds_a_failure_that_hands_out_nothing() {
     let guide = guide("health");
