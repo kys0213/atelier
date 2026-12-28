@@ -130,7 +130,12 @@ fn install(call: &Call, ask: &mut dyn Ask, output: &mut Output) -> Result<i32, D
         }
         _ if !plan.has_changes() && !is_unsettled => {
             let jobs = plan.standing();
-            output.line("\n바꿀 것이 없습니다");
+            let has_todos = !jobs.iter().all(JobReport::is_finished);
+            output.line(if has_todos {
+                ""
+            } else {
+                "\n바꿀 것이 없습니다"
+            });
             output.print(&render::reports(&jobs));
             return Ok(finish(&jobs, call, output));
         }

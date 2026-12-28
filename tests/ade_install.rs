@@ -956,6 +956,10 @@ fn what_is_not_known_as_ours_is_told_and_the_other_job_goes_on() {
         let changes = world.changes();
         let created: Vec<_> = changes.iter().filter(created).collect();
         assert_eq!(created, ["create atelier/health"]);
+
+        let again = apply(&world, &[], None);
+        assert_says(&again, 1, &["할 일:", ids]);
+        assert!(!again.out.contains("바꿀 것이 없습니다"), "{}", again.out);
     }
 }
 
