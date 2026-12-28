@@ -1,3 +1,4 @@
+use crate::config::core::checks::advice_on_skipped;
 use crate::config::core::key::Job;
 
 /// What the user can do about a failure.
@@ -45,6 +46,7 @@ pub fn hint(code: &str, job: Job, unit: &str) -> String {
                 job.name()
             )
         }
+        "check_unknown" => return advice_on_skipped(job),
         "items_unclaimed" => {
             return format!(
                 "대기 건을 아무도 가져가지 않습니다. `atelier check due {}`를 부르는 자동화가 도는지 확인하세요. 직접 실행하면 건을 받아 갑니다",

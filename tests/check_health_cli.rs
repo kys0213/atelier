@@ -329,7 +329,8 @@ fn a_job_does_not_watch_itself() {
     );
     let health: Value = serde_json::from_slice(&fs::read(home.at(HEALTH)).unwrap()).unwrap();
     let units = health["scopes"]["health.check"].as_object().unwrap();
-    assert_eq!(units.keys().collect::<Vec<_>>(), ["intake"]);
+    assert_eq!(units.keys().collect::<Vec<_>>(), ["health", "intake"]);
+    assert_eq!(units["health"]["items"], json!({}));
 }
 
 #[test]
@@ -355,8 +356,8 @@ fn a_preview_tells_what_failed_and_what_to_do() {
     let preview = home.run(&["preview", "health"]);
     assert_eq!((preview.code, preview.stderr.as_str()), (0, ""));
     let lines: Vec<_> = preview.stdout.lines().collect();
-    assert_eq!(lines.len(), 4, "{lines:?}");
-    assert_eq!(lines[0], "health.check intake: 대기 3건");
+    assert_eq!(lines.len(), 5, "{lines:?}");
+    assert!(lines.contains(&"health.check intake: 대기 3건"));
     for (start, advice) in [
         ("  intake (round_unfinished): ", "atelier check run intake"),
         ("  intake (items_unclaimed): ", "atelier check due intake"),

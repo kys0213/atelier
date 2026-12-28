@@ -2,11 +2,12 @@ use super::handout::{ack, due};
 use super::hints::hint;
 use super::job::JobChecks;
 use super::output::{guarded, hide_panic_messages, Output};
-use super::round::{conclude, tell_round_error, tell_saved};
+use super::round::{conclude, tell_round_error, tell_saved, tell_verdict};
 use super::session::{code_of, Session};
 use super::wake::RunCall;
 use crate::check::core::engine::{AckResult, BaselineMark, Exit, MarkedUnit, Runner};
 use crate::check::core::rules::CheckRule;
+use crate::config::core::checks::show_check;
 use crate::config::core::key::Job;
 use crate::shared::clock::SystemClock;
 use crate::shared::store::LOCK_WAIT;
@@ -170,6 +171,7 @@ fn execute(command: Commands, output: &mut Output) -> Exit {
             lock_wait: LOCK_WAIT,
             rules: &rules,
             clock: &SystemClock,
+            skips_checks: !checks.skipped_checks.is_empty(),
         },
     };
     act(&session, output)
@@ -213,7 +215,7 @@ fn preview(session: &Session, output: &mut Output) -> Exit {
     }
     output.answer(&answer);
     session.tell_failures(failures, output);
-    Exit::of_round(&preview.report.verdict)
+    tell_verdict(&preview.report.verdict, output)
 }
 
 /// An item in a line, without text that other people wrote.
@@ -226,6 +228,7 @@ fn describe(facts: &Map<String, Value>) -> Option<String> {
     let unit = text("failed_unit");
     let failed = match (text("rule"), unit) {
         (Some(rule), Some(unit)) => format!("{rule} {unit}"),
+        (None, Some(check)) => format!("{} {}", job.name(), show_check(check)),
         _ => job.name().to_string(),
     };
     Some(format!(

@@ -3,6 +3,7 @@ use super::job::JobChecks;
 use super::output::Output;
 use crate::check::core::engine::{Runner, ScopeId, UnitFailure};
 use crate::check::core::rules::{CheckRule, JobFailure, Ongoing};
+use crate::config::core::checks::show_check;
 use crate::shared::clock::utc_minute;
 use crate::shared::text::escape_unprintable;
 
@@ -82,9 +83,16 @@ impl Session<'_> {
 }
 
 fn tell_job_failure(failure: &JobFailure, output: &mut Output) {
-    let JobFailure { job, code, since } = failure;
+    let JobFailure {
+        job,
+        check,
+        code,
+        since,
+    } = failure;
+    let check = check.as_deref().map(show_check);
+    let check = check.map(|check| format!(" {check}")).unwrap_or_default();
     output.say(&format!(
-        "이어지는 고장: {} ({code}): {}부터 이어지고 있습니다. {}",
+        "이어지는 고장: {}{check} ({code}): {}부터 이어지고 있습니다. {}",
         job.name(),
         utc_minute(*since),
         hint(code, *job, "")

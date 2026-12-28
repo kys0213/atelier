@@ -24,6 +24,8 @@ pub struct Runner<'a> {
     pub lock_wait: Duration,
     pub rules: &'a [&'a dyn CheckRule],
     pub clock: &'a dyn Clock,
+    /// Whether the job has checks that no rule here is for.
+    pub skips_checks: bool,
 }
 
 /// Everything but `result` tells what happened to the file even when the round
@@ -105,6 +107,7 @@ impl Runner<'_> {
         let document = self.ledger.read()?.unwrap_or_default();
         let mut ledger = self.decode(document, self.clock.now())?;
         let ticket = ledger.begin(&scopes, self.clock.now());
+        let ticket = ticket.skipping_checks(self.skips_checks);
         let outcomes = self.read(&ticket);
         let report = ledger
             .commit(&ticket, outcomes, self.clock.now())
@@ -224,7 +227,7 @@ impl Runner<'_> {
                 }
             }
         };
-        let ticket = begun.value;
+        let ticket = begun.value.skipping_checks(self.skips_checks);
         let read = read(&ticket);
         let (unsynced, result) = match self.update(|ledger, now| end(ledger, &ticket, read, now)) {
             Ok(ended) => (ended.unsynced, Ok(ended.value)),

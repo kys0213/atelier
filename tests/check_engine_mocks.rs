@@ -46,6 +46,7 @@ pub fn complete(keys: &[&str]) -> Outcome {
     Outcome::Complete(Scan {
         found: found(keys),
         memo: None,
+        tells_skipped_checks: false,
     })
 }
 
