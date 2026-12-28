@@ -511,3 +511,62 @@ fn update_removes_an_orphaned_rule_through_a_linked_folder_with_a_backup() {
         .unwrap()
         .is_symlink());
 }
+
+#[test]
+fn uninstall_removes_the_link_to_a_group_it_has_no_permission_to_open() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let sb = Sandbox::new();
+    let folder = sb.installed("go");
+    let target = sb.at("outside/go");
+    sb.swap_for_link(&folder, &target);
+    let before = tree(&sb.at("outside"));
+    let set_mode = |mode| {
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set_mode(0o400);
+    let is_root = std::fs::read(target.join("errors.md")).is_ok();
+    let output = sb.run("uninstall --lang go");
+    set_mode(0o755);
+    if is_root {
+        eprintln!("skipped: permissions do not stop root");
+        return;
+    }
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let line = format!(
+        "removed: {} (only the link to {})\n",
+        folder.display(),
+        target.display()
+    );
+    assert!(text(&output.stdout).contains(&line), "{output:?}");
+    assert!(is_gone(&folder));
+    assert_eq!(tree(&sb.at("outside")), before);
+    assert_eq!(sb.recorded("langs"), serde_json::json!(["rust"]));
+    assert_eq!(sb.check().0, Some(0));
+}
+
+#[test]
+fn a_linked_app_without_a_record_is_kept_outside_when_languages_go() {
+    for (args, is_last) in [
+        ("uninstall --lang go", false),
+        ("uninstall --lang go --lang rust", true),
+    ] {
+        let sb = Sandbox::new();
+        std::fs::remove_file(sb.installed("installed.json")).unwrap();
+        let folder = sb.installed("cli");
+        sb.swap_for_link(&folder, &sb.at("outside/cli"));
+        let before = tree(&sb.at("outside"));
+
+        let output = sb.run(args);
+
+        assert_eq!(output.status.code(), Some(0), "{args}: {output:?}");
+        assert_eq!(tree(&sb.at("outside")), before, "{args}");
+        assert_eq!(is_gone(&folder), is_last, "{args}: {output:?}");
+        if is_last {
+            assert_eq!(rules_and_record(&sb.installed("")), NOTHING);
+        } else {
+            assert_eq!(sb.recorded("langs"), serde_json::json!(["rust"]));
+            assert_eq!(sb.recorded("apps"), serde_json::json!(["cli"]));
+        }
+    }
+}
