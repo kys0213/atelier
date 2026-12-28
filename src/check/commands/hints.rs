@@ -1,6 +1,18 @@
 use crate::config::core::checks::advice_on_skipped;
 use crate::config::core::key::Job;
 
+/// The hint about a failure of a whole job that has nothing to look at in the
+/// settings.
+pub fn hint_without_units(code: &str, job: Job) -> String {
+    match code {
+        "items_unclaimed" => format!(
+            "대기 건이 남아 있지만 볼 저장소가 설정에 없습니다. 저장소를 다시 넣고 `atelier check run {}`를 실행하세요",
+            job.name()
+        ),
+        _ => hint(code, job, ""),
+    }
+}
+
 /// What the user can do about a failure.
 pub fn hint(code: &str, job: Job, unit: &str) -> String {
     let text = match code {
@@ -23,7 +35,7 @@ pub fn hint(code: &str, job: Job, unit: &str) -> String {
         }
         "too_many_issues" => {
             return format!(
-                "열린 이슈가 1,000건을 넘는 저장소는 1.0에서는 지원하지 않습니다. 점검 목록에서 빼려면 `atelier config set repos $(atelier config get repos | grep -vixF '{unit}')`를, 저장소가 이것 하나뿐이면 `atelier config set repos --unset`을 실행하세요"
+                "열린 이슈가 1,000건을 넘는 저장소는 1.0에서는 지원하지 않습니다. 점검 목록에서 빼기 전에 대기 건을 먼저 처리하세요. 빼면 다음 실행이 대기 건의 기록도 지웁니다. 빼려면 `atelier config set repos $(atelier config get repos | grep -vixF '{unit}')`를, 저장소가 이것 하나뿐이면 `atelier config set repos --unset`을 실행하세요"
             )
         }
         "internal_error" => "atelier의 결함입니다. `atelier --version`에 나오는 버전과 표준 오류에 나온 소스의 위치만 https://github.com/kys0213/atelier/issues 에 적어 주세요. 누구나 볼 수 있으니 저장소 이름과 이슈의 글은 적지 마세요",

@@ -390,7 +390,7 @@ impl Ledger {
             .flatten()
             .filter(|(_, item)| item.state == State::Pending)
             .collect();
-        pending.sort_by_key(|(key, item)| (item.first, *key));
+        pending.sort_by_key(|(key, item)| item.turn(id, key));
         let facts = pending.into_iter().map(|(_, item)| &item.content.facts);
         facts.collect()
     }

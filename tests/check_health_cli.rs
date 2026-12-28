@@ -248,6 +248,17 @@ fn the_other_failures_of_a_job_are_told_without_a_repo() {
         let home = Home::with_config(json!({"schema": 1}));
         home.write_ledger(ledger);
         assert_eq!(home.code(&["run", "health"]), 0);
+        if code == "items_unclaimed" {
+            for command in ["run", "preview"] {
+                let told = home.run(&[command, "health"]);
+                let told = told.stdout + &told.stderr;
+                let line = told.lines().find(|line| line.contains("(items_unclaimed)"));
+                let line = line.unwrap();
+                assert!(line.contains("저장소를 다시 넣고"), "{line}");
+                assert!(line.contains("`atelier check run intake`"), "{line}");
+                assert!(!line.contains("check due"), "{line}");
+            }
+        }
         assert_eq!(due(&home)[0]["facts"]["code"], code);
     }
 }

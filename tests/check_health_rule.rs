@@ -181,6 +181,10 @@ impl Fixture {
         });
     }
 
+    fn work_is_done_of(&self, key: &str) {
+        self.change(|ledger, now| ledger.ack(&[key.to_string()], None, now));
+    }
+
     fn skips(&self, checks: &[&str]) {
         *self.unknown.borrow_mut() = checks.iter().map(|check| check.to_string()).collect();
     }
@@ -595,6 +599,22 @@ fn a_failure_while_the_clock_is_behind_does_not_bring_back_an_earlier_one() {
     fx.clock.now.set(NOW);
     fx.write(unclaimed(3, &[NOW - 2 * HOUR]));
     assert_ne!(fx.only().0, first);
+}
+
+#[test]
+fn work_found_after_a_recovery_counts_from_when_it_was_found() {
+    let fx = Fixture::new();
+    fx.round(&["old"]);
+    fx.hour_of_rounds(&["old"]);
+    fx.only();
+    fx.change(|ledger, now| ledger.claim(now));
+    assert!(fx.check().is_empty());
+    fx.wait(20 * MINUTE);
+    fx.round(&["old", "new"]);
+    let found = fx.clock.now();
+    fx.work_is_done_of("old");
+    fx.hour_of_rounds(&["new"]);
+    assert_eq!(fx.only().1["since"], found);
 }
 
 #[test]
