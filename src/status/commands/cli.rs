@@ -1,6 +1,7 @@
 use crate::ade::commands::place::{points_elsewhere, Place};
 use crate::shared::clock::SystemClock;
 use crate::shared::executable::{resolve_command, LookupError};
+use crate::shared::panic::hide_panic_messages;
 use crate::shared::store::AtelierHome;
 use crate::sources::orca::STATUS_CALL_LIMIT;
 use crate::status::commands::orca;
@@ -25,6 +26,7 @@ where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
+    hide_panic_messages();
     run(Cli::parse_from(argv))
 }
 

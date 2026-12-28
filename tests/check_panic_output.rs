@@ -63,11 +63,23 @@ fn a_command_that_reads_the_records_and_panics() {
 }
 
 #[test]
+#[ignore = "run by another test"]
+fn a_status_that_panics() {
+    assert_eq!(atelier::status::run_from(["status"]), 0);
+    assert!(catch_unwind(|| panic!("{TITLE}")).is_err());
+}
+
+#[test]
 fn a_panic_after_reading_the_records_keeps_their_text_back() {
-    let stderr = stderr_of("a_command_that_reads_the_records_and_panics");
-    assert!(!stderr.contains(TITLE), "{stderr}");
-    let place = "오류 위치: tests/check_panic_output.rs:";
-    assert!(stderr.contains(place), "{stderr}");
+    for name in [
+        "a_command_that_reads_the_records_and_panics",
+        "a_status_that_panics",
+    ] {
+        let stderr = stderr_of(name);
+        assert!(!stderr.contains(TITLE), "{stderr}");
+        let place = "오류 위치: tests/check_panic_output.rs:";
+        assert!(stderr.contains(place), "{stderr}");
+    }
 }
 
 #[test]
