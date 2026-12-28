@@ -459,6 +459,23 @@ fn a_ledger_in_another_form_is_told_with_the_record_that_is_wrong() {
 }
 
 #[test]
+fn a_long_name_in_the_ledger_is_cut_in_the_error() {
+    let long = format!("example-org/{}", "x".repeat(5000));
+    let cut = format!("`{}…`", &long[..100]);
+    for units in [
+        json!({&long: {"gen": "x"}}),
+        json!({&long: {}, long.to_uppercase(): {}}),
+        json!({APP: {"items": {&long: {}}}}),
+    ] {
+        let home = Home::with_config(json!({"schema": 1, "repos": [APP]}));
+        home.write_ledger(json!({"schema": 1, "scopes": {"new.issue": units}}));
+        let told = home.run(&["run", "intake"]).stderr;
+        assert!(told.contains(&cut), "{told}");
+        assert!(!told.contains(&long[..101]), "{told}");
+    }
+}
+
+#[test]
 fn a_ledger_that_cannot_be_written_is_not_no_change() {
     let home = Home::watching(&[APP]);
     fs::remove_file(home.at(".atelier/state/intake.json.atelier.lock")).unwrap();
@@ -873,6 +890,16 @@ fn the_field_that_is_wrong_is_named_without_its_value() {
             item("state", json!("SECRET")),
             format!("({of_app}`k`: `state`: "),
             "`pending`",
+        ),
+        (
+            item("state", json!(77)),
+            format!("({of_app}`k`: `state`: "),
+            "",
+        ),
+        (
+            item("state", json!(["SECRET"])),
+            format!("({of_app}`k`: `state`: "),
+            "",
         ),
         (
             item("tries", json!(7_777_777_777_u64)),
