@@ -435,6 +435,7 @@ fn what_cannot_be_removed_is_told_and_the_other_job_goes_on() {
         let parts = [
             "실패: atelier/intake",
             "auto-intake",
+            "Orca에서 직접 지우거나 끄세요",
             "지운 자동화: atelier/health",
         ];
         assert_says(&said, 1, &parts);

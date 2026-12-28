@@ -108,7 +108,7 @@ fn outcome(name: &str, outcome: &Outcome) -> String {
             orca_error(error)
         ),
         Outcome::NotRemoved { id, error } => format!(
-            "실패: {}: 지웠는지 확인하지 못했거나 지우지 못했습니다{}\n",
+            "실패: {}: 지웠는지 확인하지 못했거나 지우지 못했습니다{}\n  Orca에서 직접 지우거나 끄세요\n",
             with_id(name, id),
             because(error.as_ref())
         ),
