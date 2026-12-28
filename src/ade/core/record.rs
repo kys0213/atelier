@@ -1,8 +1,12 @@
 use crate::config::core::key::Job;
-use crate::sources::orca::{Automation, AutomationBot};
+use crate::sources::orca::Automation;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+
+/// Before each digest. Another way to make one, or other values in it, needs
+/// another version.
+const DIGEST_VERSION: &str = "v1:";
 
 /// Which automations this program registered. Fields and jobs this version does
 /// not know are kept.
@@ -32,6 +36,13 @@ pub struct Registration {
     /// Digests under the names of their fields. One that is missing or in
     /// another form is equal to none.
     written: Map<String, Value>,
+    /// Digests of texts that were sent, when nothing shows what became of them.
+    replacing: Map<String, Value>,
+    /// Since when it may be on without a record of a finished test.
+    arming_at: Option<u64>,
+    /// When the user was told that it may be off since `arming_at`.
+    told_at: Option<u64>,
+    /// Since when it is on after a test.
     armed_at: Option<u64>,
 }
 
@@ -42,6 +53,12 @@ struct RawEntry {
     id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     written: Option<Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    replacing: Map<String, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    arming_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    told_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     armed_at: Option<u64>,
     #[serde(flatten)]
@@ -52,12 +69,16 @@ impl TryFrom<RawEntry> for Entry {
     type Error = &'static str;
 
     fn try_from(raw: RawEntry) -> Result<Self, Self::Error> {
-        let registration = match (raw.id, raw.written, raw.armed_at) {
-            (None, None, None) => None,
-            (Some(id), written, armed_at) if !id.is_empty() => Some(Registration {
+        let times = [raw.arming_at, raw.told_at, raw.armed_at];
+        let registration = match raw.id {
+            None if raw.written.is_none() && raw.replacing.is_empty() && times == [None; 3] => None,
+            Some(id) if !id.is_empty() => Some(Registration {
                 id,
-                written: written.unwrap_or_default(),
-                armed_at,
+                written: raw.written.unwrap_or_default(),
+                replacing: raw.replacing,
+                arming_at: raw.arming_at,
+                told_at: raw.told_at,
+                armed_at: raw.armed_at,
             }),
             _ => return Err("a registration without an ID"),
         };
@@ -75,12 +96,18 @@ impl From<Entry> for RawEntry {
             claimed_at: entry.claimed_at,
             id: None,
             written: None,
+            replacing: Map::new(),
+            arming_at: None,
+            told_at: None,
             armed_at: None,
             extra: entry.extra,
         };
         if let Some(registration) = entry.registration {
             raw.id = Some(registration.id);
             raw.written = Some(registration.written);
+            raw.replacing = registration.replacing;
+            raw.arming_at = registration.arming_at;
+            raw.told_at = registration.told_at;
             raw.armed_at = registration.armed_at;
         }
         raw
@@ -157,15 +184,29 @@ impl Entry {
         self.registration.as_mut()
     }
 
-    /// `stored` is what the list shows, not what was sent.
+    /// `stored` is what the list shows right after this program created it, not
+    /// what was sent.
     pub fn register(&mut self, stored: &Automation) {
+        self.know(stored, &Field::ALL);
+    }
+
+    /// `stored` was found with the texts of this program after it may have been
+    /// changed, so nothing shows who chose the rest.
+    pub fn adopt(&mut self, stored: &Automation) {
+        self.know(stored, &[Field::Prompt, Field::Precheck]);
+    }
+
+    fn know(&mut self, stored: &Automation, written: &[Field]) {
         let mut registration = Registration {
             id: stored.id.clone(),
             written: Map::new(),
+            replacing: Map::new(),
+            arming_at: None,
+            told_at: None,
             armed_at: None,
         };
-        for field in Field::ALL {
-            registration.record(field, stored);
+        for field in written {
+            registration.record(*field, stored);
         }
         self.registration = Some(registration);
     }
@@ -180,8 +221,54 @@ impl Registration {
         self.armed_at.is_some()
     }
 
+    /// Whether it may have been turned on without a record of it.
+    pub fn is_arming(&self) -> bool {
+        self.arming_at.is_some() && !self.is_armed()
+    }
+
+    /// Whether the user decides about a start that nothing shows the end of.
+    pub fn is_left_to_user(&self) -> bool {
+        self.is_arming() && self.told_at.is_some()
+    }
+
+    /// Before it is turned on, or tested while it is on.
+    pub fn begin_arming(&mut self, at: u64) {
+        self.arming_at = Some(at);
+        self.told_at = None;
+    }
+
     pub fn arm(&mut self, at: u64) {
+        self.disarm();
         self.armed_at = Some(at);
+    }
+
+    /// The user knows that it may be off, and decides about that from now on.
+    pub fn leave_to_user(&mut self, at: u64) {
+        if self.is_arming() {
+            self.told_at = Some(at);
+        }
+    }
+
+    /// Lets a later install arm it again.
+    pub fn disarm(&mut self) {
+        self.arming_at = None;
+        self.told_at = None;
+        self.armed_at = None;
+    }
+
+    pub fn is_replacing(&self, field: Field) -> bool {
+        self.replacing.contains_key(field.name())
+    }
+
+    /// Before `sent` is written.
+    pub fn begin_replacing(&mut self, field: Field, sent: &Automation) {
+        let digest = Value::String(field.digest(sent));
+        self.replacing.insert(field.name().to_string(), digest);
+    }
+
+    /// What is stored now is not from the text that was being written.
+    pub fn end_replacing(&mut self, field: Field) {
+        self.replacing.shift_remove(field.name());
     }
 
     /// Only for a field that this program has just written: recording one that
@@ -189,17 +276,32 @@ impl Registration {
     pub fn record(&mut self, field: Field, stored: &Automation) {
         let digest = Value::String(field.digest(stored));
         self.written.insert(field.name().to_string(), digest);
+        self.end_replacing(field);
     }
 
-    /// The fields that no longer hold what was recorded.
+    /// Whether nothing but this program wrote what is stored.
+    pub fn is_untouched(&self, stored: &Automation) -> bool {
+        Field::ALL.iter().all(|field| self.holds(*field, stored))
+    }
+
+    /// The fields that no longer hold what this program wrote. One without a
+    /// digest of a known version is not among them, but keeps the automation
+    /// from being untouched.
     pub fn changed(&self, stored: &Automation) -> Vec<Field> {
-        let fields = Field::ALL.into_iter();
-        fields.filter(|field| !self.holds(*field, stored)).collect()
+        let is_known = |field: &Field| {
+            let digest = self.written.get(field.name());
+            let digest = digest.and_then(Value::as_str);
+            digest.is_some_and(|digest| digest.starts_with(DIGEST_VERSION))
+        };
+        let known = Field::ALL.into_iter().filter(is_known);
+        known.filter(|field| !self.holds(*field, stored)).collect()
     }
 
     pub fn holds(&self, field: Field, stored: &Automation) -> bool {
-        let written = self.written.get(field.name()).and_then(Value::as_str);
-        written == Some(&field.digest(stored))
+        let digest = field.digest(stored);
+        let ours = [&self.written, &self.replacing].into_iter();
+        ours.filter_map(|digests| digests.get(field.name())?.as_str())
+            .any(|own| own == digest)
     }
 }
 
@@ -212,16 +314,19 @@ pub enum Field {
     Schedule,
     Bot,
     Model,
+    /// Every value that has no field of its own.
+    Others,
 }
 
 impl Field {
-    pub const ALL: [Field; 6] = [
+    pub const ALL: [Field; 7] = [
         Field::Name,
         Field::Prompt,
         Field::Precheck,
         Field::Schedule,
         Field::Bot,
         Field::Model,
+        Field::Others,
     ];
 
     pub fn name(self) -> &'static str {
@@ -232,23 +337,38 @@ impl Field {
             Field::Schedule => "schedule",
             Field::Bot => "bot",
             Field::Model => "model",
+            Field::Others => "others",
         }
+    }
+
+    pub fn is_same(self, one: &Automation, other: &Automation) -> bool {
+        self.digest(one) == self.digest(other)
     }
 
     fn digest(self, stored: &Automation) -> String {
         let bot = stored.bot.as_ref();
+        let precheck = stored.precheck.as_ref();
         let value = match self {
-            Field::Name => json!(stored.name),
-            Field::Prompt => json!(stored.prompt),
-            Field::Precheck => json!(stored.precheck.as_ref().map(|precheck| json!({
-                "command": precheck.command,
-                "timeoutSeconds": precheck.timeout_seconds,
-            }))),
-            Field::Schedule => json!(stored.rrule),
-            Field::Bot => json!(bot.map(|bot| &bot.id)),
-            Field::Model => json!(bot.and_then(|bot: &AutomationBot| bot.agent_setup.as_ref())),
+            Field::Name => Some(json!(stored.name)),
+            Field::Prompt => Some(json!(stored.prompt)),
+            Field::Precheck => precheck.map(|precheck| {
+                json!({
+                    "command": precheck.command,
+                    "timeoutSeconds": precheck.timeout_seconds,
+                })
+            }),
+            Field::Schedule => stored.rrule.as_ref().map(|rrule| json!(rrule)),
+            Field::Bot => bot.map(|bot| json!(bot.id)),
+            Field::Model => bot.and_then(|bot| bot.agent_setup.clone()),
+            Field::Others => Some(json!({
+                "automation": stored.others,
+                "bot": bot.map(|bot| &bot.others),
+                "precheck": precheck.map(|precheck| &precheck.others),
+            })),
         };
-        format!("{:x}", Sha256::digest(with_sorted_keys(value).to_string()))
+        let text = value.map(|value| with_sorted_keys(value).to_string());
+        let digest = Sha256::digest(text.unwrap_or_default());
+        format!("{DIGEST_VERSION}{digest:x}")
     }
 }
 

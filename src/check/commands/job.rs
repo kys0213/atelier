@@ -1,5 +1,5 @@
 use super::hints::Lack;
-use crate::check::core::engine::ScopeId;
+use crate::check::core::engine::{Ledger, ScopeId};
 use crate::check::core::rules::health_check::{HealthCheck, WatchedJob, WatchedUnit};
 use crate::check::core::rules::new_issue::NewIssue;
 use crate::check::core::rules::CheckRule;
@@ -11,8 +11,6 @@ use crate::config::core::settings::{Settings, SCHEMA as CONFIG_SCHEMA};
 use crate::shared::store::{AtelierHome, Document};
 use crate::sources::gh::Gh;
 use std::ffi::OsString;
-
-const LEDGER_SCHEMA: u64 = 1;
 
 /// A job as the settings describe it.
 pub struct JobChecks {
@@ -66,7 +64,7 @@ impl JobChecks {
         });
         Ok(JobChecks {
             job,
-            ledger: ledger(&home, job),
+            ledger: Ledger::file(&home, job),
             rules,
             skipped_checks: settings.skipped_checks(job),
             lacking: lacking.collect(),
@@ -83,10 +81,6 @@ pub fn parse_job(name: &str) -> Result<Job, String> {
     })
 }
 
-fn ledger(home: &AtelierHome, job: Job) -> Document {
-    home.document(&format!("state/{}.json", job.name()), LEDGER_SCHEMA)
-}
-
 /// Of the job that does the watching, only the settings are watched.
 fn health_check(settings: &Settings, home: &AtelierHome) -> Box<dyn CheckRule> {
     let watched = |job| {
@@ -101,7 +95,7 @@ fn health_check(settings: &Settings, home: &AtelierHome) -> Box<dyn CheckRule> {
         };
         WatchedJob {
             job,
-            ledger: (!watches).then(|| ledger(home, job)),
+            ledger: (!watches).then(|| Ledger::file(home, job)),
             units: rules.into_iter().flat_map(units).collect(),
             skipped_checks: settings.skipped_checks(job),
         }

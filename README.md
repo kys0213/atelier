@@ -55,6 +55,7 @@ macOS arm64 와 Linux x86_64 에서 `~/.local/bin/atelier` 에 설치해요. 브
 
 - **proxy**: `install.sh` 는 `~/.curlrc` 를 읽지 않아요. proxy 는 `HTTPS_PROXY` 환경 변수로 지정하세요.
 - **파일 잠금을 지원하지 않는 파일 시스템**: 일부 네트워크 드라이브처럼 잠글 수 없는 곳에 홈 폴더가 있으면 `atelier config set` 처럼 `~/.atelier` 에 쓰는 명령이 저장하지 않고 오류로 끝나요.
+- **Orca 자동화 (선택)**: Orca 를 쓰면 `atelier ade plugin install --orca` 로 새 이슈와 점검 고장을 확인하는 자동화 두 개를 등록할 수 있어요. 바꿀 것을 보여 주고 확인받은 뒤에 등록해요. 1.0.0-rc.1 에는 이 명령이 없고 그다음 버전부터 있어요. 실제 Orca 에서는 아직 확인하지 않았어요.
 - **옛 플러그인 확인**: `atelier status` 가 갱신할 플러그인과 명령을 보여 줘요.
   - `claude` 를 감싼 스크립트가 터미널(`/dev/tty`)에서 입력을 읽거나 `stty` 로 터미널 설정을 바꾸면 5초 뒤에 "확인하지 못했습니다"가 나와요. 종료 코드는 0 이에요. 그 스크립트에서 `claude plugin list --json` 은 터미널을 쓰지 않고 바로 실행하게 하세요.
 

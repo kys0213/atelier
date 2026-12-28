@@ -56,7 +56,7 @@ pub enum Install<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Continue<'a> {
     pub automation: &'a Automation,
-    /// It is not in the record yet, and every field has to be recorded.
+    /// It is not in the record yet.
     pub adopted: bool,
     pub prompt: TextStep,
     pub precheck: TextStep,
@@ -67,22 +67,32 @@ pub struct Continue<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextStep {
     Keep,
-    /// It is the current text, but another one is recorded.
+    /// It is the current text, but the record does not say so.
     Record,
     Replace,
     /// The user changed it.
     Edited,
+    /// It is neither the text before nor the one that was being written when an
+    /// install was cut. Orca or the user changed it.
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Next {
     /// Take the baseline, try it, turn it on and record that.
     Arm,
-    /// It is on, and only the record does not say so.
-    RecordArmed,
+    /// It is on, but nothing shows that it was tried. Take the baseline, try it
+    /// and record that.
+    Try,
     LeaveOn,
     /// The user turned it off.
     LeaveOff,
+    /// It is off, and the user was told so after `LeaveCut` or a start without
+    /// an answer. Nothing shows whether the user turned it off since.
+    LeaveTold,
+    /// It is off after an install that was turning it on was cut. The user may
+    /// have turned it off since.
+    LeaveCut,
     /// Leave it off although it was never on.
     Hold(Hold),
 }
@@ -90,6 +100,8 @@ pub enum Next {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hold {
     TextEdited,
+    /// Turn it off if it is on, for `TextStep::Unknown`.
+    TextUnknown,
     /// Orca stored another text than it was sent.
     StoredDifferently,
     OtherBot,
@@ -151,17 +163,37 @@ pub fn install<'a>(
     }
 }
 
+/// The other automations that carry the mark of a job whose own one is known.
+/// The user made them.
+pub fn copies<'a>(job: Job, record: &RecordFile, listed: &'a [Automation]) -> Vec<&'a Automation> {
+    let RecordFile::Read(record) = record else {
+        return Vec::new();
+    };
+    let Some(own) = record.entry(job).and_then(|entry| entry.registration()) else {
+        return Vec::new();
+    };
+    let others = listed.iter().filter(|found| found.id != own.id());
+    others
+        .filter(|found| is_marked(&found.prompt, job))
+        .collect()
+}
+
 fn go_on<'a>(
     job: Job,
     automation: &'a Automation,
     registration: &Registration,
     chosen: Option<&str>,
 ) -> Continue<'a> {
-    let step = |field, difference| match (difference, registration.holds(field, automation)) {
-        (Difference::Changed, true) => TextStep::Replace,
-        (Difference::Changed, false) => TextStep::Edited,
-        (_, true) => TextStep::Keep,
-        (_, false) => TextStep::Record,
+    let step = |field, difference| {
+        let holds = registration.holds(field, automation);
+        let replacing = registration.is_replacing(field);
+        match (difference, holds, replacing) {
+            (Difference::Changed, true, _) => TextStep::Replace,
+            (Difference::Changed, false, true) => TextStep::Unknown,
+            (Difference::Changed, false, false) => TextStep::Edited,
+            (_, true, false) => TextStep::Keep,
+            (_, _, _) => TextStep::Record,
+        }
     };
     let texts = texts(job);
     let prompt = step(Field::Prompt, texts.prompt_difference(&automation.prompt));
@@ -170,9 +202,13 @@ fn go_on<'a>(
         texts.precheck_difference(automation.precheck.as_ref()),
     );
     let edited = [prompt, precheck].contains(&TextStep::Edited);
+    let unknown = [prompt, precheck].contains(&TextStep::Unknown);
     let next = match (registration.is_armed(), automation.enabled) {
+        _ if unknown => Next::Hold(Hold::TextUnknown),
         (true, true) => Next::LeaveOn,
         (true, false) => Next::LeaveOff,
+        (false, false) if registration.is_left_to_user() => Next::LeaveTold,
+        (false, false) if registration.is_arming() => Next::LeaveCut,
         (false, false) if edited => Next::Hold(Hold::TextEdited),
         (false, _) => first_arming(automation, chosen),
     };
@@ -187,7 +223,7 @@ fn go_on<'a>(
 
 fn first_arming(automation: &Automation, chosen: Option<&str>) -> Next {
     if automation.enabled {
-        Next::RecordArmed
+        Next::Try
     } else if belongs_to(automation, chosen) {
         Next::Arm
     } else {
@@ -278,7 +314,7 @@ pub enum UninstallStep {
 /// Why an automation is not removed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Why {
-    /// Nothing shows what this program wrote.
+    /// The record does not show whether the user changed it.
     Unrecorded,
     Changed(Vec<Field>),
 }
@@ -293,10 +329,11 @@ pub fn uninstall(job: Job, record: &RecordFile, listed: &[Automation]) -> Uninst
     let step = match entry.and_then(|entry| entry.registration()) {
         Some(registration) => match with_id(listed, registration.id()) {
             None => UninstallStep::Nothing,
+            Some(automation) if registration.is_untouched(automation) => UninstallStep::Remove {
+                id: automation.id.clone(),
+            },
             Some(automation) => match registration.changed(automation) {
-                changed if changed.is_empty() => UninstallStep::Remove {
-                    id: automation.id.clone(),
-                },
+                changed if changed.is_empty() => keep_off(automation, Why::Unrecorded),
                 changed => keep_off(automation, Why::Changed(changed)),
             },
         },

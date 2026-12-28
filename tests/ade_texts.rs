@@ -148,6 +148,7 @@ fn only_blanks_at_the_end_of_a_check_may_differ() {
             texts.precheck_difference(Some(&Precheck {
                 command,
                 timeout_seconds,
+                others: Default::default(),
             }))
         };
         for (stored, expected) in [

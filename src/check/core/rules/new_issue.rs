@@ -1,5 +1,5 @@
 use super::{item_key, Age, CheckRule, ScanContext, Seen};
-use crate::check::core::engine::{Code, Failure, Found, Scan};
+use crate::check::core::engine::{Code, Failure, Found, Ledger, Scan, ScopeId};
 use crate::config::core::checks::Rule;
 use crate::shared::text::cut;
 use crate::sources::gh::{Gh, Issue, NEWEST};
@@ -141,6 +141,12 @@ pub fn age(facts: &Map<String, Value>) -> Age {
 fn number(facts: &Map<String, Value>) -> Option<u64> {
     let (_, number) = facts.get("url")?.as_str()?.rsplit_once('/')?;
     number.parse().ok()
+}
+
+/// Whether a scan of the repo has a number to start from.
+pub fn has_baseline(ledger: &Ledger, repo: &str) -> bool {
+    let memo = ledger.marked(&ScopeId::new(Rule::NewIssue, repo));
+    memo.is_some_and(|memo| floor(memo).is_some())
 }
 
 /// Older issues than the ones in `newest` can be open too.

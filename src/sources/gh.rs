@@ -2,7 +2,7 @@
 
 use crate::shared::clock::Deadline;
 use crate::shared::exec::{self, Finished, Stopped};
-use crate::shared::executable::{resolve_command, LookupError};
+use crate::shared::executable::{resolve_command, LookupError, ResolvedCommand};
 use serde::Deserialize;
 use std::cmp::Reverse;
 use std::ffi::OsString;
@@ -104,6 +104,26 @@ impl Gh {
         self.list(repo, "all", NEWEST, deadline)
     }
 
+    /// The account that `gh` uses for github.com. A token in the environment
+    /// comes before the account that is logged in.
+    pub fn login(&self, deadline: &Deadline) -> Result<String, GhError> {
+        let mut command = self.command()?;
+        command.args(["api", "--hostname=github.com", "--jq=.login", "user"]);
+        let stdout = self.ask(command, deadline)?;
+        let login = String::from_utf8(stdout).unwrap_or_default();
+        let login = login.trim_end();
+        let known = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+        if login.is_empty() || login.starts_with('-') || !login.chars().all(known) {
+            return Err(GhError::UnexpectedFormat);
+        }
+        Ok(login.to_string())
+    }
+
+    /// The path of the program that the other calls start.
+    pub fn program(&self) -> Result<PathBuf, GhError> {
+        self.resolve().map(|resolved| resolved.program)
+    }
+
     fn list(
         &self,
         repo: &str,
@@ -112,14 +132,20 @@ impl Gh {
         deadline: &Deadline,
     ) -> Result<Vec<Issue>, GhError> {
         let mut command = self.command()?;
-        let program = PathBuf::from(command.get_program());
         command.args(["issue", "list"]).args([
             format!("--repo=github.com/{repo}"),
             format!("--state={state}"),
             format!("--limit={limit}"),
             format!("--json={FIELDS}"),
         ]);
+        let stdout = self.ask(command, deadline)?;
+        parse(&stdout, repo, limit).ok_or(GhError::UnexpectedFormat)
+    }
+
+    /// What `gh` printed when it succeeded.
+    fn ask(&self, mut command: Command, deadline: &Deadline) -> Result<Vec<u8>, GhError> {
         let remaining = deadline.remaining().ok_or(GhError::BudgetExhausted)?;
+        let program = PathBuf::from(command.get_program());
         let finished =
             exec::run(&mut command, &self.folder, call_limit(remaining)).map_err(|stopped| {
                 match stopped {
@@ -138,7 +164,7 @@ impl Gh {
                 code: Some(0),
                 stdout,
                 ..
-            } => parse(&stdout, repo, limit).ok_or(GhError::UnexpectedFormat),
+            } => Ok(stdout),
             Finished {
                 code: Some(SHELL_CANNOT_EXECUTE | SHELL_FINDS_NO_COMMAND),
                 ..
@@ -147,13 +173,16 @@ impl Gh {
         }
     }
 
-    fn command(&self) -> Result<Command, GhError> {
+    fn resolve(&self) -> Result<ResolvedCommand, GhError> {
         let name = self.configured.as_deref().unwrap_or("gh");
-        let resolved =
-            resolve_command(name, self.path.as_deref()).map_err(|error| match error {
-                LookupError::NoAbsoluteEntry => GhError::PathUnusable,
-                LookupError::NotFound => GhError::NotFound,
-            })?;
+        resolve_command(name, self.path.as_deref()).map_err(|error| match error {
+            LookupError::NoAbsoluteEntry => GhError::PathUnusable,
+            LookupError::NotFound => GhError::NotFound,
+        })
+    }
+
+    fn command(&self) -> Result<Command, GhError> {
+        let resolved = self.resolve()?;
         let mut command = Command::new(resolved.program);
         command.current_dir(&self.folder).env("PATH", resolved.path);
         for name in [

@@ -1,7 +1,7 @@
 //! Files under `~/.atelier` with private permissions: JSON documents, replaced
 //! atomically with a lock held across each read-change-write, and stamps.
 
-use crate::shared::text::without_value;
+use crate::shared::text::{cut, without_value};
 use serde::de::{Deserialize, Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -147,12 +147,27 @@ impl AtelierHome {
         }
     }
 
+    /// Held until it is dropped or the process ends. It is apart from the locks
+    /// of the documents.
+    pub fn lock(&self, name: &str, wait: Duration) -> Result<Lock, StoreError> {
+        prepare_folder(&self.folder).map_err(io_error(&self.folder))?;
+        let path = self.folder.join(format!("{name}.lock"));
+        let file = lock_file(path, Instant::now() + wait)?;
+        Ok(Lock { _file: file })
+    }
+
     pub fn stamp(&self, folder: &str, name: &str) -> Stamp {
         Stamp {
             folder: self.folder.clone(),
             path: self.folder.join(folder).join(name),
         }
     }
+}
+
+#[must_use]
+#[derive(Debug)]
+pub struct Lock {
+    _file: File,
 }
 
 /// An empty file that records a time as its modification time.
@@ -324,6 +339,8 @@ fn prepare_folder(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
+const MAX_KEY_SHOWN: usize = 100;
+
 /// Fails when an object has a key twice: `Map` keeps only the last one.
 pub fn check_unique_keys(content: &[u8]) -> serde_json::Result<()> {
     serde_json::from_slice::<UniqueKeys>(content).map(|_| ())
@@ -376,7 +393,8 @@ impl<'de> Visitor<'de> for UniqueKeys {
         while let Some(key) = entries.next_key::<String>()? {
             if keys.contains(&key) {
                 return Err(A::Error::custom(format_args!(
-                    "객체 하나에 같은 key가 두 번 이상 있습니다: {key:?}"
+                    "객체 하나에 같은 key가 두 번 이상 있습니다: {:?}",
+                    cut(&key, MAX_KEY_SHOWN).unwrap_or(&key)
                 )));
             }
             keys.insert(key);
@@ -429,7 +447,10 @@ fn lock_target(
 /// The lock lasts as long as the returned file is open. The lock file stays
 /// behind: deleting it would let two processes lock different inodes.
 fn lock(target: &Path, deadline: Instant) -> Result<File, StoreError> {
-    let path = own_file(target, "lock");
+    lock_file(own_file(target, "lock"), deadline)
+}
+
+fn lock_file(path: PathBuf, deadline: Instant) -> Result<File, StoreError> {
     let file = OpenOptions::new()
         .write(true)
         .create(true)

@@ -164,6 +164,15 @@ fn unusable_files_are_told_apart_and_never_written() {
 }
 
 #[test]
+fn a_long_key_written_twice_is_cut_in_the_error() {
+    let long = "x".repeat(5000);
+    let fx = Fixture::with_file(&format!(r#"{{"schema":1,"{long}":1,"{long}":2}}"#));
+    let shown = fx.document().read().unwrap_err().to_string();
+    assert!(shown.contains(&long[..100]), "{shown}");
+    assert!(!shown.contains(&long[..101]), "{shown}");
+}
+
+#[test]
 fn a_key_written_twice_in_one_object_is_refused_by_name() {
     for (content, key) in [
         (r#"{"schema":1,"a":"secret-1","a":"secret-2"}"#, "a"),

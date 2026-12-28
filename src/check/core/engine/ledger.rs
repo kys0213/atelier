@@ -1,11 +1,15 @@
 use super::code::Class;
 use crate::check::core::rules;
 use crate::config::core::checks::Rule;
+use crate::config::core::key::Job;
+use crate::shared::store::{AtelierHome, Document};
 use crate::shared::text::{cut, without_value};
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+
+const SCHEMA: u64 = 1;
 
 /// What one job has found and handed out. Fields this version does not know
 /// are kept in every record's `extra`.
@@ -395,6 +399,16 @@ fn to_json(record: &impl Serialize) -> Value {
 }
 
 impl Ledger {
+    pub fn file(home: &AtelierHome, job: Job) -> Document {
+        home.document(&format!("state/{}.json", job.name()), SCHEMA)
+    }
+
+    /// The memo of a scope that has a baseline.
+    pub fn marked(&self, id: &ScopeId) -> Option<Option<&Value>> {
+        let scope = self.scopes.known.get(id)?;
+        scope.baseline.as_ref().map(|_| scope.memo.as_ref())
+    }
+
     /// Times later than `now` are read as `now`, so that a clock set back
     /// cannot leave an item that never expires.
     pub fn from_document(document: Map<String, Value>, now: u64) -> Result<Self, String> {

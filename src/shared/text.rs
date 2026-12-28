@@ -55,6 +55,10 @@ pub fn cut(text: &str, limit: usize) -> Option<&str> {
     text.char_indices().nth(limit).map(|(end, _)| &text[..end])
 }
 
+pub fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
 /// How an error of serde begins, and what comes before the value it did not
 /// expect.
 const UNEXPECTED: [(&str, &str); 3] = [

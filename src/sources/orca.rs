@@ -3,8 +3,8 @@
 use crate::shared::exec::{self, Stopped};
 use crate::shared::executable::{resolve_command, LookupError, ResolvedCommand};
 use serde::de::DeserializeOwned;
-use serde::Deserialize;
-use serde_json::Value;
+use serde::{Deserialize, Deserializer};
+use serde_json::{Map, Value};
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::PathBuf;
@@ -43,7 +43,8 @@ pub struct Refusal {
 pub struct Runtime {
     pub app_running: bool,
     pub reachable: bool,
-    pub app_version: String,
+    /// Orca leaves it out when it is off, and may do so when it is on.
+    pub app_version: Option<String>,
 }
 
 /// `name` is text that the user wrote.
@@ -52,9 +53,33 @@ pub struct Bot {
     pub id: String,
     pub name: String,
     pub paused: bool,
+    /// The other computer that it is on. `None` for a bot of this one.
+    pub server: Option<Value>,
 }
 
+/// The values that Orca sets, and that a user cannot change for an automation
+/// of a bot, as its source at 1.4.324 shows. Another one that it changes looks
+/// like a change by the user.
+const SET_BY_ORCA: [&str; 13] = [
+    "lastRunAt",
+    "nextRunAt",
+    "updatedAt",
+    "agentId",
+    "launchSetup",
+    "workspaceId",
+    "runContext",
+    "sourceContext",
+    "executionTargetType",
+    "executionTargetId",
+    "executionTargetGeneration",
+    "schedulerOwner",
+    "createdBy",
+];
+/// The same for what is inside `bot`.
+const SET_BY_ORCA_IN_BOT: [&str; 1] = ["home"];
+
 /// The values as Orca stores them, which can differ from the ones it was given.
+/// `others` holds the ones without a field here.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Automation {
     pub id: String,
@@ -64,6 +89,32 @@ pub struct Automation {
     pub rrule: Option<String>,
     pub enabled: bool,
     pub bot: Option<AutomationBot>,
+    /// Without [`SET_BY_ORCA`].
+    #[serde(flatten, deserialize_with = "read_others")]
+    pub others: Map<String, Value>,
+}
+
+fn read_others<'de, D: Deserializer<'de>>(others: D) -> Result<Map<String, Value>, D::Error> {
+    read_without(&SET_BY_ORCA, others)
+}
+
+fn read_others_of_bot<'de, D: Deserializer<'de>>(
+    others: D,
+) -> Result<Map<String, Value>, D::Error> {
+    read_without(&SET_BY_ORCA_IN_BOT, others)
+}
+
+fn read_without<'de, D: Deserializer<'de>>(
+    names: &[&str],
+    others: D,
+) -> Result<Map<String, Value>, D::Error> {
+    let mut others = Map::deserialize(others)?;
+    others.retain(|name, _| !names.contains(&name.as_str()));
+    Ok(others)
+}
+
+fn read_present<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(value).map(Some)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -71,15 +122,20 @@ pub struct Precheck {
     pub command: String,
     #[serde(rename = "timeoutSeconds")]
     pub timeout_seconds: u64,
+    #[serde(flatten)]
+    pub others: Map<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct AutomationBot {
     #[serde(rename = "botId")]
     pub id: String,
-    /// Agent, model and effort. `None` follows the bot.
-    #[serde(rename = "agentSetup")]
+    /// Agent, model and effort. `None` when it is missing, which follows the bot.
+    #[serde(rename = "agentSetup", default, deserialize_with = "read_present")]
     pub agent_setup: Option<Value>,
+    /// Without [`SET_BY_ORCA_IN_BOT`].
+    #[serde(flatten, deserialize_with = "read_others_of_bot")]
+    pub others: Map<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -94,7 +150,7 @@ pub struct NewAutomation<'a> {
     pub name: &'a str,
     pub schedule: &'a str,
     pub prompt: &'a str,
-    /// The name of the bot; Orca takes no ID here.
+    /// The ID of the bot. Orca also takes a name, and looks for an ID first.
     pub bot: &'a str,
     pub precheck: &'a str,
 }
@@ -223,7 +279,7 @@ struct RawApp {
 #[serde(rename_all = "camelCase")]
 struct RawRuntime {
     reachable: bool,
-    app_version: String,
+    app_version: Option<String>,
 }
 
 #[derive(Deserialize)]
