@@ -260,3 +260,37 @@ fn work_that_is_dropped_with_its_repo_is_told() {
     let told = ["설정에서 빠져", APP, "대기 1건"];
     assert_ends(&install(&ade, &["--yes"]), 0, &told);
 }
+
+#[test]
+fn a_check_that_this_version_does_not_know_keeps_a_new_automation_off() {
+    let ade = Ade::new();
+    let with_checks = |config: &mut Value, checks: Value| {
+        config["jobs"] = json!({"intake": {"checks": checks}});
+        ade.0.configure(&*config);
+    };
+    let mut config = json!({"schema": 1});
+    with_checks(&mut config, json!(["new", "new.discord"]));
+    let ended = install(&ade, &["--repo", APP, "--yes"]);
+    let told = [
+        "시험이 실패했습니다",
+        "종료 코드 3",
+        "모르는 점검이라 건너뜁니다: \"new.discord\"",
+        "atelier를 업데이트하세요",
+        "atelier/intake: 꺼짐",
+        "atelier/health: 켜짐",
+    ];
+    assert_ends(&ended, 1, &told);
+    let is_on = |name: &str| {
+        let automations = ade.automations();
+        let mut found = automations.iter().filter(|it| it["name"] == name);
+        found.next().unwrap()["enabled"].clone()
+    };
+    assert_eq!(is_on("atelier/intake"), false);
+
+    let config = fs::read(ade.at(".atelier/config.json")).unwrap();
+    let mut config: Value = serde_json::from_slice(&config).unwrap();
+    with_checks(&mut config, json!(["new"]));
+    assert_ends(&install(&ade, &["--yes"]), 0, &["atelier/intake: 켜짐"]);
+    assert_eq!(is_on("atelier/intake"), true);
+    assert_eq!(ade.automations().len(), 2);
+}
