@@ -65,13 +65,13 @@ impl<'w> Workspace<'w> {
                 .into_iter()
                 .filter(|dir| dir != Group::Base.name())
                 .map(|dir| {
-                    if apps.contains(&dir) {
-                        Group::App(dir)
-                    } else {
-                        Group::Lang(dir)
-                    }
+                    let app = Group::App(dir.clone());
+                    let is_app = apps.contains(&dir)
+                        && !rule_files(deps, &paths.source_dir(&app))?
+                            .is_disjoint(&rule_files(deps, &paths.install_dir(&app))?);
+                    Ok(if is_app { app } else { Group::Lang(dir) })
                 })
-                .collect(),
+                .collect::<Result<_, String>>()?,
         };
         Ok(Workspace {
             deps,
