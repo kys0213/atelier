@@ -234,6 +234,27 @@ fn what_is_left_of_a_registration_has_a_next_step() {
 }
 
 #[test]
+fn a_value_that_the_record_does_not_know_is_not_called_changed() {
+    let mut record = claimed(INTAKE);
+    let entry = record.entry_mut(INTAKE).unwrap();
+    entry.adopt(&stored(INTAKE));
+    entry.registration_mut().unwrap().arm(AT);
+    let zone = |automation: Automation| {
+        let mut automation = on(automation);
+        let others = &mut automation.others;
+        others.insert("timezone".to_string(), json!("UTC"));
+        automation
+    };
+    let world = with(record, Some(zone(stored(INTAKE))));
+    let shown = assert_shows(&world, &["atelier/intake: 켜짐", "할 일 없음"]);
+    assert!(!shown.contains("직접 고친 값"), "{shown}");
+
+    let known = armed(INTAKE, &stored(INTAKE));
+    let world = with(known, Some(zone(stored(INTAKE))));
+    assert_shows(&world, &["직접 고친 값: 그 밖의 설정", "할 일 없음"]);
+}
+
+#[test]
 fn automations_that_stop_an_install_are_told() {
     let world = with(claimed(INTAKE), Some(stored(INTAKE)));
     let twin = Automation {

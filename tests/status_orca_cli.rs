@@ -141,6 +141,13 @@ fn another_computer_is_ignored_and_told() {
 #[test]
 fn a_missing_orca_or_home_does_not_hide_the_rest() {
     let ade = registered();
+    fs::write(ade.at("bin/orca.off"), "").unwrap();
+    let off = ade.run(&mut status(&ade));
+    assert_reports(
+        &off,
+        &["할 일: Orca가 실행 중이 아닙니다", "확인 · 변화 없음"],
+    );
+    fs::remove_file(ade.at("bin/orca.off")).unwrap();
     let mut config: Value =
         serde_json::from_slice(&fs::read(ade.at(".atelier/config.json")).unwrap()).unwrap();
     config["paths"]["orca"] = json!(ade.at("missing/orca"));
