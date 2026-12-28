@@ -154,7 +154,7 @@ fn a_missing_orca_or_home_does_not_hide_the_rest() {
     ade.0.configure(config);
     assert_reports(
         &ade.run(&mut status(&ade)),
-        &["paths.orca", "확인 · 변화 없음"],
+        &["paths.orca", "찾아본 곳", "확인 · 변화 없음"],
     );
     for home in ["", "relative"] {
         let ended = ade.run(status(&ade).env("HOME", home));

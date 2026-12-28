@@ -184,6 +184,10 @@ fn preview(job: Job) -> String {
 fn tell(note: &Note, id: &str, told: &mut Told) {
     match note {
         Note::TurnedOff => told.notice(format!("Orca에서 끈 자동화입니다. {}", turn_on(id))),
+        Note::LeftOff => told.notice(format!(
+            "켜다가 멈췄거나 Orca에서 끈 자동화입니다. {}",
+            turn_on(id)
+        )),
         Note::Changed(fields) => told.notice(format!(
             "{}. `install`은 고친 값을 바꾸지 않습니다. 새로 만들려면 `atelier ade plugin uninstall --orca`를 실행하고 Orca에서 지운 뒤 `{INSTALL}`를 실행하세요",
             changed(fields)

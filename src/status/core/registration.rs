@@ -102,6 +102,8 @@ pub enum State {
 pub enum Note {
     /// The user turned it off.
     TurnedOff,
+    /// It is off, and nothing tells whether an install or the user left it so.
+    LeftOff,
     /// The user changed these values.
     Changed(Vec<Field>),
     /// A text of an older version is left.
@@ -150,7 +152,9 @@ impl State {
     pub fn is_watched(&self) -> bool {
         match self {
             State::NotRegistered | State::Gone(_) => false,
-            State::Found { notes, .. } => !notes.contains(&Note::TurnedOff),
+            State::Found { notes, .. } => !notes
+                .iter()
+                .any(|note| matches!(note, Note::TurnedOff | Note::LeftOff)),
             State::Unknown | State::Stopped(_) => true,
         }
     }
@@ -403,7 +407,8 @@ fn notes(found: &Continue, mut changed: Vec<Field>) -> Vec<Note> {
     }
     let unrecorded = found.adopted || texts.contains(&TextStep::Record);
     match found.next {
-        Next::LeaveOff | Next::LeaveTold => notes.push(Note::TurnedOff),
+        Next::LeaveOff => notes.push(Note::TurnedOff),
+        Next::LeaveTold => notes.push(Note::LeftOff),
         Next::LeaveCut => notes.push(Note::TurnOn),
         Next::Hold(_) if texts.contains(&TextStep::Edited) => notes.push(Note::TurnOn),
         Next::Arm | Next::Try | Next::Hold(_) => notes.push(Note::Unfinished),

@@ -523,8 +523,7 @@ fn a_check_that_stopped_is_told_after_a_day() {
 }
 
 /// `rounds` ended with work that nobody took, the oldest since `since`.
-fn waiting(job: Job, rounds: u64, since: u64) -> World {
-    let world = healthy();
+fn waiting_ledger(rounds: u64, since: u64) -> Value {
     let item = |first: u64| {
         json!({"state": "pending", "first": first, "seen": first, "tries": 0,
                                 "facts": {}, "untrusted": {}})
@@ -532,6 +531,12 @@ fn waiting(job: Job, rounds: u64, since: u64) -> World {
     let mut left = ledger(0);
     left["runs"]["unclaimed"] = json!(rounds);
     left["scopes"]["new.issue"][REPO]["items"] = json!({"7": item(since), "8": item(AT)});
+    left
+}
+
+fn waiting(job: Job, rounds: u64, since: u64) -> World {
+    let world = healthy();
+    let left = waiting_ledger(rounds, since);
     world.write(&format!("state/{}.json", job.name()), left);
     world
 }
@@ -570,6 +575,29 @@ fn work_that_waits_for_a_job_that_the_user_stopped_is_not_told() {
         .retain(|automation| automation.id != "auto-intake");
     let shown = assert_shows(&world, &["Orca에서 지운", "할 일 없음"]);
     assert!(!shown.contains(UNCLAIMED), "{shown}");
+}
+
+#[test]
+fn a_job_that_may_have_stopped_before_it_was_on_is_not_called_turned_off() {
+    let mut told = registered(INTAKE, &stored(INTAKE));
+    let registration = told.entry_mut(INTAKE).unwrap().registration_mut().unwrap();
+    registration.begin_arming(AT);
+    registration.leave_to_user(AT);
+    let either = "켜다가 멈췄거나 Orca에서 끈 자동화입니다";
+    let enable = "orca automations edit 'auto-intake' --enabled";
+
+    let world = with(told, Some(stored(INTAKE)));
+    let mut left = waiting_ledger(3, AT - 60 * MINUTE);
+    left["runs"]["done"]["exit"] = json!(5);
+    for ledger in [ledger(1), left] {
+        world.write("state/intake.json", ledger);
+        let shown = assert_shows(&world, &["꺼짐", either, enable, "할 일 없음"]);
+        assert!(!shown.contains("할 일:"), "{shown}");
+    }
+
+    let world = with(armed(INTAKE, &stored(INTAKE)), Some(stored(INTAKE)));
+    let shown = assert_shows(&world, &["알림: Orca에서 끈 자동화입니다", enable]);
+    assert!(!shown.contains("켜다가"), "{shown}");
 }
 
 #[test]
