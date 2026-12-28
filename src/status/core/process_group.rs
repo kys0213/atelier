@@ -17,6 +17,11 @@ static PENDING: AtomicI32 = AtomicI32::new(0);
 /// A terminal does not send its signals to the group. So the signals that end
 /// this process end the group first for as long as this value lives. Dropping it
 /// ends the group unless the program was seen to end by itself.
+///
+/// A caller of this library may have handlers of its own for these signals. They
+/// are not called while the program runs: the signal ends this process. Any other
+/// thread of the caller that does not block these signals can run the handler of
+/// this module.
 pub struct ProcessGroup {
     /// `None` before the start, and again after it was waited for: the system
     /// can then give its id to another process.
@@ -75,6 +80,40 @@ impl Drop for ProcessGroup {
     }
 }
 
+/// Blocks the ending signals on this thread for as long as this value lives.
+/// Threads and programs that it starts meanwhile keep them blocked.
+///
+/// A handler that runs on another thread does not stop the one that waits for
+/// the program. The id of the program could then belong to another process
+/// before the handler sends its signal.
+pub struct EndingSignalsBlocked {
+    before: libc::sigset_t,
+}
+
+impl EndingSignalsBlocked {
+    pub fn new() -> Self {
+        // SAFETY: zeroes are a valid `sigset_t`, and both pointers live through
+        // the calls.
+        unsafe {
+            let mut ending: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut ending);
+            for signal in ENDING_SIGNALS {
+                libc::sigaddset(&mut ending, signal);
+            }
+            let mut before: libc::sigset_t = std::mem::zeroed();
+            libc::pthread_sigmask(libc::SIG_BLOCK, &ending, &mut before);
+            Self { before }
+        }
+    }
+}
+
+impl Drop for EndingSignalsBlocked {
+    fn drop(&mut self) {
+        // SAFETY: `before` came from the system, and no old mask is asked for.
+        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &self.before, std::ptr::null_mut()) };
+    }
+}
+
 fn group_of(leader: &Child) -> libc::pid_t {
     leader.id() as libc::pid_t
 }
@@ -129,5 +168,37 @@ extern "C" fn end_group_and_self(signal: libc::c_int) {
     unsafe {
         libc::signal(signal, libc::SIG_DFL);
         libc::raise(signal);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static CALLED_WITH: AtomicI32 = AtomicI32::new(0);
+
+    extern "C" fn note(signal: libc::c_int) {
+        CALLED_WITH.store(signal, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn a_signal_before_the_start_reaches_the_handler_of_the_caller_at_the_end() {
+        let raise = || {
+            // SAFETY: the call has no preconditions.
+            assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+        };
+        // SAFETY: `note` only stores into an atomic.
+        let before =
+            unsafe { libc::signal(libc::SIGTERM, note as *const () as libc::sighandler_t) };
+
+        let group = ProcessGroup::new();
+        raise();
+        let during = CALLED_WITH.load(Ordering::SeqCst);
+        drop(group);
+        let after = CALLED_WITH.load(Ordering::SeqCst);
+
+        // SAFETY: `before` came from the system.
+        unsafe { libc::signal(libc::SIGTERM, before) };
+        assert_eq!((during, after), (0, libc::SIGTERM));
     }
 }

@@ -12,6 +12,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const SIGNALS: [libc::c_int; 4] = [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM];
+/// macOS writes a crash report for every process that SIGQUIT ends.
+const SIGNALS_WITHOUT_A_REPORT: [libc::c_int; 3] = [libc::SIGHUP, libc::SIGINT, libc::SIGTERM];
 
 /// Starts `atelier status` with this disposition for `SIGNALS`, whatever the
 /// test inherited, and waits until the fake has noted its process ids.
@@ -58,7 +60,7 @@ fn quiet(seconds: u32) -> FakeClaude {
 
 #[test]
 fn a_signal_to_atelier_alone_ends_everything_and_atelier() {
-    for signal in SIGNALS {
+    for signal in SIGNALS_WITHOUT_A_REPORT {
         let fake = quiet(20);
         let mut atelier = start(&fake, libc::SIG_DFL);
         let sent = Instant::now();
@@ -72,10 +74,28 @@ fn a_signal_to_atelier_alone_ends_everything_and_atelier() {
 }
 
 #[test]
+fn a_signal_ends_a_program_that_closed_its_output() {
+    let fake = FakeClaude::script(
+        "exec >&-\n/bin/sleep 20 &\necho $! >\"${0%/*}/child\"\n\
+         echo $$ >\"${0%/*}/leader\"\nwait",
+    );
+    let mut atelier = start(&fake, libc::SIG_DFL);
+    // By now `atelier` has asked at least once whether the program still runs.
+    std::thread::sleep(Duration::from_millis(300));
+    let sent = Instant::now();
+    send(libc::SIGTERM, &atelier);
+    assert_eq!(atelier.wait().unwrap().signal(), Some(libc::SIGTERM));
+    assert!(sent.elapsed() < Duration::from_secs(3));
+    for name in ["leader", "child"] {
+        assert_gone(&fake.noted(name).unwrap());
+    }
+}
+
+#[test]
 fn a_signal_that_was_ignored_before_stays_ignored() {
     let fake = quiet(1);
     let mut atelier = start(&fake, libc::SIG_IGN);
-    for signal in SIGNALS {
+    for signal in SIGNALS_WITHOUT_A_REPORT {
         send(signal, &atelier);
     }
     let mut report = String::new();

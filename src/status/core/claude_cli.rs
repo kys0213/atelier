@@ -1,10 +1,10 @@
 //! The edge to the `claude` executable.
 
 use crate::shared::executable::ResolvedCommand;
-use crate::status::core::process_group::ProcessGroup;
+use crate::status::core::process_group::{EndingSignalsBlocked, ProcessGroup};
 use std::io::{ErrorKind, Read};
 use std::process::{ChildStdout, Command, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -42,16 +42,7 @@ impl ClaudeCli {
     }
 
     fn collect(&self, stdout: ChildStdout, deadline: Instant) -> Result<Vec<u8>, ListError> {
-        let (sender, receiver) = mpsc::channel();
-        // Never joined: a process that left the group can hold the pipe open,
-        // and this read then lasts as long as that process does.
-        thread::spawn(move || {
-            let mut output = Vec::new();
-            let mut start = stdout.take(OUTPUT_LIMIT as u64 + 1);
-            let _ = sender.send(start.read_to_end(&mut output).map(|_| output));
-        });
-
-        let output = receiver
+        let output = read_on_another_thread(stdout)
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .map_err(|e| match e {
                 RecvTimeoutError::Timeout => ListError::TimedOut(self.timeout),
@@ -105,6 +96,93 @@ impl PluginList for ClaudeCli {
     }
 }
 
+/// Reads one byte past the limit at most.
+fn read_on_another_thread(
+    source: impl Read + Send + 'static,
+) -> Receiver<std::io::Result<Vec<u8>>> {
+    let (sender, receiver) = mpsc::channel();
+    let _blocked = EndingSignalsBlocked::new();
+    // Never joined: a process that left the group can hold the pipe open,
+    // and this read then lasts as long as that process does.
+    thread::spawn(move || {
+        let mut output = Vec::new();
+        let mut start = source.take(OUTPUT_LIMIT as u64 + 1);
+        let _ = sender.send(start.read_to_end(&mut output).map(|_| output));
+    });
+    receiver
+}
+
 fn io_error(error: std::io::Error) -> ListError {
     ListError::Io(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ENDING_SIGNALS: [libc::c_int; 4] =
+        [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM];
+
+    /// Whether this thread blocks each of the signals.
+    fn blocked() -> Vec<u8> {
+        // SAFETY: zeroes are a valid `sigset_t`, and a null new mask only asks.
+        unsafe {
+            let mut mask: libc::sigset_t = std::mem::zeroed();
+            let asked = libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut mask);
+            assert_eq!(asked, 0);
+            ENDING_SIGNALS
+                .map(|signal| u8::from(libc::sigismember(&mask, signal) == 1))
+                .to_vec()
+        }
+    }
+
+    struct MaskOfTheReader(std::io::Cursor<Vec<u8>>);
+
+    impl Read for MaskOfTheReader {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.get_ref().is_empty() {
+                self.0 = std::io::Cursor::new(blocked());
+            }
+            self.0.read(buffer)
+        }
+    }
+
+    /// This thread blocks SIGTERM and nothing else for as long as this lives.
+    struct OnlySigtermBlocked {
+        before: libc::sigset_t,
+    }
+
+    impl OnlySigtermBlocked {
+        fn new() -> Self {
+            // SAFETY: zeroes are a valid `sigset_t`, and both pointers live
+            // through the calls.
+            unsafe {
+                let mut sigterm: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut sigterm);
+                libc::sigaddset(&mut sigterm, libc::SIGTERM);
+                let mut before: libc::sigset_t = std::mem::zeroed();
+                let set = libc::pthread_sigmask(libc::SIG_SETMASK, &sigterm, &mut before);
+                assert_eq!(set, 0);
+                Self { before }
+            }
+        }
+    }
+
+    impl Drop for OnlySigtermBlocked {
+        fn drop(&mut self) {
+            // SAFETY: `before` came from the system, and no old mask is asked for.
+            unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &self.before, std::ptr::null_mut()) };
+        }
+    }
+
+    #[test]
+    fn the_reading_thread_blocks_the_ending_signals_and_the_caller_keeps_its_mask() {
+        let _mask = OnlySigtermBlocked::new();
+        let source = MaskOfTheReader(std::io::Cursor::new(Vec::new()));
+        let output = read_on_another_thread(source)
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(output.unwrap(), [1; 4]);
+        assert_eq!(blocked(), [0, 0, 0, 1]);
+    }
 }

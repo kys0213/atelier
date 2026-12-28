@@ -4,24 +4,34 @@ use atelier::shared::executable::ResolvedCommand;
 use atelier::status::core::claude_cli::{ClaudeCli, ListError, PluginList, OUTPUT_LIMIT};
 use status_fake_claude::fake_command::write_executable;
 use status_fake_claude::{assert_gone, is_alive, FakeClaude};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 const AMPLE: Duration = Duration::from_secs(30);
 const SHORT: Duration = Duration::from_millis(300);
 
-fn read(fake: &FakeClaude, timeout: Duration) -> Result<Vec<u8>, ListError> {
+/// How long the read took, without the wait for the reads of other tests.
+fn timed_read(fake: &FakeClaude, timeout: Duration) -> (Result<Vec<u8>, ListError>, Duration) {
+    static TURN: Mutex<()> = Mutex::new(());
     let command = ResolvedCommand {
         program: fake.program(),
         path: fake.dir("bin").into(),
     };
-    ClaudeCli::new(command, timeout).read()
+    let cli = ClaudeCli::new(command, timeout);
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let started = Instant::now();
+    (cli.read(), started.elapsed())
+}
+
+fn read(fake: &FakeClaude, timeout: Duration) -> Result<Vec<u8>, ListError> {
+    timed_read(fake, timeout).0
 }
 
 fn assert_times_out_promptly(body: &str) {
     let fake = FakeClaude::script(body);
-    let started = Instant::now();
-    assert_eq!(read(&fake, SHORT), Err(ListError::TimedOut(SHORT)));
-    assert!(started.elapsed() < Duration::from_secs(5));
+    let (result, took) = timed_read(&fake, SHORT);
+    assert_eq!(result, Err(ListError::TimedOut(SHORT)));
+    assert!(took < Duration::from_secs(5), "{took:?}");
 }
 
 #[test]
@@ -80,6 +90,14 @@ fn a_program_ended_by_a_signal_has_no_exit_code() {
 }
 
 #[test]
+fn the_program_can_be_ended_by_sigterm() {
+    for _ in 0..2 {
+        let fake = FakeClaude::script("kill -TERM $$\nexit 3");
+        assert_eq!(read(&fake, AMPLE), Err(ListError::Failed(None)));
+    }
+}
+
+#[test]
 fn a_hanging_program_times_out() {
     assert_times_out_promptly("exec /bin/sleep 10");
 }
@@ -98,9 +116,9 @@ fn a_grandchild_holding_the_pipe_does_not_outlast_the_timeout() {
 fn a_program_over_the_limit_is_gone_when_the_read_returns() {
     let fake = FakeClaude::script("echo $$ > \"${0%/*}/pid\"\nexec /bin/sleep 10");
     let limit = Duration::from_secs(2);
-    let started = Instant::now();
-    assert_eq!(read(&fake, limit), Err(ListError::TimedOut(limit)));
-    assert!(started.elapsed() < Duration::from_secs(8));
+    let (result, took) = timed_read(&fake, limit);
+    assert_eq!(result, Err(ListError::TimedOut(limit)));
+    assert!(took < Duration::from_secs(8), "{took:?}");
 
     let pid = fake.noted("pid").unwrap();
     assert!(!is_alive(&pid), "process {pid} is still there");
