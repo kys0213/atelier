@@ -75,8 +75,10 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/ensure-binary.sh"
      ```bash
      atelier git setup guard --project-dir "${CLAUDE_PROJECT_DIR:-.}" --scope user --existing-only --dry-run
      ```
+     - 이 결과의 `changes` 는 여기서 적용하지 않습니다. 개인 설정의 옛 등록은 `/atelier:update` 가 동의를 받아 바꿉니다.
+     - exit 1 이면 개인 설정을 확인하지 못한 것입니다. `Error:` 를 그대로 알리고, 프로젝트 등록을 계속할지 AskUserQuestion 으로 묻습니다. 물을 수 없으면 등록하지 않습니다.
 
-   그다음 `--dry-run` 을 빼고 실행합니다:
+   그다음 3번 첫 명령에서 `--dry-run` 을 빼고, 고른 범위로 실행합니다. 아래는 개인 설정의 예입니다. 프로젝트 범위를 골랐으면 `--scope project` 로 바꿉니다:
    ```bash
    atelier git setup guard --project-dir "${CLAUDE_PROJECT_DIR:-.}" --scope user
    ```
@@ -267,7 +269,7 @@ EOF
 - 이후 Step 을 중단하고 Rust toolchain 설치를 안내합니다 (`rustup`)
 
 **기본 브랜치 감지 실패 (remote 미설정):**
-- `atelier git setup guard` 가 `--default-branch` 없이 guard 를 등록하고 `"defaultBranch": null` 로 보고합니다. 이미 등록한 값은 그대로 두고, 감지하지 못했으므로 그 값이 맞는지는 알리지 않습니다.
+- `atelier git setup guard` 가 `--default-branch` 없이 guard 를 등록하고 `"defaultBranch": null` 로 보고합니다. 이미 등록한 값은 그대로 둡니다. 프로젝트 설정에서는 감지하지 못했으므로 그 값이 맞는지 알리지 않습니다. 개인 설정의 값은 감지하지 못해도 언제나 `경고:` 로 알립니다.
   실패가 아니므로 setup 은 계속 진행합니다 — 비표준 기본 브랜치 repo 에서는 보호가 제한될 수 있음을 안내합니다
 
 **settings.json 이 깨진 JSON 인 경우:**

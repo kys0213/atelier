@@ -4,11 +4,12 @@ use super::bots::Bots;
 use super::facts::{Facts, Files};
 use super::outside::{Action, End, Outside};
 use super::plan::{
-    copies, created, install, Continue, Created, Hold, Install, Next, RecordFile, TextStep,
+    copies, created, has_changed, install, is_known, Continue, Created, Hold, Install, Next,
+    TextStep,
 };
 use super::record::{Entry, Field, InstallRecord, Registration};
 use super::report::{Blocked, Event, JobReport};
-use super::texts::{is_marked, texts, Difference};
+use super::texts::{texts, Difference};
 use crate::config::core::checks::Rule;
 use crate::config::core::draft::Draft;
 use crate::config::core::key::{Job, Key};
@@ -54,6 +55,7 @@ pub struct JobPlan<'a> {
     /// not turned on here, which would mark them too.
     baseline: bool,
     copies: Vec<&'a Automation>,
+    paused_bot: Option<&'a Bot>,
 }
 
 /// Why no plan could be made from the choices.
@@ -85,6 +87,19 @@ fn needs_bot(install: &Install) -> bool {
         }
         Install::Gone(_) | Install::Stop(_) => false,
     }
+}
+
+/// The bot of an automation that the user did not turn off, if it is paused.
+fn paused_bot<'a>(facts: &'a Facts, install: &Install, chosen: Option<&Bot>) -> Option<&'a Bot> {
+    let id = match install {
+        Install::Create => &chosen?.id,
+        Install::Continue(found) if !matches!(found.next, Next::LeaveOff | Next::LeaveTold) => {
+            &found.automation.bot.as_ref()?.id
+        }
+        Install::Continue(_) | Install::Gone(_) | Install::Stop(_) => return None,
+    };
+    let mut paused = facts.bots.iter().filter(|bot| bot.paused);
+    paused.find(|bot| bot.id == *id)
 }
 
 impl Facts {
@@ -121,19 +136,9 @@ impl Facts {
 
     /// The names of the enabled automations that this program does not know.
     pub fn others(&self) -> Vec<&str> {
-        let RecordFile::Read(record) = &self.record else {
-            return Vec::new();
-        };
-        let ours = |automation: &Automation| {
-            Job::ALL.into_iter().any(|job| {
-                let registration = record.entry(job).and_then(|entry| entry.registration());
-                is_marked(&automation.prompt, job)
-                    || registration.is_some_and(|known| known.id() == automation.id)
-            })
-        };
         let enabled = self.automations.iter().filter(|found| found.enabled);
         enabled
-            .filter(|found| !ours(found))
+            .filter(|found| !is_known(&self.record, found))
             .map(|found| found.name.as_str())
             .collect()
     }
@@ -254,6 +259,7 @@ impl<'a> JobPlan<'a> {
                 && !matches!(install, Install::Gone(_))
                 && lacks_baseline,
             lacks_baseline,
+            paused_bot: paused_bot(facts, &install, bot),
             install,
             copies: copies(job, &facts.record, &facts.automations),
         }
@@ -320,6 +326,7 @@ impl<'a> JobPlan<'a> {
             }
         }
         events.extend(self.blocked.clone().map(Event::Blocked));
+        events.extend(self.paused_bot.cloned().map(Event::BotPaused));
         events.extend(self.copies.iter().map(|copy| Event::Copy {
             id: copy.id.clone(),
             name: copy.name.clone(),
@@ -361,7 +368,7 @@ impl<T> Approved<T> {
 #[derive(Debug)]
 pub enum Halted {
     Orca(OrcaError),
-    /// The automations are not the ones that the plan was made from.
+    /// Our automations are not the ones that the plan was made from.
     Changed,
     Config(StoreError),
 }
@@ -382,7 +389,7 @@ impl Installer<'_> {
     pub fn apply(&self, plan: Approved<Plan>) -> Result<Applied, Halted> {
         let plan = plan.into_inner();
         let now = self.outside.orca.automations().map_err(Halted::Orca)?;
-        if !same_automations(&now, &plan.facts.automations) {
+        if has_changed(&plan.facts.record, &plan.facts.automations, &now) {
             return Err(Halted::Changed);
         }
         let config = &self.files.config;
@@ -426,21 +433,10 @@ impl Installer<'_> {
     }
 }
 
-/// Whether nothing was changed in between. The order does not matter.
-pub(super) fn same_automations(one: &[Automation], other: &[Automation]) -> bool {
-    sorted(one) == sorted(other)
-}
-
 /// What this program compares again before it changes an automation.
 fn is_as(expected: &Automation, now: &Automation) -> bool {
     let fields = [Field::Prompt, Field::Precheck, Field::Bot];
     expected.enabled == now.enabled && fields.iter().all(|field| field.is_same(expected, now))
-}
-
-fn sorted(automations: &[Automation]) -> Vec<&Automation> {
-    let mut sorted: Vec<_> = automations.iter().collect();
-    sorted.sort_by(|one, other| one.id.cmp(&other.id));
-    sorted
 }
 
 /// The work on one job is over, and the report says why.

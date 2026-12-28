@@ -235,6 +235,24 @@ fn an_installed_atelier_that_fails_blocks_in_both_scopes() {
 }
 
 #[test]
+fn an_argument_that_the_installed_atelier_does_not_know_blocks_in_both_scopes() {
+    for scope in SCOPES {
+        let machine = Machine::new();
+        for command in machine.commands(scope) {
+            let changed = command.replacen(" || {", " --no-such-option || {", 1);
+            assert_ne!(changed, command);
+            for shell in SHELLS {
+                let output = machine.fire(shell, &changed);
+                assert_blocked_with_a_way_out(&output, scope);
+                let message = text(&output.stderr);
+                assert!(message.contains("--no-such-option"), "{message}");
+                assert!(message.contains("검사하지 않았습니다"), "{message}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_missing_atelier_blocks_for_the_user_and_warns_for_the_project() {
     let machine = Machine::new();
     let [user, project] = SCOPES.map(|scope| machine.commands(scope));

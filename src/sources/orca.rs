@@ -141,9 +141,10 @@ pub struct AutomationBot {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Run {
     pub status: String,
-    /// In the unit that Orca uses. `None` for a run without a start.
-    #[serde(rename = "startedAt")]
-    pub started_at: Option<u64>,
+    /// In milliseconds. Orca adds a skip with the same reason to the newest
+    /// record by this time, and keeps the time.
+    #[serde(rename = "createdAt")]
+    pub created_at: u64,
 }
 
 pub struct NewAutomation<'a> {

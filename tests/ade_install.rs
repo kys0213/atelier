@@ -4,7 +4,7 @@ mod ade_support;
 
 use ade_support::dialog::{assert_says, Answers, Said};
 use ade_support::orca::{bot, exited, until_killed, Fault, Meanwhile, World, FAULTS};
-use ade_support::{document, unrelated, AT};
+use ade_support::{change_lookalikes, document, lookalikes, theirs, unrelated, AT};
 use atelier::ade::commands::install::{run, Call, Mode, Options};
 use atelier::ade::commands::output::{Ask, Output};
 use atelier::ade::core::install::Installer;
@@ -171,6 +171,53 @@ fn nothing_changes_before_a_yes() {
     assert_says(&ask(&["y"]), 0, &["atelier/intake: 켜짐"]);
 }
 
+/// Without a terminal and without `--yes`.
+#[test]
+fn a_plan_that_nobody_could_confirm_is_no_success() {
+    let unasked =
+        |world: &World, repos: &[&str]| answering(world, options(Mode::Unasked, repos, None), &[]);
+    let left = ["`--yes`", "아무것도 바꾸지 않았습니다"];
+    let world = World::new();
+    assert_says(&unasked(&world, &[REPO]), 1, &left);
+    assert!(!world.path("").exists());
+
+    let world = ready();
+    let before = state(&world);
+    assert_says(&unasked(&world, &[]), 0, &["바꿀 것이 없습니다"]);
+    assert_says(&unasked(&world, &[OTHER]), 1, &left);
+    world.change(INTAKE, |a| a.enabled = false);
+    assert_says(&unasked(&world, &[]), 0, &["Orca에서 끈 것이라"]);
+    world.change(INTAKE, |a| a.enabled = true);
+    assert_eq!((world.changes(), state(&world)), (vec![], before));
+
+    // Nobody has read it, so it is told again.
+    let mut record = world.json("install.json");
+    let intake = record["jobs"]["intake"].as_object_mut().unwrap();
+    let at = intake.remove("armed_at").unwrap();
+    intake.insert("arming_at".to_string(), at);
+    world.write("install.json", record);
+    world.change(INTAKE, |a| a.enabled = false);
+    let before = state(&world);
+    for _ in 0..2 {
+        assert_says(&unasked(&world, &[]), 1, &["할 일:", "--enabled"]);
+    }
+    assert_eq!((world.changes(), state(&world)), (vec![], before));
+}
+
+#[test]
+fn a_bot_that_nobody_chose_is_left_to_do_without_a_question() {
+    let world = World::new();
+    world
+        .stores
+        .set(|a| a.bot.as_mut().unwrap().id = "far".to_string());
+    assert_eq!(apply(&world, &[REPO], None).code, 1);
+    *world.bots.borrow_mut() = vec![bot(2, "helper"), bot(3, "other")];
+    world.changes();
+    let said = answering(&world, options(Mode::Unasked, &[], None), &[]);
+    assert_says(&said, 1, &["봇: 정하지 않았습니다", "`--yes`"]);
+    assert_eq!(world.changes(), [""; 0]);
+}
+
 #[test]
 fn a_second_install_has_nothing_to_do_and_does_not_ask() {
     let world = ready();
@@ -180,21 +227,94 @@ fn a_second_install_has_nothing_to_do_and_does_not_ask() {
     assert_eq!((world.changes(), state(&world)), (vec![], before));
 }
 
-#[test]
-fn an_automation_that_changes_while_the_question_waits_stops_the_install() {
-    let world = World::new();
-    let before = || {
-        let mut automations = world.automations.borrow_mut();
-        automations.push(unrelated());
-    };
+/// Something else changes while the question waits.
+fn interrupted(world: &World, repos: &[&str], meanwhile: Meanwhile) -> Said {
+    let before = || meanwhile(world);
     let mut answers = Answers {
         given: vec!["y"],
         before: &before,
     };
-    let said = act(&world, options(Mode::Ask, &[REPO], None), &mut answers);
-    assert_says(&said, 1, &["실패:", "바꾸지 않았습니다"]);
+    act(world, options(Mode::Ask, repos, None), &mut answers)
+}
+
+#[test]
+fn an_automation_of_ours_that_changes_while_the_question_waits_stops_the_install() {
+    let marked: Meanwhile = |world| {
+        let automation = ade_support::stored(INTAKE);
+        world.automations.borrow_mut().push(automation);
+    };
+    let namesake: Meanwhile = |world| {
+        world.automations.borrow_mut().push(Automation {
+            name: texts(HEALTH).name.to_string(),
+            ..unrelated()
+        });
+    };
+    let gets_the_mark: Meanwhile = |world| {
+        let mut automations = world.automations.borrow_mut();
+        automations[0].prompt = texts(HEALTH).prompt.to_string();
+    };
+    for meanwhile in [marked, namesake, gets_the_mark] {
+        let world = World::new();
+        world.automations.borrow_mut().push(unrelated());
+        let said = interrupted(&world, &[REPO], meanwhile);
+        assert_says(&said, 1, &["실패:", "바꾸지 않았습니다"]);
+        assert_eq!(world.changes(), [""; 0]);
+        assert!(!world.path("config.json").exists());
+    }
+
+    let edits: [Meanwhile; 4] = [
+        |world| world.change(INTAKE, |a| a.enabled = false),
+        |world| world.change(INTAKE, |a| a.rrule = None),
+        |world| world.automations.borrow_mut().retain(|a| a.id != "auto-1"),
+        // Only the record knows it from then on.
+        |world| {
+            world.change(HEALTH, |a| {
+                a.prompt = "mine".to_string();
+                a.name = "mine".to_string();
+            })
+        },
+    ];
+    for meanwhile in edits {
+        let world = ready();
+        assert_says(&interrupted(&world, &[OTHER], meanwhile), 1, &["실패:"]);
+        assert_eq!(world.changes(), [""; 0]);
+    }
+    let world = ready();
+    world.change(HEALTH, |a| {
+        a.prompt = "mine".to_string();
+        a.name = "mine".to_string();
+    });
+    let edit: Meanwhile = |world| {
+        let mut automations = world.automations.borrow_mut();
+        automations[1].enabled = false;
+    };
+    assert_says(&interrupted(&world, &[OTHER], edit), 1, &["실패:"]);
     assert_eq!(world.changes(), [""; 0]);
-    assert!(!world.path("config.json").exists());
+}
+
+#[test]
+fn automations_that_are_not_ours_neither_stop_an_install_nor_change() {
+    let world = World::new();
+    *world.automations.borrow_mut() = lookalikes();
+    let said = interrupted(&world, &[REPO], change_lookalikes);
+    assert_says(&said, 0, &["atelier/intake: 켜짐", "atelier/health: 켜짐"]);
+    let expected = World::new();
+    *expected.automations.borrow_mut() = lookalikes();
+    change_lookalikes(&expected);
+    let expected = expected.automations.take();
+    assert_eq!(theirs(&world), expected);
+
+    outdate(&world);
+    assert_says(&apply(&world, &[OTHER], None), 0, &["새 글로 바꿨습니다"]);
+    assert_eq!(theirs(&world), expected);
+    assert_eq!(world.automations.borrow().len(), expected.len() + 2);
+    for change in world.changes() {
+        let named = ["create", "on", "off", "edit", "remove"];
+        let ours = ["atelier/intake", "atelier/health", "auto-1", "auto-2"];
+        let words: Vec<_> = change.split(' ').collect();
+        let is_ours = !named.contains(&words[0]) || ours.contains(&words[1]);
+        assert!(is_ours, "{change}");
+    }
 }
 
 #[test]
@@ -294,7 +414,7 @@ fn a_name_that_does_not_lead_to_one_bot_is_a_wrong_argument() {
         ("nobody", "없습니다"),
         ("", "없습니다"),
     ] {
-        for mode in [Mode::Apply, Mode::Show, Mode::Ask] {
+        for mode in [Mode::Apply, Mode::Show, Mode::Unasked, Mode::Ask] {
             let said = answering(&world, options(mode, &[], Some(name)), &["y"]);
             let choices = "고를 수 있는 봇: twin (ID bot-1), twin (ID bot-2)\n";
             assert_says(&said, 2, &[why, choices]);
@@ -347,6 +467,53 @@ fn without_a_usable_bot_there_is_something_to_do_first() {
         assert_says(&apply(&world, &[REPO], None), 1, &["할 일:", "다시 실행"]);
         assert!(!world.path("").exists());
     }
+}
+
+#[test]
+fn a_paused_bot_gets_the_automations_and_is_told_until_it_goes_on() {
+    let paused = "봇이 멈춰 있어 자동화가 돌지 않습니다";
+    let pause = |world: &World, is: bool| world.bots.borrow_mut()[0].paused = is;
+    let world = World::new();
+    pause(&world, true);
+    assert_says(&shown(&world, &[REPO], None), 0, &["할 일:", paused]);
+    for told in ["시험하고 켰습니다", "atelier/health: 켜짐"] {
+        let said = apply(&world, &[REPO], None);
+        assert_says(&said, 1, &["할 일:", paused, "assistant (ID bot-1)", told]);
+        assert_eq!(said.out.matches(paused).count(), 2, "{}", said.out);
+        assert!(!said.out.contains("다시 실행하세요"), "{}", said.out);
+        assert_eq!(enabled(&world), on([true, true]));
+    }
+    let before = state(&world);
+    world.changes();
+    assert_says(&apply(&world, &[], None), 1, &[paused]);
+    assert_eq!((world.changes(), state(&world)), (vec![], before));
+
+    // One that the user turned off does not wait for the bot.
+    world.change(INTAKE, |a| a.enabled = false);
+    let said = apply(&world, &[], None);
+    assert_eq!(said.out.matches(paused).count(), 1, "{}", said.out);
+
+    pause(&world, false);
+    let said = apply(&world, &[], None);
+    assert_says(&said, 0, &[]);
+    assert!(!said.out.contains(paused), "{}", said.out);
+}
+
+#[test]
+fn only_the_bot_of_the_automation_counts_as_paused() {
+    let paused = "봇이 멈춰 있어";
+    let world = ready();
+    let mut other = bot(2, "a\u{1b}[2J");
+    other.paused = true;
+    world.bots.borrow_mut().push(other);
+    let said = apply(&world, &[], None);
+    assert_says(&said, 0, &[]);
+    assert!(!said.out.contains(paused), "{}", said.out);
+
+    world.change(HEALTH, |a| a.bot.as_mut().unwrap().id = "bot-2".to_string());
+    let said = apply(&world, &[], None);
+    assert_says(&said, 1, &["할 일:", paused, "a\\u{1b}[2J (ID bot-2)"]);
+    assert_eq!(said.out.matches(paused).count(), 1, "{}", said.out);
 }
 
 #[test]
@@ -752,7 +919,12 @@ fn what_the_user_turned_off_or_removed_is_left_as_it_is() {
     world.change(INTAKE, |a| a.enabled = false);
     world.automations.borrow_mut().retain(|a| a.enabled);
     let said = apply(&world, &[], None);
-    assert_says(&said, 0, &["지운 것이라", "uninstall"]);
+    let parts = [
+        "목록에 없어 다시 만들지 않았습니다",
+        "등록한 profile에서 실행하세요",
+        "정말 지웠을 때만 `atelier ade plugin uninstall --orca`",
+    ];
+    assert_says(&said, 0, &parts);
 
     let world = ready();
     outdate(&world);
@@ -789,6 +961,10 @@ fn what_is_not_known_as_ours_is_told_and_the_other_job_goes_on() {
         let changes = world.changes();
         let created: Vec<_> = changes.iter().filter(created).collect();
         assert_eq!(created, ["create atelier/health"]);
+
+        let again = apply(&world, &[], None);
+        assert_says(&again, 1, &["할 일:", ids]);
+        assert!(!again.out.contains("바꿀 것이 없습니다"), "{}", again.out);
     }
 }
 
@@ -847,7 +1023,7 @@ fn nothing_is_planned_from_what_cannot_be_read() {
         ),
     ];
     for (spoil, told) in cases {
-        for mode in [Mode::Apply, Mode::Ask, Mode::Show] {
+        for mode in [Mode::Apply, Mode::Ask, Mode::Show, Mode::Unasked] {
             let world = World::new();
             spoil(&world);
             let before = state(&world);

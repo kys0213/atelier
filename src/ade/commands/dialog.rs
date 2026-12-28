@@ -10,8 +10,10 @@ pub const UNCHANGED: &str = "아무것도 바꾸지 않았습니다";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
-    /// Only show the plan.
+    /// Only show the plan, as the user asked.
     Show,
+    /// Show the plan, because there is nobody to ask.
+    Unasked,
     /// Ask in a terminal.
     Ask,
     Apply,
@@ -45,6 +47,15 @@ pub fn only_shown(output: &mut Output) -> i32 {
     output.line("\n적용하려면 터미널에서 실행해 확인하거나 `--yes`를 붙이세요");
     output.line(UNCHANGED);
     OK
+}
+
+/// Something is left to do, and it was neither done nor turned down.
+pub fn unconfirmed(output: &mut Output) -> i32 {
+    output.line(
+        "\n확인을 받을 수 없어 적용하지 않았습니다. 적용하려면 터미널에서 실행하거나 `--yes`를 붙이세요",
+    );
+    output.line(UNCHANGED);
+    FAILED
 }
 
 pub fn confirm(ask: &mut dyn Ask, output: &mut Output) -> Answer {

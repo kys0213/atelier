@@ -86,9 +86,14 @@ fn an_automation_that_the_user_changed_is_only_turned_off() {
 fn a_run_that_only_shows_the_plan_leaves_no_trace() {
     let ade = registered();
     let (before, automations) = (ade.0.snapshot(), ade.automations());
-    for args in [&[][..], &["--dry-run"], &["--dry-run", "--yes"]] {
+    for (args, code) in [
+        (&[][..], 1),
+        (&["--dry-run"], 0),
+        (&["--dry-run", "--yes"], 0),
+    ] {
         let shown = uninstall(&ade, args);
-        assert_ends(&shown, 0, &["지움", "아무것도 바꾸지 않았습니다"]);
+        let parts = ["지움", "아무것도 바꾸지 않았습니다", "`--yes`"];
+        assert_ends(&shown, code, &parts);
         assert_eq!(
             (&ade.0.snapshot(), &ade.automations()),
             (&before, &automations)
@@ -100,6 +105,7 @@ fn a_run_that_only_shows_the_plan_leaves_no_trace() {
         0,
         &["바꾸지 않았습니다"],
     );
+    assert_ends(&uninstall(&empty, &[]), 0, &["바꿀 것이 없습니다"]);
     assert!(!empty.at(".atelier").exists());
 }
 
@@ -241,4 +247,13 @@ fn what_only_orca_changed_does_not_keep_an_automation() {
     let parts = ["지운 자동화: atelier/intake", "지운 자동화: atelier/health"];
     assert_ends(&ended, 0, &parts);
     assert_eq!(ade.automations(), [Value::Null; 0]);
+}
+
+#[test]
+fn the_help_tells_which_profile_to_use() {
+    let help = Ade::new()
+        .command(&["plugin", "uninstall", "--help"])
+        .output();
+    let help = String::from_utf8(help.unwrap().stdout).unwrap();
+    assert!(help.contains("Orca profile"), "{help}");
 }

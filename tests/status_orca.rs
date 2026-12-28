@@ -29,6 +29,13 @@ fn shown(world: &World) -> String {
     })
 }
 
+fn run(status: &str) -> Run {
+    Run {
+        status: status.to_string(),
+        created_at: 1,
+    }
+}
+
 fn on(automation: Automation) -> Automation {
     Automation {
         enabled: true,
@@ -84,10 +91,6 @@ fn assert_shows(world: &World, parts: &[&str]) -> String {
 #[test]
 fn automations_that_work_have_nothing_to_do() {
     let world = healthy();
-    let run = |status: &str| Run {
-        status: status.to_string(),
-        started_at: None,
-    };
     *world.runs.borrow_mut() = vec![
         run("completed"),
         run("skipped_precheck"),
@@ -107,6 +110,61 @@ fn automations_that_work_have_nothing_to_do() {
     ];
     let shown = assert_shows(&world, &parts);
     assert!(!shown.contains("할 일:"), "{shown}");
+    assert!(!shown.contains("시작 실패"), "{shown}");
+}
+
+#[test]
+fn a_run_whose_agent_did_not_start_is_counted_apart() {
+    let world = healthy();
+    let statuses = [
+        "pending",
+        "dispatching",
+        "dispatched",
+        "completed",
+        "dispatch_failed",
+        "dispatch_failed",
+        "skipped_missed",
+    ];
+    *world.runs.borrow_mut() = statuses.map(run).to_vec();
+    assert_shows(&world, &["실행 4회, 시작 실패 2회, 건너뜀 1회"]);
+}
+
+#[test]
+fn a_last_round_that_orca_could_not_start_is_told() {
+    let runs = |statuses: &[(&str, u64)]| {
+        let runs = statuses.iter().map(|(status, created_at)| Run {
+            created_at: *created_at,
+            ..run(status)
+        });
+        runs.collect::<Vec<_>>()
+    };
+    let refused = "skipped_unavailable";
+    for (statuses, todo) in [
+        (&[(refused, 3)][..], true),
+        (&[(refused, 3), ("completed", 2)], true),
+        (&[("completed", 2), (refused, 3)], true),
+        (&[(refused, 3), ("skipped_precheck", 4)], false),
+        (&[("skipped_precheck", 4), (refused, 3)], false),
+        (&[("completed", 4), (refused, 3)], false),
+        (&[("skipped_missed", 4), (refused, 3)], false),
+        (&[], false),
+    ] {
+        let world = healthy();
+        *world.runs.borrow_mut() = runs(statuses);
+        let shown = assert_shows(&world, &["atelier/intake: 켜짐", "atelier/health: 켜짐"]);
+        let told = shown.matches("할 일: Orca가 최근 회차를 시작하지 못했습니다");
+        assert_eq!(told.count(), if todo { 2 } else { 0 }, "{shown}");
+        assert_eq!(shown.contains("봇이 멈춰 있는지"), todo, "{shown}");
+        assert_eq!(shown.contains("할 일 없음"), !todo, "{shown}");
+    }
+
+    let world = healthy();
+    *world.runs.borrow_mut() = runs(&[(refused, 3)]);
+    for job in Job::ALL {
+        world.change(job, |automation| automation.enabled = false);
+    }
+    let shown = assert_shows(&world, &["건너뜀 1회", "할 일 없음"]);
+    assert!(!shown.contains("봇이 멈춰"), "{shown}");
 }
 
 #[test]
@@ -222,7 +280,12 @@ fn what_is_left_of_a_registration_has_a_next_step() {
             armed(INTAKE, &ours()),
             None,
             false,
-            vec!["Orca에서 지운", "uninstall --orca"],
+            vec![
+                "목록에 없음",
+                "Orca에서 지웠거나 Orca의 profile을 바꾼 것",
+                "등록한 profile에서 실행하세요",
+                "정말 지웠을 때만 `atelier ade plugin uninstall --orca`",
+            ],
         ),
     ];
     for (index, (record, automation, todo, parts)) in cases.into_iter().enumerate() {
@@ -371,13 +434,18 @@ fn a_copy_of_the_user_is_told() {
     };
     for (own, copies, todo) in [
         (true, vec![copy("copy-1", true)], true),
-        (true, vec![copy("copy-1", false)], true),
+        (true, vec![copy("copy-1", false)], false),
+        (
+            true,
+            vec![copy("copy-1", false), copy("copy-2", true)],
+            true,
+        ),
         (false, vec![copy("copy-1", true)], true),
         (false, vec![copy("copy-1", false)], false),
         (
             false,
             vec![copy("copy-1", false), copy("copy-2", false)],
-            true,
+            false,
         ),
     ] {
         let world = with(
@@ -387,7 +455,9 @@ fn a_copy_of_the_user_is_told() {
         world.automations.borrow_mut().extend(copies.clone());
         let shown = assert_shows(&world, &["my copy"]);
         for copy in copies {
-            assert!(shown.contains(&copy.id), "{shown}");
+            let label = if copy.enabled { "할 일:" } else { "알림:" };
+            let line = shown.lines().find(|line| line.contains(&copy.id)).unwrap();
+            assert!(line.trim_start().starts_with(label), "{shown}");
         }
         assert_eq!(shown.contains("할 일:"), todo, "{shown}");
         assert_eq!(shown.contains("할 일 없음"), !todo, "{shown}");
@@ -515,6 +585,16 @@ fn a_check_that_stopped_is_told_after_a_day() {
     unfinished.write("state/health.json", open);
     assert_told(&unfinished, AT + 50 + DAY);
 
+    let mut record = registered(HEALTH, &stored(HEALTH));
+    let registration = record.entry_mut(HEALTH).unwrap().registration_mut();
+    registration.unwrap().begin_arming(AT + 50);
+    let cut = healthy();
+    let mut jobs = cut.json("install.json");
+    jobs["jobs"]["health"] = entry(record, HEALTH);
+    cut.write("install.json", jobs);
+    std::fs::remove_file(cut.path("state/health.json")).unwrap();
+    assert_told(&cut, AT + 50 + DAY);
+
     for job in Job::ALL {
         ended.change(job, |a| a.enabled = false);
     }
@@ -573,7 +653,7 @@ fn work_that_waits_for_a_job_that_the_user_stopped_is_not_told() {
         .automations
         .borrow_mut()
         .retain(|automation| automation.id != "auto-intake");
-    let shown = assert_shows(&world, &["Orca에서 지운", "할 일 없음"]);
+    let shown = assert_shows(&world, &["목록에 없습니다", "할 일 없음"]);
     assert!(!shown.contains(UNCLAIMED), "{shown}");
 }
 

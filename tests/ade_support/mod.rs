@@ -58,6 +58,57 @@ pub fn unrelated() -> Automation {
     }
 }
 
+/// Automations of the user that look like ours in every way but the ones that
+/// count: the mark at the end, the exact name and the recorded ID.
+pub fn lookalikes() -> Vec<Automation> {
+    let prompt = unrelated().prompt;
+    let named = |id: &str, name: &str| Automation {
+        id: id.to_string(),
+        name: name.to_string(),
+        prompt: prompt.clone(),
+        enabled: true,
+        ..stored(Job::Intake)
+    };
+    vec![
+        Automation {
+            enabled: true,
+            ..unrelated()
+        },
+        named("auto-1-copy", "atelier/intake copy"),
+        named("AUTO-INTAKE", "Atelier/Health"),
+        named("other", ""),
+    ]
+}
+
+/// The user edits, removes and adds automations that are not ours.
+pub fn change_lookalikes(world: &orca::World) {
+    let mut automations = world.automations.borrow_mut();
+    automations.retain(|a| a.id != "other");
+    let theirs = automations.iter_mut().filter(|a| {
+        let lookalikes = lookalikes();
+        lookalikes.iter().any(|known| known.id == a.id)
+    });
+    for automation in theirs {
+        automation.prompt.push_str("\nedited");
+        automation.enabled = !automation.enabled;
+        automation.rrule = None;
+    }
+    automations.push(Automation {
+        id: "added".to_string(),
+        ..unrelated()
+    });
+}
+
+/// The automations of the user, as they are now.
+pub fn theirs(world: &orca::World) -> Vec<Automation> {
+    let known = lookalikes();
+    let automations = world.automations.borrow();
+    let theirs = automations
+        .iter()
+        .filter(|a| a.id == "added" || known.iter().any(|known| known.id == a.id));
+    theirs.cloned().collect()
+}
+
 pub fn document(value: Value) -> Map<String, Value> {
     value.as_object().unwrap().clone()
 }

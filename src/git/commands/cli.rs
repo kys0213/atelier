@@ -15,8 +15,9 @@ use crate::shared::process::{default_project_dir, read_stdin_raw};
 use crate::shared::replace::replace_file;
 use clap::{Parser, Subcommand};
 use serde::Serialize;
+use std::ffi::OsString;
 use std::fs::OpenOptions;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind, Write as _};
 use std::path::Path;
 
 #[derive(Parser)]
@@ -155,10 +156,32 @@ fn output<T: Serialize>(result: CmdResult<T>) -> i32 {
 pub fn run_from<I, T>(argv: I) -> i32
 where
     I: IntoIterator<Item = T>,
-    T: Into<std::ffi::OsString> + Clone,
+    T: Into<OsString> + Clone,
 {
-    let cli = Cli::parse_from(argv);
-    run(cli)
+    let argv: Vec<OsString> = argv.into_iter().map(Into::into).collect();
+    match Cli::try_parse_from(&argv) {
+        Ok(cli) => run(cli),
+        Err(error) if error.use_stderr() && calls_a_guard(&argv) => {
+            let _ = error.print();
+            not_checked()
+        }
+        Err(error) => error.exit(),
+    }
+}
+
+fn calls_a_guard(argv: &[OsString]) -> bool {
+    argv.get(1)
+        .is_some_and(|command| command == "guard" || command == "pr-guard")
+}
+
+/// Claude Code reads exit 2 of a hook as a decision to block, so a call that a
+/// guard could not start on ends with another code.
+fn not_checked() -> i32 {
+    let _ = writeln!(
+        io::stderr(),
+        "[atelier guard] 인자가 틀려서 이번 호출을 검사하지 않았습니다."
+    );
+    1
 }
 
 pub fn run(cli: Cli) -> i32 {
@@ -192,8 +215,12 @@ pub fn run(cli: Cli) -> i32 {
             let kind = match target.as_deref().and_then(GuardTargetKind::parse) {
                 Some(kind) => kind,
                 None => {
-                    eprintln!("Usage: atelier git guard <write|commit|pr> --project-dir=<p> --create-branch-script=<s>");
-                    return 1;
+                    let found = match target {
+                        Some(name) => format!("모르는 대상입니다: {name:?}"),
+                        None => "대상이 없습니다".to_string(),
+                    };
+                    let _ = writeln!(io::stderr(), "error: {found}\n\nUsage: atelier git guard <write|commit|pr> --project-dir=<p> --create-branch-script=<s>\n");
+                    return not_checked();
                 }
             };
             let target = kind.into_target(HookPayload::parse(&read_stdin_raw()));

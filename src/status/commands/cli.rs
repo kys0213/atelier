@@ -16,7 +16,7 @@ use std::path::PathBuf;
 #[command(
     name = "status",
     version,
-    about = "Show the automations in Orca, and whether an old atelier plugin can overwrite this CLI (read-only)"
+    about = "Show the CLI version, the automations in Orca, and whether an old atelier plugin can overwrite this CLI (read-only; exit 0: shown, also when something is left for you or could not be read, 1: the report could not be written, 2: usage)"
 )]
 pub struct Cli {}
 

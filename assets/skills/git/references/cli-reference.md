@@ -69,6 +69,9 @@ atelier git guard <write|commit|pr> --project-dir=<p> [--create-branch-script=<s
   - `gh` 를 실행하지 못하는 `pr` 은 통과한다.
 - `--default-branch` 미지정 시 guard 가 런타임에 readonly 감지(`origin/HEAD` → main/develop/master 추측)한다.
   이 값을 박는 것은 `atelier git setup guard` 의 책임이다 (§4).
+- **틀린 인자는 exit 1**: 없거나 틀린 대상, 모르는 옵션, 틀리거나 빠진 값, 남는 인자가 모두 같다(`pr-guard` 포함). exit 2 는 막을 때에만 쓴다. stderr 에 틀린 것과 이번 호출을 검사하지 않았다는 것이 나온다.
+  - `setup guard` 가 등록한 명령(§4)은 0 이 아닌 코드를 모두 2 로 바꾸므로 이 1 도 막는다.
+  - 옛 형식의 등록(`atelier git guard …`, `atelier git pr-guard`)과 직접 적은 hook 은 검사 없이 통과한다(`onFailure: "block"` 이 있으면 Claude Code 2.1.295 부터 막는다). 직접 적지 말고 `setup guard` 로 등록한다. 옛 형식은 다시 실행하면 바뀌고, `leftAsIs` 로 나오는 등록은 지우고 실행한다.
 
 > **이 명령은 hook 런타임이다.** stdin 으로 PreToolUse 페이로드를 받고 exit 2 로 차단, exit 0 + stdout JSON 으로 확인 요청(Ask)을 신호한다.
 > 등록·설치용으로 호출하지 않는다 — 그건 §4 다.
@@ -87,7 +90,7 @@ atelier git hook list [hookType] [--project-dir=<p>]
 > `--on-failure` 는 준 때만 `onFailure` 로 기록한다. hook 이 실패하거나 시간을 넘겼을 때 Claude Code 가 할 일이고, 2.1.295 부터 적용된다.
 > command 에 따옴표나 `$` 가 있으면 `"$(cat <<'EOF' … EOF)"` 형태의 heredoc 으로 넘긴다.
 > `hooks` 가 객체가 아니거나, settings.json 이 깨진 링크이거나 읽기 전용이면 바꾸지 않고 오류로 끝난다.
-> 객체 하나에 같은 key 가 두 번 있는 파일도 바꾸지 않고 오류로 끝난다. 그대로 저장하면 앞에 적은 값이 지워지기 때문이다. 편집기로 두 값을 하나로 합치고 다시 실행한다.
+> 객체 하나에 같은 key 가 두 번 있는 파일도 바꾸지 않고 오류로 끝난다. 그대로 저장하면 앞에 적은 값이 지워지기 때문이다. 편집기로, 객체와 목록이면 합치고 아니면 하나만 남긴 뒤 다시 실행한다.
 > 이 세 명령은 `<project-dir>/.claude/settings.json` 만 본다. `CLAUDE_CONFIG_DIR` 을 따르지 않으므로, 그 폴더의 `settings.json` 은 편집기로 고친다. 이 변수가 다른 폴더를 가리킬 때 `$HOME/.claude/settings.json` 을 다루면, Claude Code 가 읽는 파일이 따로 있다고 stderr 에 `경고:` 로 알린다. 종료 코드와 stdout 은 그대로다.
 
 ## 4. Guard hook 설치 (`setup guard`)
@@ -98,7 +101,7 @@ atelier git setup guard --project-dir <PATH> --scope <user|project> [--existing-
 
 Write/Edit·Commit guard 2종의 감지·마이그레이션·등록을 한 번에 수행하는 **설치** 명령이다. §2 의 guard
 (런타임)와 별개 surface 인 이유: 런타임은 exit 2 가 "차단" 이라 설치 실패를 그 코드로 신호할 수 없다.
-이 명령은 성공 시 JSON + exit 0, 실패 시 `Error: ...` + exit 1 이며 **절대 exit 2 를 내지 않는다.**
+이 명령은 성공 시 JSON + exit 0, 실패 시 `Error: ...` + exit 1 이다. exit 2 는 틀린 인자뿐이다.
 
 수행 순서:
 
@@ -107,8 +110,8 @@ Write/Edit·Commit guard 2종의 감지·마이그레이션·등록을 한 번�
 1. `git remote set-head origin --auto` (project-dir 기준) — `origin/HEAD` warm-up. 실패해도 계속 진행하고
    `originHeadWarmed: false` 로 보고한다.
 2. 기본 브랜치 감지 — `gh repo view --json defaultBranchRef` → 실패 시 readonly 감지. 값이 없거나 공백이면
-   **`--default-branch` 플래그를 통째로 생략**한다 (값 없는 플래그는 hook 실행 시 clap 파싱 실패 → exit 2 →
-   모든 편집 차단). 감지한 값은 `project` 의 **새 등록에만** 쓴다. 셸에서 따옴표가 필요한 이름은
+   **`--default-branch` 플래그를 통째로 생략**한다 (값 없는 플래그는 틀린 인자라 hook 실행 시 exit 1 → 등록된 명령이
+   2 로 바꿈 → 모든 편집 차단). 감지한 값은 `project` 의 **새 등록에만** 쓴다. 셸에서 따옴표가 필요한 이름은
    명령에 넣지 않는다.
 3. 그 scope 의 settings.json 에 있는 `write`·`commit`·`pr` guard 등록을 새 형식으로 **제자리에서** 바꾼다. matcher, `timeout`, 그 밖의 필드와 명령 인자(`--default-branch` 포함)를 유지한다. legacy `pr-guard` 는 `guard pr` 로 바꾼다. 다른 등록에 완전히 덮이는 중복은 지운다.
    남는 등록이 지우는 등록보다 약하지 않을 때만 덮는 것으로 본다. `commit` 의 `--opaque-exec ask|allow`, 다른 `--project-dir`, 다른 `--default-branch`(한쪽에만 있는 것 포함), 모르는 인자가 있는 등록은 기본 등록을 덮지 않아 둘 다 남는다. `timeout` 이 더 짧거나 숫자가 아닌 등록도 덮지 않는다(없으면 Claude Code 의 기본값 600초로 비교한다). 2.1.295 보다 낮은 Claude Code 는 시간 초과를 통과시키기 때문이다.

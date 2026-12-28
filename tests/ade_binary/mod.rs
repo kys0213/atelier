@@ -187,8 +187,8 @@ pub fn answer() {
             json!({"automations": listed.collect::<Vec<_>>()})
         }
         ["automations", "runs", "--id", _, "--limit", "100", "--json"] => json!({"runs": [
-            {"status": "completed", "startedAt": 1},
-            {"status": "skipped_precheck", "startedAt": null},
+            {"status": "completed", "createdAt": 1},
+            {"status": "skipped_precheck", "createdAt": 2},
         ]}),
         ["automations", "create", ..] => {
             assert!(args.contains(&"--disabled"));

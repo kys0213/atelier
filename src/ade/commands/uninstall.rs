@@ -1,4 +1,6 @@
-use super::dialog::{again, code_of, confirm, only_shown, stopped, Declined, Mode, FAILED, OK};
+use super::dialog::{
+    again, code_of, confirm, only_shown, stopped, unconfirmed, Declined, Mode, FAILED, OK,
+};
 use super::output::{Ask, Output};
 use super::render;
 use super::render_uninstall;
@@ -38,6 +40,7 @@ fn uninstall(call: &Call, ask: &mut dyn Ask, output: &mut Output) -> Result<i32,
             }
             Answer::Yes
         }
+        Mode::Unasked => return Ok(unconfirmed(output)),
         Mode::Apply => Answer::Yes,
         Mode::Ask => confirm(ask, output),
     };

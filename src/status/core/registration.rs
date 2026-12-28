@@ -13,7 +13,7 @@ use crate::config::core::key::{Job, Key};
 use crate::config::core::settings::Settings;
 use crate::shared::clock::Clock;
 use crate::shared::store::Document;
-use crate::sources::orca::{Automation, Orca, OrcaError};
+use crate::sources::orca::{Automation, Orca, OrcaError, Run};
 
 /// A computer that sleeps through a night leaves no longer gap.
 const QUIET_LIMIT: u64 = 24 * 60 * 60;
@@ -88,7 +88,7 @@ pub enum State {
     /// The settings, the record or Orca could not be read.
     Unknown,
     NotRegistered,
-    /// The user removed the one with this ID.
+    /// Orca does not list the registered one with this ID.
     Gone(String),
     Stopped(Stop),
     Found {
@@ -125,7 +125,11 @@ pub enum Checked {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Runs {
     pub started: usize,
+    /// Orca could not start the agent.
+    pub failed: usize,
     pub skipped: usize,
+    /// Orca could not start the newest one. A paused bot is one of the reasons.
+    pub is_last_refused: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,13 +141,28 @@ pub enum Missing {
     Account,
 }
 
+impl Runs {
+    fn count(runs: &[Run]) -> Self {
+        let count =
+            |is_counted: fn(&Run) -> bool| runs.iter().filter(|run| is_counted(run)).count();
+        let failed = count(|run| run.status == "dispatch_failed");
+        let skipped = count(|run| run.status.starts_with("skipped"));
+        let last = runs.iter().max_by_key(|run| run.created_at);
+        Runs {
+            started: runs.len() - failed - skipped,
+            failed,
+            skipped,
+            is_last_refused: last.is_some_and(|run| run.status == "skipped_unavailable"),
+        }
+    }
+}
+
 impl JobStatus {
-    /// Whether more than one automation can do the work, or one that only the
-    /// user knows about does it.
-    pub fn has_rivals(&self) -> bool {
-        let own = usize::from(matches!(self.state, State::Found { .. }));
-        let is_rival = own + self.copies.len() > 1;
-        !self.copies.is_empty() && (is_rival || self.copies.iter().any(|copy| copy.enabled))
+    /// Whether Orca could not start the last round. An automation that is off
+    /// has no further round that could show an end of it.
+    pub fn is_refused(&self) -> bool {
+        matches!(self.state, State::Found { enabled: true, .. })
+            && matches!(&self.runs, Some(Ok(runs)) if runs.is_last_refused)
     }
 }
 
@@ -232,14 +251,7 @@ impl Registration {
                 None => State::Unknown,
             };
             let runs = match &state {
-                State::Found { id, .. } => Some(orca.runs(id).map(|runs| {
-                    let skipped = runs.iter().filter(|run| run.status.starts_with("skipped"));
-                    let skipped = skipped.count();
-                    Runs {
-                        started: runs.len() - skipped,
-                        skipped,
-                    }
-                })),
+                State::Found { id, .. } => Some(orca.runs(id).map(|runs| Runs::count(&runs))),
                 _ => None,
             };
             let own = record.as_ref().and_then(|record| record.entry(job));

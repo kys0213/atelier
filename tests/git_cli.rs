@@ -65,15 +65,77 @@ fn git_unknown_command_errors() {
     atelier().args(["git", "unknown-cmd"]).assert().failure();
 }
 
+/// Every wrong call and a part of the reason that is shown for it.
+const WRONG_GUARD_CALLS: [(&[&str], &str); 14] = [
+    (&["guard"], "write|commit|pr"),
+    (&["guard", ""], "write|commit|pr"),
+    (&["guard", "push"], "push"),
+    (&["guard", "push", "--no-such-option"], "--no-such-option"),
+    (&["guard", "write", "--no-such-option"], "--no-such-option"),
+    (&["guard", "commit", "--opaque-exec", "maybe"], "maybe"),
+    (&["guard", "commit", "--opaque-exec"], "--opaque-exec"),
+    (&["guard", "write", "--default-branch"], "--default-branch"),
+    (&["guard", "pr", "--project-dir"], "--project-dir"),
+    (
+        &["guard", "pr", "--project-dir", "a", "--project-dir", "b"],
+        "--project-dir",
+    ),
+    (&["guard", "commit", "left-over"], "left-over"),
+    (&["pr-guard", "--no-such-option"], "--no-such-option"),
+    (&["pr-guard", "--opaque-exec=maybe"], "--opaque-exec"),
+    (&["pr-guard", "left-over"], "left-over"),
+];
+
 #[test]
-fn git_guard_missing_target_usage() {
-    atelier()
-        .args(["git", "guard"])
-        .write_stdin("{}")
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains("Usage"))
-        .stderr(predicate::str::contains("pr"));
+fn a_wrong_guard_call_exits_one_and_says_that_nothing_was_checked() {
+    let repo = repo_on_branch("main");
+    let payload = serde_json::json!({
+        "cwd": repo.path(),
+        "tool_input": { "command": "git commit -m x", "file_path": repo.path().join("a") },
+    });
+    for (args, reason) in WRONG_GUARD_CALLS {
+        atelier()
+            .arg("git")
+            .args(args)
+            .current_dir(repo.path())
+            .write_stdin(payload.to_string())
+            .assert()
+            .code(1)
+            .stdout(predicate::str::is_empty())
+            .stderr(predicate::str::contains(reason))
+            .stderr(predicate::str::contains("검사하지 않았습니다"))
+            .stderr(predicate::str::contains("통과").not());
+    }
+}
+
+#[test]
+fn help_of_the_guards_exits_zero() {
+    for args in [
+        &["guard", "--help"][..],
+        &["guard", "write", "-h"],
+        &["pr-guard", "--help"],
+    ] {
+        atelier()
+            .arg("git")
+            .args(args)
+            .assert()
+            .code(0)
+            .stdout(predicate::str::contains("Usage"))
+            .stderr(predicate::str::is_empty());
+    }
+}
+
+#[test]
+fn wrong_arguments_of_the_other_git_commands_exit_two() {
+    for args in [
+        &["--no-such-option", "guard"][..],
+        &["no-such-command"],
+        &["reviews", "guard"],
+        &["hook", "list", "--no-such-option"],
+        &["setup", "guard", "--no-such-option"],
+    ] {
+        atelier().arg("git").args(args).assert().code(2);
+    }
 }
 
 #[test]

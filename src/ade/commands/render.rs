@@ -16,6 +16,9 @@ use crate::shared::text::{escape_unprintable, is_unprintable, shell_quote};
 use crate::sources::gh::GhError;
 use crate::sources::orca::{Bot, OrcaError, Refusal, Runtime, APP_PATH, PRECHECK_TIMEOUT_SECONDS};
 
+/// Orca lists only the automations of the profile in use.
+pub const UNLISTED: &str = "Orca에서 지웠거나 Orca의 profile을 바꾼 것일 수 있습니다. profile을 바꿨으면 등록한 profile에서 실행하세요";
+
 pub fn bot(bot: &Bot) -> String {
     let paused = if bot.paused { " (멈춤)" } else { "" };
     format!("{}{paused}", escape_unprintable(&bot.name))
@@ -348,8 +351,9 @@ fn event(event: &Event, report: &JobReport) -> String {
         Event::LeftTold => "켜다가 멈췄거나 Orca에서 끈 것이라 켜지 않았습니다".to_string(),
         Event::LeftOff => "Orca에서 끈 것이라 켜지 않았습니다".to_string(),
         Event::Gone(id) => format!(
-            "Orca에서 지운 것이라 다시 만들지 않았습니다 (ID {}). 다시 만들려면 `atelier ade plugin uninstall --orca` 뒤에 `install`을 실행하세요",
-            escape_unprintable(id)
+            "등록한 자동화가 Orca의 목록에 없어 다시 만들지 않았습니다 (ID {}). {}",
+            escape_unprintable(id),
+            make_again()
         ),
         Event::Stopped(stop) => stopped(stop),
         Event::Blocked(Blocked::NoRepos) => {
@@ -377,6 +381,11 @@ fn event(event: &Event, report: &JobReport) -> String {
         Event::OtherBot { held: false } => {
             "등록된 봇이 --bot과 다릅니다. 봇은 바꾸지 않았으니 Orca에서 바꾸세요".to_string()
         }
+        Event::BotPaused(bot) => format!(
+            "봇이 멈춰 있어 자동화가 돌지 않습니다. Orca에서 이 봇을 다시 시작하세요: {} (ID {})",
+            escape_unprintable(&bot.name),
+            escape_unprintable(&bot.id)
+        ),
         Event::Copy { id, name, enabled } => copy(id, name, *enabled),
         Event::CreateRefused { reason, bot } => {
             let next = if bot.contains(is_unprintable) {
@@ -460,6 +469,13 @@ fn event(event: &Event, report: &JobReport) -> String {
         }
         Event::Unrecorded(line) => format!("설치 기록을 쓰지 못했습니다: {line}"),
     }
+}
+
+/// For a registered automation that Orca does not list.
+pub fn make_again() -> String {
+    format!(
+        "{UNLISTED}. 정말 지웠을 때만 `atelier ade plugin uninstall --orca` 뒤에 `atelier ade plugin install --orca`로 다시 만드세요"
+    )
 }
 
 pub fn turn_on(id: &str) -> String {

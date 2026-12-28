@@ -1,4 +1,4 @@
-use crate::ade::commands::render::{copy, orca_error, stopped, turn_on, unready};
+use crate::ade::commands::render::{copy, make_again, orca_error, stopped, turn_on, unready};
 use crate::ade::commands::render_uninstall::changed;
 use crate::ade::core::facts::Files;
 use crate::ade::core::texts::texts;
@@ -81,7 +81,7 @@ fn job(found: &JobStatus, now: u64) -> Told {
     let state = match &found.state {
         State::Unknown => "켜짐을 확인하지 못함",
         State::NotRegistered => "등록되지 않음",
-        State::Gone(_) => "없음",
+        State::Gone(_) => "목록에 없음",
         State::Stopped(_) => "정하지 못함",
         State::Found { enabled: true, .. } => "켜짐",
         State::Found { enabled: false, .. } => "꺼짐",
@@ -89,14 +89,30 @@ fn job(found: &JobStatus, now: u64) -> Told {
     let checked = checked(found, now, &mut told);
     told.line = format!("{}: {state} · {checked}", texts(found.job).name);
     match &found.runs {
-        Some(Ok(Runs { started, skipped })) => told.notices.push(format!(
-            "Orca의 최근 기록: 에이전트 실행 {started}회, 건너뜀 {skipped}회 (Orca가 건너뛴 기록을 일부만 보관해서 건너뛴 수는 정확하지 않습니다)"
-        )),
+        Some(Ok(Runs {
+            started,
+            failed,
+            skipped,
+            ..
+        })) => {
+            let failed = match failed {
+                0 => String::new(),
+                failed => format!(", 시작 실패 {failed}회"),
+            };
+            told.notices.push(format!(
+                "Orca의 최근 기록: 에이전트 실행 {started}회{failed}, 건너뜀 {skipped}회 (Orca가 건너뛴 기록을 일부만 보관해서 건너뛴 수는 정확하지 않습니다)"
+            ));
+        }
         Some(Err(error)) => told.notice(format!(
             "Orca의 실행 기록을 읽지 못했습니다: {}",
             orca_error(error)
         )),
         None => {}
+    }
+    if found.is_refused() {
+        told.todo(
+            "Orca가 최근 회차를 시작하지 못했습니다. Orca에서 봇이 멈춰 있는지, 실행 기록의 이유가 무엇인지 보세요. 고치면 다음 회차 뒤에 이 할 일이 사라집니다",
+        );
     }
     for check in &found.failing.checks {
         told.todo(format!(
@@ -136,7 +152,7 @@ fn job(found: &JobStatus, now: u64) -> Told {
     }
     for Copied { id, name, enabled } in &found.copies {
         let line = copy(id, name, *enabled);
-        if found.has_rivals() {
+        if *enabled {
             told.todo(line);
         } else {
             told.notice(line);
@@ -146,8 +162,9 @@ fn job(found: &JobStatus, now: u64) -> Told {
         State::Unknown => {}
         State::NotRegistered => told.todo(format!("등록하세요: {INSTALL}")),
         State::Gone(id) => told.notice(format!(
-            "Orca에서 지운 자동화입니다 (ID {}). 다시 만들려면 `atelier ade plugin uninstall --orca` 뒤에 `{INSTALL}`를 실행하세요",
-            escape_unprintable(id)
+            "등록한 자동화가 Orca의 목록에 없습니다 (ID {}). {}",
+            escape_unprintable(id),
+            make_again()
         )),
         State::Stopped(stop) => told.todo(stopped(stop)),
         State::Found { id, notes, .. } => {
