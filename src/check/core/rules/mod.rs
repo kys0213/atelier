@@ -47,6 +47,19 @@ pub trait CheckRule {
     fn ongoing(&self, _now: u64) -> Vec<Ongoing> {
         Vec::new()
     }
+
+    /// The failures of a whole other job that go on, by what the last scan of
+    /// `unit` left in `memo`.
+    fn ongoing_of_job(&self, _unit: &str, _memo: &Value) -> Vec<JobFailure> {
+        Vec::new()
+    }
+}
+
+/// A failure that no unit of the job has.
+pub struct JobFailure {
+    pub job: Job,
+    pub code: &'static str,
+    pub since: u64,
 }
 
 pub struct Ongoing {

@@ -2,7 +2,7 @@ use super::hints::hint;
 use super::job::JobChecks;
 use super::output::Output;
 use crate::check::core::engine::{Runner, ScopeId, UnitFailure};
-use crate::check::core::rules::{CheckRule, Ongoing};
+use crate::check::core::rules::{CheckRule, JobFailure, Ongoing};
 use crate::shared::clock::utc_minute;
 use crate::shared::text::escape_unprintable;
 
@@ -42,7 +42,19 @@ impl Session<'_> {
         rules.flat_map(|rule| rule.ongoing(now)).collect()
     }
 
+    /// What goes on after a round, also when its items were taken.
     pub fn tell_ongoing(&self, output: &mut Output) {
+        match self.runner.memos() {
+            Ok(memos) => {
+                for unit in self.units() {
+                    if let Some(memo) = memos.get(&unit.scope) {
+                        let failures = unit.rule.ongoing_of_job(unit.scope.unit(), memo);
+                        failures.iter().for_each(|it| tell_job_failure(it, output));
+                    }
+                }
+            }
+            Err(error) => output.say(&error.line()),
+        }
         for Ongoing { job, unit, failing } in self.ongoing() {
             output.say(&format!(
                 "이어지는 고장: {} {unit} ({}): {}부터 {}번 연속 실패했습니다. {}",
@@ -67,6 +79,16 @@ impl Session<'_> {
             }
         }
     }
+}
+
+fn tell_job_failure(failure: &JobFailure, output: &mut Output) {
+    let JobFailure { job, code, since } = failure;
+    output.say(&format!(
+        "이어지는 고장: {} ({code}): {}부터 이어지고 있습니다. {}",
+        job.name(),
+        utc_minute(*since),
+        hint(code, *job, "")
+    ));
 }
 
 pub fn code_of<'a>(failures: &'a [UnitFailure], unit: &Unit) -> Option<&'a str> {
