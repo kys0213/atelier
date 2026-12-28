@@ -174,6 +174,23 @@ fn an_uninstall_needs_neither_gh_nor_the_installed_program() {
 }
 
 #[test]
+fn an_orca_that_is_missing_is_told_with_the_places() {
+    let ade = registered();
+    let mut config: Value =
+        serde_json::from_slice(&fs::read(ade.at(".atelier/config.json")).unwrap()).unwrap();
+    config["paths"]["orca"] = json!(ade.at("missing/orca"));
+    ade.0.configure(config);
+    let before = record(&ade);
+    let ended = uninstall(&ade, &["--yes"]);
+    let looked = "찾아본 곳: 설정의 paths.orca. 정하지 않았으면 PATH와 /Applications/Orca.app/";
+    assert_ends(&ended, 1, &["할 일:", looked, "바꾸지 않았습니다"]);
+    let shown = format!("{}{}", ended.stdout, ended.stderr);
+    assert!(!shown.contains(ade.at("").to_str().unwrap()), "{shown}");
+    assert!(!ade.orca_was_called());
+    assert_eq!((record(&ade), ade.automations().len()), (before, 2));
+}
+
+#[test]
 fn a_report_that_nobody_reads_is_not_a_success() {
     let ade = registered();
     let (reader, writer) = std::io::pipe().unwrap();
