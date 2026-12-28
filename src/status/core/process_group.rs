@@ -19,7 +19,9 @@ static PENDING: AtomicI32 = AtomicI32::new(0);
 /// ends the group unless the program was seen to end by itself.
 ///
 /// A caller of this library may have handlers of its own for these signals. They
-/// are not called while the program runs: the signal ends this process.
+/// are not called while the program runs: the signal ends this process. Any other
+/// thread of the caller that does not block these signals can run the handler of
+/// this module.
 pub struct ProcessGroup {
     /// `None` before the start, and again after it was waited for: the system
     /// can then give its id to another process.
