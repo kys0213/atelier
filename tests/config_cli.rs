@@ -95,6 +95,59 @@ fn get_falls_back_to_the_default_and_exits_one_without_a_value() {
 }
 
 #[test]
+fn get_prints_nothing_but_one_line_for_each_value() {
+    let home = Home::with_config(json!({
+        "schema": 1,
+        "repos": [],
+        "account": "monalisa octocat",
+        "paths": {"gh": "/opt/my tools/gh"},
+        "jobs": {
+            "intake": {"checks": ["new", "a\nb\r"], "bot": "bot=1"},
+            "health": {"checks": []},
+        },
+        "later": true,
+    }));
+    for (key, stdout) in [
+        ("account", "monalisa octocat\n"),
+        ("paths.gh", "/opt/my tools/gh\n"),
+        ("jobs.intake.bot", "bot=1\n"),
+        ("jobs.intake.checks", "new\na\\u{a}b\\u{d}\n"),
+        ("jobs.health.checks", ""),
+        ("repos", ""),
+    ] {
+        let got = home.run(&["get", key]);
+        assert_eq!((got.code, got.stdout.as_str()), (0, stdout), "{key}");
+        assert_eq!(got.stderr, "", "{key}");
+    }
+    let missing = home.run(&["get", "jobs.health.bot"]);
+    assert_eq!((missing.code, missing.stdout.as_str()), (1, ""));
+}
+
+#[test]
+fn a_value_other_than_a_check_name_never_has_a_line_break() {
+    for (key, config) in [
+        (
+            "repos",
+            json!({"schema": 1, "repos": ["example-org/app\n"]}),
+        ),
+        ("account", json!({"schema": 1, "account": "a\nb"})),
+        ("paths.gh", json!({"schema": 1, "paths": {"gh": "/a\nb"}})),
+        (
+            "paths.orca",
+            json!({"schema": 1, "paths": {"orca": "/a\nb"}}),
+        ),
+        (
+            "jobs.intake.bot",
+            json!({"schema": 1, "jobs": {"intake": {"bot": "a\nb"}}}),
+        ),
+    ] {
+        let got = Home::with_config(config).run(&["get", key]);
+        assert_eq!((got.code, got.stdout.as_str()), (3, ""), "{key}");
+        assert!(got.stderr.contains(key), "{}", got.stderr);
+    }
+}
+
+#[test]
 fn unset_returns_a_key_to_its_default() {
     let home = Home::new();
     home.run(&["set", "jobs.intake.checks", "new.issue"]);
