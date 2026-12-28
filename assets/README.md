@@ -63,12 +63,14 @@ atelier는 단일 Rust crate(저장소 루트)로 빌드되며, 바이너리 `at
 
 ```
 atelier config <get|set|list>             # 이 컴퓨터의 설정 (~/.atelier/config.json)
+atelier check <run|baseline|preview|due|ack|guide> # 새 이슈와 점검 고장을 찾아 종료 코드로 답함 (설명은 저장소 루트의 README)
+atelier ade plugin <install|uninstall> --orca # check 를 주기적으로 부르는 자동화를 Orca 에 등록/제거
 atelier drift <check|sync>                # setup 이 복사한 산출물의 드리프트 판정/갱신 (shell 스크립트 → Rust 포팅)
 atelier git <reviews|guard|hook>          # git-utils 의 기계적 호출 표면 (TypeScript → Rust 포팅)
 atelier session <push-check|ensure-env>   # 세션 경계 hook (SessionStart / Stop)
 atelier orchestrator <spawn-check|compact-note>      # function hooks 모듈이 위임하는 결정적 판정 (아래 §Function hooks)
 atelier code-style <install|update|check|restore|uninstall> # 프로젝트 코드 스타일 룰(base·언어·앱 성격) 설치·갱신·점검·제어 (/atelier:code-style)
-atelier status                            # 새 CLI 를 덮어쓸 수 있는 옛 플러그인(0.68.1 미만)이 있는지 확인 (읽기 전용)
+atelier status                            # Orca 자동화의 상태와, 새 CLI 를 덮어쓸 수 있는 옛 플러그인(0.68.1 미만)이 있는지 확인 (읽기 전용)
 ```
 
 `config` 는 이 컴퓨터의 값을 `~/.atelier/config.json` 에 둡니다. 이 파일을 dotfiles 저장소의 링크로 두면 링크는 그대로 두고

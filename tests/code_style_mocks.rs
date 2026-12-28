@@ -15,6 +15,7 @@ use atelier::drift::core::artifact::{ArtifactFs, BackupClock};
 use atelier::drift::core::types::ArtifactContent;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 pub const TS: &str = "20260821-120000";
 
@@ -239,10 +240,6 @@ impl RuleTreeFs for MemFs {
         Ok(self.is_dir(path))
     }
 
-    fn link_target(&self, _path: &str) -> Option<String> {
-        None
-    }
-
     fn is_dir(&self, path: &str) -> bool {
         let prefix = format!("{path}/");
         self.files.borrow().keys().any(|k| k.starts_with(&prefix))
@@ -298,6 +295,14 @@ impl RuleTreeFs for MemFs {
         }
         self.removals.borrow_mut().push(path.to_string());
         Ok(())
+    }
+
+    fn link_target(&self, _path: &str) -> Option<String> {
+        None
+    }
+
+    fn real_path(&self, path: &str) -> Result<PathBuf, String> {
+        Ok(PathBuf::from(path))
     }
 }
 
