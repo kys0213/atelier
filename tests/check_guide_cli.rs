@@ -249,10 +249,24 @@ fn the_guide_names_the_failures_that_a_preview_cannot_show() {
     }
 }
 
+fn the_step(guide: &str, number: &str) -> String {
+    let mut lines = guide.lines().skip_while(|line| !line.starts_with(number));
+    let first = lines.next().unwrap();
+    let rest = lines.take_while(|line| line.is_empty() || line.starts_with(' '));
+    std::iter::once(first)
+        .chain(rest)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[test]
-fn a_failure_that_was_told_is_only_in_the_errors() {
+fn a_failure_without_an_item_is_still_told_to_the_owner() {
     let guide = guide("health");
-    assert!(guide.contains("`errors`만 있으면 이미 건으로 알린 고장입니다"));
+    let telling = the_step(&guide, "3. ");
+    for part in ["`errors`", "한 번만", "이어지는 고장"] {
+        assert!(telling.contains(part), "{part}\n{telling}");
+    }
+    assert!(!guide.contains("다시 알리지 마세요"));
     let home = Home::watching(&[APP]);
     home.fails(APP, "HTTP 401: Bad credentials");
     assert_eq!(home.code(&["run", "intake"]), 5);
