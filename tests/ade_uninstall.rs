@@ -384,7 +384,9 @@ fn a_broken_record_removes_nothing_and_is_kept() {
         let kept = std::fs::read_to_string(world.path("install.json")).unwrap();
         assert_eq!(kept, content);
 
-        assert_says(&apply(&world), 1, &["할 일:", "이미 꺼져"]);
+        let again = apply(&world);
+        assert_says(&again, 1, &["할 일:", "이미 꺼져"]);
+        assert!(!again.out.contains("바꿀 것이 없습니다"), "{}", again.out);
         assert_eq!(world.changes(), [""; 0]);
     }
 }
@@ -682,6 +684,7 @@ fn copies_that_stay_on_are_no_success_in_any_run() {
     for _ in 0..2 {
         let said = apply(&world);
         assert_says(&said, 1, &["할 일:", "one, two"]);
+        assert!(!said.out.contains("바꿀 것이 없습니다"), "{}", said.out);
         assert!(!said.out.contains("~/.local/bin/atelier"), "{}", said.out);
     }
     assert_eq!(world.changes(), ["remove auto-intake"]);

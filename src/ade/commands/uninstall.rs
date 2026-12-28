@@ -33,7 +33,9 @@ fn uninstall(call: &Call, ask: &mut dyn Ask, output: &mut Output) -> Result<i32,
     let answer = match call.mode {
         Mode::Show => return Ok(only_shown(output)),
         _ if !plan.has_changes() => {
-            output.line("\n바꿀 것이 없습니다");
+            if !plan.needs_user() {
+                output.line("\n바꿀 것이 없습니다");
+            }
             Answer::Yes
         }
         Mode::Apply => Answer::Yes,
