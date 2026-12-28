@@ -1,4 +1,4 @@
-use super::outside::End;
+use super::outside::{Action, End};
 use super::plan::Stop;
 use crate::config::core::key::Job;
 use crate::sources::gh::GhError;
@@ -39,6 +39,8 @@ pub enum Event {
     /// It was on already.
     Tried,
 
+    /// What a check that worked told.
+    CheckSaid(Action, String),
     /// Orca stored a text with other blanks or line ends.
     Tidied,
     /// The user changed a text of an automation that was armed.
@@ -118,7 +120,8 @@ impl Event {
             | Event::Baselined
             | Event::TurnedOn
             | Event::Tried => Kind::Done,
-            Event::Tidied
+            Event::CheckSaid(..)
+            | Event::Tidied
             | Event::TextEdited
             | Event::LeftOff
             | Event::Gone(_)

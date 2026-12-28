@@ -26,7 +26,7 @@ const INTAKE: Texts = Texts {
 
 const HEALTH: Texts = Texts {
     name: "atelier/health",
-    schedule: "0 * * * *",
+    schedule: "5 * * * *",
     runs_per_day: 24,
     prompt: r#""$HOME/.local/bin/atelier" check guide health 를 실행하고, 나온 절차대로 처리하세요.
 명령이 없거나 실패하면 자동화 점검이 멈춘 것입니다. 종료 코드와 오류를 주인에게 알리고,

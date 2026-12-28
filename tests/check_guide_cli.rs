@@ -1,11 +1,13 @@
 mod check_home;
 mod fake_command;
 
+use atelier::shared::exec;
 use check_home::*;
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::process::Command;
+use std::time::Duration;
 
 const ATELIER: &str = r#""$HOME/.local/bin/atelier""#;
 const JOBS: [&str; 2] = ["intake", "health"];
@@ -44,9 +46,10 @@ fn follow(home: &Home, line: &str) -> Outcome {
     let mut shell = Command::new("/bin/sh");
     shell.args(["-c", line]).env_clear();
     shell.env("HOME", home.at("")).current_dir(home.at(""));
-    let output = shell.output().unwrap();
+    let limit = Duration::from_secs(60);
+    let output = exec::run(&mut shell, &home.at(""), limit).unwrap();
     Outcome {
-        code: output.status.code().unwrap(),
+        code: output.code.unwrap(),
         stdout: String::from_utf8(output.stdout).unwrap(),
         stderr: String::from_utf8(output.stderr).unwrap(),
     }
@@ -132,7 +135,9 @@ fn every_command_of_atelier_is_complete_and_found_without_a_path() {
             let bare = format!("atelier {subcommand}");
             assert!(!guide.contains(&bare), "{job}: {bare}");
         }
-        for line in lines {
+        let mentioned = guide.split('`').filter(|part| part.starts_with("check "));
+        let mentioned = mentioned.map(|command| format!("{ATELIER} {command}"));
+        for line in lines.into_iter().chain(mentioned) {
             let line = line.replace("<key>", "k").replace("<facts.job>", "intake");
             assert!(!line.contains('<'), "{line}");
             let ended = follow(&home, &line);
@@ -160,6 +165,9 @@ fn the_guide_of_intake_closes_what_was_handed_out() {
             &[
                 ("`items`", "/items"),
                 ("`errors`", "/errors"),
+                ("`in_progress`", "/in_progress"),
+                ("`lease_expired`", "/lease_expired"),
+                ("`pending_remaining`", "/pending_remaining"),
                 ("<key>", "/items/0/key"),
                 ("`unit`", "/items/0/unit"),
                 ("`facts.url`", "/items/0/facts/url"),
@@ -195,6 +203,12 @@ fn the_guide_of_health_closes_what_was_handed_out() {
                 ("`facts.rule`", "/items/0/facts/rule"),
                 ("`facts.failed_unit`", "/items/0/facts/failed_unit"),
                 ("`facts.code`", "/items/0/facts/code"),
+                ("`errors`", "/errors"),
+                ("`rule`", "/errors/0/rule"),
+                ("`unit`", "/errors/0/unit"),
+                ("`code`", "/errors/0/code"),
+                ("`class`", "/errors/0/class"),
+                ("`since`", "/errors/0/since"),
                 ("`untrusted`", "/items/0/untrusted"),
             ],
         );
@@ -233,4 +247,67 @@ fn the_guide_names_the_failures_that_a_preview_cannot_show() {
     for code in ["`round_unfinished`", "`items_unclaimed`"] {
         assert!(guide.contains(code), "{code}");
     }
+}
+
+fn the_step(guide: &str, number: &str) -> String {
+    let mut lines = guide.lines().skip_while(|line| !line.starts_with(number));
+    let first = lines.next().unwrap();
+    let rest = lines.take_while(|line| line.is_empty() || line.starts_with(' '));
+    std::iter::once(first)
+        .chain(rest)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn a_failure_without_an_item_is_still_told_to_the_owner() {
+    let guide = guide("health");
+    let telling = the_step(&guide, "3. ");
+    for part in ["`errors`", "한 번만", "이어지는 고장"] {
+        assert!(telling.contains(part), "{part}\n{telling}");
+    }
+    assert!(!guide.contains("다시 알리지 마세요"));
+    let home = Home::watching(&[APP]);
+    home.fails(APP, "HTTP 401: Bad credentials");
+    assert_eq!(home.code(&["run", "intake"]), 5);
+    assert_eq!(home.code(&["run", "health"]), 0);
+    let first = due(&home, &guide);
+    let ack = the_command(&guide, "check ack health <key> --result acted");
+    let key = first["items"][0]["key"].as_str().unwrap();
+    assert_eq!(follow(&home, &ack.replace("<key>", key)).code, 0);
+
+    let again = due(&home, &guide);
+    assert_eq!(again["items"], json!([]));
+    assert_eq!(again["errors"], first["errors"]);
+    assert_eq!(
+        again["errors"][0]["rule"],
+        first["items"][0]["facts"]["rule"]
+    );
+    assert_eq!(
+        again["errors"][0]["unit"],
+        first["items"][0]["facts"]["failed_unit"]
+    );
+    assert_eq!(follow(&home, &the_command(&guide, "check run")).code, 1);
+}
+
+#[test]
+fn every_guide_tells_what_removing_a_repo_loses() {
+    for job in JOBS {
+        let guide = guide(job);
+        for part in ["저장소를 빼기 전에", "다시 넣은 뒤"] {
+            assert!(guide.contains(part), "{job}: {part}");
+        }
+    }
+    let guide = guide("intake");
+    let home = Home::watching(&[APP, OTHER]);
+    let open = [issue(APP, 11), issue(APP, 10)];
+    home.lists(APP, "open", &open);
+    home.lists(APP, "all", &open);
+    assert_eq!(home.code(&["run", "intake"]), 0);
+    home.configure(json!({"schema": 1, "repos": [OTHER]}));
+    let removed = home.run(&["run", "intake"]);
+    assert!(removed.stderr.contains("대기 1건"), "{}", removed.stderr);
+    home.configure(json!({"schema": 1, "repos": [APP, OTHER]}));
+    assert_eq!(home.code(&["baseline", "intake"]), 0);
+    assert_eq!(due(&home, &guide)["items"], json!([]));
 }

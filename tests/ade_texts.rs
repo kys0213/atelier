@@ -1,11 +1,15 @@
 mod fake_command;
 
 use atelier::ade::core::texts::{is_marked, texts, Difference};
+use atelier::check::core::engine::BUDGET;
 use atelier::config::core::key::Job;
-use atelier::sources::orca::Precheck;
+use atelier::shared::exec;
+use atelier::shared::store::LOCK_WAIT;
+use atelier::sources::orca::{Precheck, PRECHECK_TIMEOUT_SECONDS};
 use fake_command::add_command;
 use std::fs;
 use std::process::Command;
+use std::time::Duration;
 use tempfile::TempDir;
 
 /// The exit code and stdout of a shell with the environment of an automation.
@@ -13,9 +17,9 @@ fn shell(home: &TempDir, line: &str) -> (i32, String) {
     let mut shell = Command::new("/bin/sh");
     shell.args(["-c", line]).env_clear();
     shell.env("HOME", home.path()).env("PATH", "/usr/bin:/bin");
-    let ended = shell.output().unwrap();
+    let ended = exec::run(&mut shell, home.path(), Duration::from_secs(60)).unwrap();
     let stdout = String::from_utf8(ended.stdout).unwrap();
-    (ended.status.code().unwrap(), stdout)
+    (ended.code.unwrap(), stdout)
 }
 
 fn home_with_program(body: &str) -> TempDir {
@@ -30,9 +34,42 @@ fn each_job_has_its_own_name_schedule_and_mark() {
     let found = Job::ALL.map(texts).map(|t| (t.name, t.schedule, t.mark));
     let expected = [
         ("atelier/intake", "*/10 * * * *", "[atelier:intake]"),
-        ("atelier/health", "0 * * * *", "[atelier:health]"),
+        ("atelier/health", "5 * * * *", "[atelier:health]"),
     ];
     assert_eq!(found, expected);
+}
+
+/// The minutes of an hour in which a job starts, every hour.
+fn minutes(job: Job) -> Vec<u32> {
+    let (minute, hours) = texts(job).schedule.split_once(' ').unwrap();
+    assert_eq!(hours, "* * * *");
+    match minute.strip_prefix("*/") {
+        Some(step) => (0..60).step_by(step.parse().unwrap()).collect(),
+        None => vec![minute.parse().unwrap()],
+    }
+}
+
+/// `health` would take a round of `intake` that has only just begun for one
+/// that did not end.
+#[test]
+fn the_two_jobs_never_start_in_the_same_minute() {
+    let [intake, health] = [Job::Intake, Job::Health].map(minutes);
+    for one in &health {
+        for other in &intake {
+            let apart = one.abs_diff(*other);
+            let apart = apart.min(60 - apart);
+            assert!(apart >= 5, "{one} and {other} are {apart} minutes apart");
+        }
+    }
+    assert_eq!((intake.len() * 24, health.len() * 24), (144, 24));
+}
+
+/// Orca skips a run whose check takes too long, and tells nobody.
+#[test]
+fn a_check_ends_before_orca_stops_it() {
+    let to_begin_and_to_end = LOCK_WAIT * 2;
+    let longest = BUDGET + to_begin_and_to_end;
+    assert!(longest < Duration::from_secs(PRECHECK_TIMEOUT_SECONDS));
 }
 
 #[test]

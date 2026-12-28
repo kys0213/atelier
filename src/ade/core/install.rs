@@ -724,11 +724,23 @@ impl Work<'_> {
     fn baseline(&mut self) -> Result<(), Ended> {
         let program = self.installer.outside.program;
         match program.check(Action::Baseline, self.plan.job) {
-            End::Exited { code: Some(0), .. } => {
+            End::Exited {
+                code: Some(0),
+                stdout,
+                stderr,
+            } => {
                 self.tell(Event::Baselined);
+                self.pass_on(Action::Baseline, stdout + &stderr);
                 Ok(())
             }
             end => self.end(Event::BaselineFailed(end)),
+        }
+    }
+
+    /// It can tell about work that it dropped with a repo.
+    fn pass_on(&mut self, action: Action, said: String) {
+        if !said.trim().is_empty() {
+            self.tell(Event::CheckSaid(action, said));
         }
     }
 
@@ -736,8 +748,13 @@ impl Work<'_> {
         let program = self.installer.outside.program;
         match program.check(Action::Run, self.plan.job) {
             End::Exited {
-                code: Some(0 | 1), ..
-            } => Ok(()),
+                code: Some(0 | 1),
+                stderr,
+                ..
+            } => {
+                self.pass_on(Action::Run, stderr);
+                Ok(())
+            }
             end => self.end(Event::TrialFailed(end)),
         }
     }

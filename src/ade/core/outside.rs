@@ -57,6 +57,7 @@ pub enum End {
     /// `code` is `None` when a signal ended it.
     Exited {
         code: Option<i32>,
+        stdout: String,
         stderr: String,
     },
     TimedOut,
@@ -83,6 +84,7 @@ impl Program for Installed {
         match exec::run(&mut command, &self.folder, limit) {
             Ok(finished) => End::Exited {
                 code: finished.code,
+                stdout: String::from_utf8_lossy(&finished.stdout).into_owned(),
                 stderr: String::from_utf8_lossy(&finished.stderr).into_owned(),
             },
             Err(Stopped::TimedOut) => End::TimedOut,

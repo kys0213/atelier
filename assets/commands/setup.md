@@ -69,7 +69,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/ensure-binary.sh"
    atelier git setup guard --project-dir "${CLAUDE_PROJECT_DIR:-.}" --scope user --dry-run
    ```
    - `changes` 에 `before` 가 있는 항목이 있으면 이미 켠 guard 를 바꾸는 것입니다. `before` 와 `after` 를 보여 주고 AskUserQuestion 으로 동의를 받습니다. 동의하지 않거나 물을 수 없으면 등록하지 않습니다.
-   - `--scope project` 로 등록할 때는 항상 먼저 묻습니다. `.claude/settings.json` 을 커밋하면 팀원에게도 적용되기 때문입니다. **CLI 가 없는 팀원은 경고만 보고 계속 작업하지만, 설치한 CLI 가 고장 난 팀원은 편집과 Bash 가 막힌다**고 알립니다.
+   - `--scope project` 로 등록할 때는 항상 먼저 묻습니다. `.claude/settings.json` 을 커밋하면 팀원에게도 적용되기 때문입니다. **`~/.local/bin/atelier` 가 없는 팀원은 경고만 보고 보호 없이 계속 작업합니다. atelier 를 다른 위치에 설치한 팀원도 같습니다. 설치한 CLI 가 고장 난 팀원은 편집과 Bash 가 막힙니다.** 이 내용을 함께 알립니다.
 
    그다음 `--dry-run` 을 빼고 실행합니다:
    ```bash
@@ -82,8 +82,9 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/ensure-binary.sh"
    `Error: ...` 를 stderr 에 출력하고 exit 1 이므로, 이후 Step 을 진행하지 말고 사용자에게 안내합니다.
    결과에서 다음을 사용자에게 알립니다:
    - `changes[].before` 전체 — 되돌릴 때 씁니다 (§되돌리기)
-   - `leftAsIs` — 직접 감싸거나 고친 등록이라 바꾸지 않은 명령
+   - `leftAsIs` — 직접 감싸거나 고친 등록이라 바꾸지 않은 명령. atelier 를 실행하지 못할 때 막지 않을 수 있습니다. 새 형식을 원하면 이 등록을 지우고(Step 5 의 비활성화) 다시 실행합니다
    - `elsewhere` — 다른 설정 파일에 있는 guard. 바꾸지 않았고, 같은 도구 호출에서 함께 실행됩니다
+   - `invalidTimeouts` — `timeout` 이 0 이하이거나 숫자가 아닌 guard. **Claude Code 가 `settingsPath` 의 파일 전체를 적용하지 않아서 그 파일의 guard 가 모두 동작하지 않습니다**(2.1.358 에서 확인). 권한 규칙과 다른 hook 도 같습니다. 고치지 않았으므로, 사용자가 그 항목의 `timeout` 을 지우거나 0보다 큰 숫자로 바꾸도록 안내합니다
    - atelier 를 실행하지 못할 때의 동작과 끄는 방법 (§Guard 가 실행되지 않을 때)
 
    > 서브커맨드의 수행 순서·플래그 의미(warm-up·감지·마이그레이션·등록, `--scope`, `--dry-run`, 멱등성)는
@@ -188,21 +189,28 @@ alias git-utils='atelier git'
 
 ## Guard 가 실행되지 않을 때
 
-| 등록한 곳 | CLI 가 없음 | 설치됐지만 실행 실패·시간 초과 |
+| 등록한 곳 | `~/.local/bin/atelier` 가 없음 | 설치됐지만 실행 실패·시간 초과 |
 |---|---|---|
 | 개인 설정 (`--scope user`) | 막음 | 막음 |
 | 프로젝트 설정 (`--scope project`) | 경고하고 진행 | 막음 |
 | 둘 다 | 막음 | 막음 |
 
+- **atelier 를 다른 위치에 설치했으면 없는 것으로 봅니다.** `PATH` 에 있어도 같습니다. 프로젝트 설정의 경고에 `~/.local/bin/atelier` 가 없다고 나옵니다. 그 팀원은 링크를 만들면 guard 가 동작합니다:
+  ```bash
+  mkdir -p ~/.local/bin && ln -s '<설치한 atelier 의 절대 경로>' ~/.local/bin/atelier
+  ```
 - 가리키는 파일이 없는 링크는 설치된 것으로 봅니다.
-- git 을 실행하지 못하거나 git 이 저장소를 읽지 못하면 막습니다 (소유자가 다른 폴더, 깨진 git 설정, 손상된 `.git`). git 저장소가 아닌 폴더에서는 막지 않습니다.
+- git 을 실행하지 못하거나 git 이 저장소를 읽지 못하면 막습니다 (소유자가 다른 폴더, 읽을 권한이 없는 `.git`, 깨진 git 설정, 손상된 `.git`). git 저장소가 아닌 폴더에서는 막지 않습니다.
+- guard 에는 git 2.22 이상이 필요합니다. 더 낮으면 막고, 차단 메시지에 지금 버전이 나옵니다.
 - **다른 사용자가 만든 폴더를 연결한 컨테이너에서는 폴더를 등록하기 전까지 편집과 Bash 의 파일 수정이 막힙니다.** 폴더를 믿을 수 있으면 그 컨테이너 안에서 폴더 하나만 등록합니다. 차단 메시지에 그 폴더의 경로가 든 명령이 나옵니다:
   ```bash
   git config --global --add safe.directory '<저장소의 절대 경로>'
   ```
 - `claude -p` 의 기본 출력에는 프로젝트 설정의 경고가 나오지 않습니다. 대화형 화면과 `--output-format stream-json --verbose` 에는 나옵니다.
 
-**CLI 문제로 막혔을 때 푸는 방법** — Claude 도 편집과 Bash 가 막혀 스스로 풀지 못합니다. Claude 밖에서 합니다 (git 문제면 차단 메시지의 복구 방법을 따릅니다):
+**git 문제로 막혔을 때 푸는 방법** — 차단 메시지에 원인에 맞는 방법과 명령이 나옵니다. Claude 밖의 터미널에서 실행합니다. push 하지 않은 작업이 `.git` 에 있을 수 있으므로, 권한 문제든 손상이든 `.git` 을 먼저 지우지 않습니다. 손상이면 작업 폴더를 통째로 복사한 뒤에 고칩니다.
+
+**CLI 문제로 막혔을 때 푸는 방법** — Claude 도 편집과 Bash 가 막혀 스스로 풀지 못합니다. Claude 밖에서 합니다:
 
 1. 터미널에서 CLI 를 다시 설치하고 `~/.local/bin/atelier --version` 이 버전을 출력하는지 봅니다.
 2. 바로 끄려면 편집기로 설정 파일의 `hooks.PreToolUse` 에서 `atelier git guard` 가 든 항목을 지웁니다. 파일은 개인 설정이면 `~/.claude/settings.json`, 프로젝트 설정이면 그 저장소의 `.claude/settings.json` 입니다.
@@ -233,6 +241,7 @@ EOF
 
 **설치한 CLI 를 실행하지 못하는 경우** (`Error: ...` 에 `~/.local/bin/atelier` 가 나옴):
 - guard 를 등록하지 않고 exit 1 로 끝납니다. 등록하면 모든 편집이 막히기 때문입니다. Step 0 을 다시 실행하도록 안내합니다
+- 오류에 `HOME` 이 나오면 환경 변수 `HOME` 이 없거나 절대 경로가 아닌 것입니다. 아무것도 실행하지 않고 끝났습니다. `HOME` 을 바로잡고 다시 실행하도록 안내합니다
 
 **ensure-binary 실패 (cargo 미설치 등):**
 - 이후 Step 을 중단하고 Rust toolchain 설치를 안내합니다 (`rustup`)
@@ -278,6 +287,7 @@ EOF
   ],
   "leftAsIs": [],
   "elsewhere": [],
+  "invalidTimeouts": [],
   "dryRun": false
 }
 ```

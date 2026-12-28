@@ -111,6 +111,7 @@ pub struct World {
 pub fn exited(code: i32) -> End {
     End::Exited {
         code: Some(code),
+        stdout: String::new(),
         stderr: String::new(),
     }
 }
@@ -176,7 +177,7 @@ impl World {
         });
         let scopes = json!({"new.issue": Value::Object(marked.collect())});
         std::fs::create_dir_all(self.path("state")).unwrap();
-        let ledger = json!({"schema": 1, "scopes": scopes});
+        let ledger = json!({"schema": 1, "gen": 1, "scopes": scopes});
         self.write(&format!("state/{}.json", job.name()), ledger);
     }
 

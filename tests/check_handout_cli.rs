@@ -100,6 +100,7 @@ fn due_prints_exactly_the_documented_form() {
     }}
   ],
   "in_progress": 0,
+  "lease_expired": 0,
   "pending_remaining": 0,
   "errors": [
     {{
@@ -125,7 +126,7 @@ fn due_without_items_is_a_success_with_empty_lists() {
     let mut due = due(&home);
     assert!(due["generated_at"].as_u64().unwrap() > PAST);
     due.as_object_mut().unwrap().shift_remove("generated_at");
-    let empty = r#"{"schema":1,"job":"intake","items":[],"in_progress":0,"pending_remaining":0,"errors":[]}"#;
+    let empty = r#"{"schema":1,"job":"intake","items":[],"in_progress":0,"lease_expired":0,"pending_remaining":0,"errors":[]}"#;
     assert_eq!(due.to_string(), empty);
 }
 
@@ -287,6 +288,31 @@ fn items_whose_output_was_lost_come_back_after_the_lease() {
 }
 
 #[test]
+fn items_past_their_lease_are_told_apart_while_the_repo_fails() {
+    let home = with_waiting_items(3);
+    due(&home);
+    let counts = |home: &Home| {
+        let due = due(home);
+        (due["in_progress"].clone(), due["lease_expired"].clone())
+    };
+    assert_eq!(counts(&home), (json!(3), json!(0)));
+
+    let mut ledger = home.ledger();
+    let items = &mut ledger["scopes"]["new.issue"][APP]["items"];
+    items[&format!("{:024x}", 1)]["claimed"] = json!(PAST);
+    home.write_ledger(&ledger);
+    home.fails(APP, "HTTP 401: Bad credentials");
+    assert_eq!(home.code(&["run", "intake"]), 5);
+    assert_eq!(counts(&home), (json!(2), json!(1)));
+
+    home.recovers(APP);
+    let open: Vec<_> = (11..14).map(|number| issue(APP, number)).collect();
+    home.lists(APP, "open", &open);
+    assert_eq!(home.code(&["run", "intake"]), 0);
+    assert_eq!(counts(&home).1, 0);
+}
+
+#[test]
 fn an_item_that_closed_after_its_lease_is_gone_and_a_late_ack_does_not_know_it() {
     let home = with_waiting_issue();
     let first = due(&home);
@@ -430,21 +456,51 @@ fn a_mistake_in_the_command_or_the_settings_hands_out_nothing() {
 }
 
 #[test]
-fn errors_carry_a_class_and_an_unknown_code_has_to_be_fixed() {
+fn a_repo_that_atelier_failed_to_read_is_named_next_to_the_items_of_another() {
+    let home = Home::watching(&["Example-Org/App", OTHER]);
+    home.lists(OTHER, "open", &[issue(OTHER, 11)]);
+    assert_eq!(home.code(&["run", "intake"]), 0);
+    let mut ledger = home.ledger();
+    ledger["scopes"]["new.issue"][APP]["fail"] =
+        json!({"code": "internal_error", "class": "fix", "since": PAST, "count": 1});
+    home.write_ledger(&ledger);
+    let due = due(&home);
+    assert_eq!(due["items"][0]["unit"], OTHER);
+    let expected = json!([{"rule": "new.issue", "unit": "Example-Org/App",
+                           "code": "internal_error", "class": "fix",
+                           "since": PAST, "consecutive": 1}]);
+    assert_eq!(due["errors"], expected);
+}
+
+#[test]
+fn settings_without_repos_leave_the_ledger_alone() {
+    let home = with_waiting_issue();
+    let before = fs::read(home.ledger_path()).unwrap();
+    home.configure(json!({"schema": 1, "repos": []}));
+    for command in [
+        &["run", "intake"][..],
+        &["baseline", "intake"],
+        &["preview", "intake"],
+        &["due", "intake"],
+        &["ack", "intake", "k"],
+    ] {
+        assert_eq!(home.code(command), 3, "{command:?}");
+    }
+    assert_eq!(fs::read(home.ledger_path()).unwrap(), before);
+}
+
+#[test]
+fn errors_carry_the_recorded_class_and_an_unknown_one_has_to_be_fixed() {
     let home = Home::watching(&[APP]);
-    for (code, class) in [
-        ("timeout", "transient"),
-        ("network", "transient"),
-        ("rate_limited", "transient"),
-        ("server_error", "transient"),
-        ("budget_exhausted", "transient"),
-        ("baseline_required", "fix"),
-        ("unknown", "fix"),
-        ("a_code_of\u{1b}_the_future", "fix"),
+    for (code, recorded, class) in [
+        ("network", "transient", "transient"),
+        ("auth", "fix", "fix"),
+        ("a_code_of\u{1b}_the_future", "transient", "transient"),
+        ("a_code_of_the_future", "a_class_of_the_future", "fix"),
     ] {
         let mut ledger = home.ledger();
         ledger["scopes"]["new.issue"][APP]["fail"] =
-            json!({"code": code, "since": PAST, "count": 3});
+            json!({"code": code, "class": recorded, "since": PAST, "count": 3});
         home.write_ledger(&ledger);
         let expected = json!([{"rule": "new.issue", "unit": APP, "code": code, "class": class,
                                "since": PAST, "consecutive": 3}]);

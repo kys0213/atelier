@@ -1,5 +1,5 @@
-use std::ffi::{CString, OsStr, OsString};
-use std::os::unix::ffi::OsStrExt;
+use crate::shared::access::{check_access, Access};
+use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -50,15 +50,7 @@ fn is_executable_file(path: &Path) -> bool {
     // macOS may grant X_OK to root for a file that has no execute bit at all.
     std::fs::metadata(path)
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-        && may_execute(path)
-}
-
-fn may_execute(path: &Path) -> bool {
-    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
-        return false;
-    };
-    // SAFETY: `path` is a NUL-terminated string that outlives the call.
-    unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
+        && check_access(path, Access::Execute).is_ok()
 }
 
 #[cfg(test)]

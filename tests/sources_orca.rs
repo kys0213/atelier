@@ -1,5 +1,6 @@
 mod fake_command;
 
+use atelier::shared::exec;
 use atelier::sources::orca::{
     Automation, AutomationBot, Bot, ContentChange, NewAutomation, Orca, OrcaCli, OrcaError,
     Precheck, Refusal, Run, Runtime, APP_PATH, CALL_LIMIT, STATUS_CALL_LIMIT,
@@ -31,18 +32,18 @@ fn isolated(name: &str, given: &[(&str, &str)], test: impl FnOnce()) {
         return test();
     }
     let home = TempDir::new().unwrap();
-    let ended = Command::new(std::env::current_exe().unwrap())
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
         .args(["--exact", name])
         .env_clear()
         .env("HOME", home.path())
         .env("PATH", "/usr/bin:/bin")
         .env(ISOLATED, "1")
-        .envs(given.iter().copied())
-        .output()
-        .unwrap();
+        .envs(given.iter().copied());
+    let ended = exec::run(&mut command, home.path(), Duration::from_secs(120)).unwrap();
     let shown = String::from_utf8_lossy(&ended.stdout);
     assert!(
-        ended.status.success() && shown.contains("1 passed"),
+        ended.code == Some(0) && shown.contains("1 passed"),
         "{shown}"
     );
 }
@@ -478,7 +479,9 @@ fn a_program_that_ends_badly_is_a_failure() {
         }
         let killed = Fixture::new("kill -9 $$");
         assert_eq!(killed.orca().bots(), Err(OrcaError::Failed(None)));
-        let flooding = Fixture::new("exec yes");
+        let flooding = Fixture::new("cat \"$0.bytes\"; exec sleep 60");
+        let bytes = vec![b'x'; exec::OUTPUT_LIMIT as usize + 1];
+        std::fs::write(flooding.at("bin/orca.bytes"), bytes).unwrap();
         assert_eq!(flooding.orca().bots(), Err(OrcaError::OutputTooLarge));
     });
 }

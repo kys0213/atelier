@@ -9,6 +9,7 @@ use crate::ade::core::uninstall::Uninstaller;
 use crate::config::core::key::Key;
 use crate::config::core::settings::Settings;
 use crate::shared::clock::SystemClock;
+use crate::shared::panic::hide_panic_messages;
 use crate::shared::store::{AtelierHome, LOCK_WAIT};
 use crate::sources::gh::Gh;
 use crate::sources::orca::{OrcaCli, APP_PATH, CALL_LIMIT};
@@ -106,6 +107,7 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
+    hide_panic_messages();
     let Commands::Plugin { command } = Cli::parse_from(argv).command;
     let (mut stdout, mut stderr) = (io::stdout().lock(), io::stderr().lock());
     let mut output = Output::new(&mut stdout, &mut stderr);

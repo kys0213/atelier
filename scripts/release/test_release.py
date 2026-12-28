@@ -12,12 +12,14 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
-from common import Version, assets  # noqa: E402
+from common import MAX_NOTES, Version, assets  # noqa: E402
 
 REPO = "someone/atelier"
 ZERO = "0" * 40
 RUN_SHA = "a" * 40
 MAC, LINUX = "aarch64-apple-darwin", "x86_64-unknown-linux-musl"
+WITH_NOTES = "1.0.0-rc.1", "1.0.0-rc.2", "1.0.0-rc.3", "1.0.0-rc.10", "1.0.0", "1.0.1"
+NO_NOTES = None, "", "\n \n"
 
 
 class ReleaseTest(unittest.TestCase):
@@ -54,6 +56,9 @@ class ReleaseTest(unittest.TestCase):
         self.write("install.sh", "echo fake\n")
         self.write("LICENSE", "license\n")
         self.write("THIRD-PARTY-LICENSES.md", "notices\n")
+        (self.repo / "release-notes").mkdir()
+        for version in WITH_NOTES:
+            self.write_notes(f"notes of {version}\n", version)
         self.first = self.set_version("0.68.1")
 
     def git(self, *args, cwd=None):
@@ -63,6 +68,28 @@ class ReleaseTest(unittest.TestCase):
 
     def write(self, name, text):
         (self.repo / name).write_text(text, encoding="utf-8")
+
+    def write_notes(self, text, version="1.0.0"):
+        """Write the notes of a version, or remove them if the text is None."""
+        name = f"release-notes/{version}.md"
+        if text is None:
+            (self.repo / name).unlink()
+        else:
+            self.write(name, text)
+
+    def each_notes_that_are_not_a_file(self):
+        notes = self.repo / "release-notes/1.0.0.md"
+        notes.unlink()
+        notes.symlink_to("1.0.1.md")
+        yield "symlink"
+        notes.unlink()
+        notes.mkdir()
+        (notes / "part.md").write_text("notes")
+        yield "folder"
+        self.git("init", "-q", cwd=notes)
+        self.git("commit", "-q", "--allow-empty", "-m", "nested", cwd=notes)
+        self.git("rm", "-rq", "--cached", notes)
+        yield "submodule"
 
     def commit(self):
         self.git("add", "-A")
@@ -290,6 +317,30 @@ class PlanPush(ReleaseTest):
         (self.repo / "install.sh").unlink()
         merged = self.set_version("1.0.0")
         self.fails("install.sh is not in", *self.push(self.first, merged))
+
+    def test_stops_before_the_tag_without_release_notes(self):
+        for text in NO_NOTES:
+            with self.subTest(text):
+                self.write_notes(text)
+                merged = self.set_version("1.0.0")
+                self.fails("release-notes/1.0.0.md is missing or empty", *self.push(self.first, merged))
+                self.write_notes("later")
+                self.commit()
+                self.fails("release-notes/1.0.0.md is missing or empty", *self.push(self.first, merged))
+        self.assertEqual(self.writes(), [])
+
+    def test_stops_before_the_tag_when_the_notes_are_not_a_file(self):
+        for kind in self.each_notes_that_are_not_a_file():
+            with self.subTest(kind):
+                merged = self.set_version("1.0.0")
+                self.fails("release-notes/1.0.0.md is not a regular file", *self.push(self.first, merged))
+
+    def test_stops_before_the_tag_when_the_notes_are_too_long(self):
+        self.write_notes("가" * MAX_NOTES)
+        self.passes(*self.push(self.first, self.set_version("1.0.0")))
+        self.write_notes("a" * (MAX_NOTES + 1))
+        merged = self.set_version("1.0.0")
+        self.fails(f"release-notes/1.0.0.md has {MAX_NOTES + 1} characters", *self.push(self.first, merged))
 
     def test_does_nothing_for_a_published_version(self):
         merged = self.set_version("1.0.0")
@@ -579,6 +630,41 @@ class PullRequest(ReleaseTest):
         self.write("main.rs", "code")
         self.set_version("1.0.0")
         self.rejects("not main.rs")
+
+    def test_rejects_a_version_without_release_notes(self):
+        for text in NO_NOTES:
+            with self.subTest(text):
+                self.write_notes(text)
+                self.first = self.commit()
+                self.set_version("1.0.0")
+                self.rejects("release-notes/1.0.0.md is missing or empty")
+                self.write_notes("notes")
+                self.set_version("0.68.1")
+
+    def test_rejects_a_version_whose_notes_are_not_a_file(self):
+        for kind in self.each_notes_that_are_not_a_file():
+            with self.subTest(kind):
+                self.first = self.commit()
+                self.set_version("1.0.0")
+                self.rejects("release-notes/1.0.0.md is not a regular file")
+                self.set_version("0.68.1")
+
+    def test_rejects_a_version_whose_notes_are_too_long(self):
+        self.write_notes("a" * (MAX_NOTES + 1))
+        self.first = self.commit()
+        self.set_version("1.0.0")
+        self.rejects(f"release-notes/1.0.0.md has {MAX_NOTES + 1} characters")
+
+    def test_accepts_release_notes_that_main_got_after_the_branch(self):
+        self.write_notes(None)
+        self.first = self.commit()
+        self.git("checkout", "-q", "-b", "release/1.0.0")
+        self.set_version("1.0.0")
+        self.git("checkout", "-q", "main")
+        self.write_notes("notes")
+        self.first = self.commit()
+        self.git("merge", "-q", "--no-ff", "-m", "merge", "release/1.0.0")
+        self.accepts()
 
     def test_rejects_a_release_title_without_a_new_version(self):
         self.rejects("the version is still 0.68.1", branch="docs/typo")
@@ -871,6 +957,29 @@ class Publish(ReleaseTest):
         self.draft()
         self.assert_still_a_draft()
         self.passes(*self.publish())
+
+    def test_puts_the_notes_of_the_released_commit_before_the_generated_ones(self):
+        self.write_notes("changed later")
+        self.commit()
+        self.draft()
+        self.assertEqual((self.home / "notes.md").read_text(), "notes of 1.0.0\n")
+        self.assertIn("--generate-notes", self.writes()[1].split())
+
+    def test_keeps_the_notes_of_a_draft(self):
+        self.draft()
+        self.draft()
+        self.assertEqual(sum(line.startswith("release create") for line in self.writes()), 1)
+
+    def test_makes_no_draft_without_release_notes(self):
+        for text in NO_NOTES:
+            with self.subTest(text):
+                self.write_notes(text)
+                self.sha = self.commit()
+                self.git("push", "-q", "-f", "origin", f"{self.sha}:refs/tags/v1.0.0")
+                self.write_notes("later")
+                self.commit()
+                self.fails("release-notes/1.0.0.md is missing or empty", *self.step("draft", "--dir", self.dist))
+        self.assertEqual(self.writes(), [])
 
     def test_does_not_publish_without_every_asset(self):
         self.draft()
