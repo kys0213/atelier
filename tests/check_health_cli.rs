@@ -247,7 +247,13 @@ fn the_other_failures_of_a_job_are_told_without_a_repo() {
     ] {
         let home = Home::with_config(json!({"schema": 1}));
         home.write_ledger(ledger);
-        assert_eq!(home.code(&["run", "health"]), 0);
+        let told = home.run(&["run", "health"]);
+        assert_eq!(told.code, 0);
+        assert!(
+            told.stderr.contains("저장소를 다시 넣고"),
+            "{}",
+            told.stderr
+        );
         if code == "items_unclaimed" {
             for command in ["run", "preview"] {
                 let told = home.run(&[command, "health"]);
@@ -260,6 +266,39 @@ fn the_other_failures_of_a_job_are_told_without_a_repo() {
             }
         }
         assert_eq!(due(&home)[0]["facts"]["code"], code);
+    }
+}
+
+#[test]
+fn a_job_without_a_known_check_is_not_one_without_a_repo() {
+    for checks in [json!([]), json!(["new.discord"])] {
+        for (code, ledger, command) in [
+            (
+                "items_unclaimed",
+                waiting(3).to_string(),
+                "`atelier check run intake`",
+            ),
+            (
+                "ledger_unreadable",
+                "{".to_string(),
+                "`atelier check preview intake`",
+            ),
+        ] {
+            let home = Home::with_config(json!({"schema": 1, "repos": [APP],
+                "jobs": {"intake": {"checks": checks}}}));
+            home.write_ledger(ledger);
+            for asked in ["run", "preview"] {
+                let told = home.run(&[asked, "health"]);
+                let told = told.stdout + &told.stderr;
+                let start = format!("({code}): ");
+                let line = told.lines().find(|line| line.contains(&start)).unwrap();
+                assert!(line.contains("jobs.intake.checks"), "{line}");
+                assert!(line.contains("아는 점검"), "{line}");
+                assert!(line.contains(command), "{line}");
+                assert!(!line.contains("check due"), "{line}");
+                assert!(!line.contains("저장소"), "{line}");
+            }
+        }
     }
 }
 

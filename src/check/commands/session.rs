@@ -1,4 +1,4 @@
-use super::hints::{hint, hint_without_units};
+use super::hints::{hint, hint_without};
 use super::job::JobChecks;
 use super::output::Output;
 use crate::check::core::engine::{Runner, ScopeId, UnitFailure};
@@ -73,10 +73,10 @@ impl Session<'_> {
 
     /// What the user can do about a failure of a whole job.
     pub fn hint_of_job(&self, code: &str, job: Job) -> String {
-        if self.checks.jobs_without_units.contains(&job) {
-            hint_without_units(code, job)
-        } else {
-            hint(code, job, "")
+        let mut lacking = self.checks.lacking.iter();
+        match lacking.find(|(lacking, _)| *lacking == job) {
+            Some((_, lack)) => hint_without(*lack, code, job),
+            None => hint(code, job, ""),
         }
     }
 

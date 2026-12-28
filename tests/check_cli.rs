@@ -893,6 +893,27 @@ fn the_field_that_is_wrong_is_named_without_its_value() {
 }
 
 #[test]
+fn the_last_repo_is_left_out_together_with_the_automation() {
+    let home = Home::watching(&[APP]);
+    let many: Vec<_> = (1..=1001).map(|number| issue(APP, number)).collect();
+    home.lists(APP, "open", &many);
+    let told = home.run(&["run", "intake"]).stderr;
+    let (_, after) = told
+        .split_once("atelier config set repos --unset`")
+        .unwrap();
+    assert!(
+        after.contains("`intake`를 부르는 자동화도 끄세요"),
+        "{told}"
+    );
+
+    home.fails(APP, "the 'example-org/app' repository has disabled issues");
+    let told = home.run(&["run", "intake"]).stderr;
+    assert!(told.contains("(issues_disabled)"), "{told}");
+    let (before, _) = told.split_once("repos에서 빼세요").unwrap();
+    assert!(before.contains("대기 건을 먼저 처리"), "{told}");
+}
+
+#[test]
 fn a_baseline_that_cannot_be_read_starts_at_the_latest_issue_without_items() {
     let home = Home::watching(&[APP]);
     let mut ledger = home.ledger();
