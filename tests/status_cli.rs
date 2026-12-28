@@ -239,13 +239,23 @@ fn unknown_arguments_are_a_usage_error() {
 }
 
 #[test]
-fn help_lists_the_command() {
-    FakeClaude::absent()
-        .atelier()
-        .arg("--help")
-        .assert()
-        .success()
-        .stdout(contains("  status "));
+fn the_help_tells_what_status_shows_and_its_exit_codes() {
+    let help = |args: &[&str]| {
+        let run = FakeClaude::absent().atelier().args(args).assert();
+        let help = String::from_utf8(run.success().get_output().stdout.clone()).unwrap();
+        help.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let shows = "Show the CLI version, the automations in Orca, and whether an old atelier plugin can overwrite this CLI";
+    assert!(help(&["--help"]).contains(shows));
+    let own = help(&["status", "--help"]);
+    for part in [
+        shows,
+        "exit 0: shown, also when something is left for you or could not be read",
+        "1: the report could not be written",
+        "2: usage",
+    ] {
+        assert!(own.contains(part), "no {part:?} in {own}");
+    }
 }
 
 const NOT_FOUND: &str = "PATH 에서 `claude` 를 찾지 못했습니다";

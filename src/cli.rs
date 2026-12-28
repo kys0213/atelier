@@ -73,7 +73,8 @@ pub enum AtelierCommand {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Report whether an old atelier plugin can overwrite this CLI
+    /// Show the CLI version, the automations in Orca, and whether an old atelier
+    /// plugin can overwrite this CLI
     #[command(disable_help_flag = true)]
     Status {
         /// Arguments forwarded verbatim to the status subsystem
