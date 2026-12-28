@@ -4,6 +4,8 @@ set -euo pipefail
 
 # shellcheck source=SCRIPTDIR/absolute-path.sh
 source "${BASH_SOURCE[0]%/*}/absolute-path.sh" || exit 1
+# shellcheck source=SCRIPTDIR/version-order.sh
+source "${BASH_SOURCE[0]%/*}/version-order.sh" || exit 1
 if ! keep_absolute_path_entries; then
   echo "ERROR: PATH has no absolute entry. Set PATH to absolute folders such as /usr/bin." >&2
   exit 1
@@ -16,26 +18,6 @@ PLUGIN_JSON="$PLUGIN_DIR/.claude-plugin/plugin.json"
 INSTALL_DIR="$HOME/.local/bin"
 BINARY_NAME="atelier"
 BINARY_PATH="$INSTALL_DIR/$BINARY_NAME"
-
-# Returns: 0 if a == b, 1 if a > b, 2 if a < b
-compare_semver() {
-  local a="$1" b="$2"
-  a="${a#v}"; b="${b#v}"
-
-  local a_core="${a%%-*}" b_core="${b%%-*}"
-  IFS='.' read -r a_major a_minor a_patch <<< "$a_core"
-  IFS='.' read -r b_major b_minor b_patch <<< "$b_core"
-
-  a_major=${a_major:-0}; a_minor=${a_minor:-0}; a_patch=${a_patch:-0}
-  b_major=${b_major:-0}; b_minor=${b_minor:-0}; b_patch=${b_patch:-0}
-
-  for field in major minor patch; do
-    local va="a_$field" vb="b_$field"
-    if (( ${!va} < ${!vb} )); then return 2; fi
-    if (( ${!va} > ${!vb} )); then return 1; fi
-  done
-  return 0
-}
 
 if [ ! -f "$PLUGIN_JSON" ]; then
   echo "ERROR: plugin.json not found: $PLUGIN_JSON" >&2
@@ -59,18 +41,22 @@ if [ -z "$INSTALLED_VERSION" ]; then
   ACTION="install"
   echo "atelier CLI not found. Installing v${PLUGIN_VERSION}..."
 else
-  set +e
-  compare_semver "$INSTALLED_VERSION" "$PLUGIN_VERSION"
-  CMP=$?
-  set -e
+  ORDER=$(compare_versions "$INSTALLED_VERSION" "$PLUGIN_VERSION")
 
-  if [ "$CMP" -eq 2 ]; then
-    ACTION="update"
-    echo "atelier CLI outdated: v${INSTALLED_VERSION} → v${PLUGIN_VERSION}. Rebuilding..."
-  else
-    echo "atelier CLI is up to date (v${INSTALLED_VERSION})."
-    exit 0
-  fi
+  case "$ORDER" in
+    -1)
+      ACTION="update"
+      echo "atelier CLI outdated: v${INSTALLED_VERSION} → v${PLUGIN_VERSION}. Rebuilding..."
+      ;;
+    0 | 1)
+      echo "atelier CLI is up to date (v${INSTALLED_VERSION})."
+      exit 0
+      ;;
+    *)
+      echo "ERROR: Cannot compare installed v${INSTALLED_VERSION} with plugin v${PLUGIN_VERSION}. $BINARY_PATH was not changed." >&2
+      exit 1
+      ;;
+  esac
 fi
 
 if ! command -v cargo &> /dev/null; then

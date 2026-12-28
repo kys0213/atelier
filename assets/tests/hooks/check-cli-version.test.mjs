@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { EQUAL_PAIRS, INVALID_VERSIONS, ORDERED_PAIRS } from '../scripts/version-pairs.mjs'
 
 const PLUGIN_SRC = fileURLToPath(new URL('../..', import.meta.url))
 const SYSTEM_PATH = '/usr/bin:/bin'
@@ -19,16 +20,17 @@ beforeEach(() => {
   home = join(root, 'home')
   installDir = join(home, '.local/bin')
   plugin = join(root, 'plugin')
-  for (const file of ['hooks/check-cli-version.sh', 'scripts/absolute-path.sh']) {
-    mkdirSync(dirname(join(plugin, file)), { recursive: true })
-    copyFileSync(join(PLUGIN_SRC, file), join(plugin, file))
-  }
+  for (const dir of ['hooks', 'scripts']) cpSync(join(PLUGIN_SRC, dir), join(plugin, dir), { recursive: true })
   mkdirSync(join(plugin, '.claude-plugin'))
-  writeFileSync(join(plugin, '.claude-plugin/plugin.json'), '{"version": "0.68.1"}')
+  pluginIs('0.68.1')
   mkdirSync(installDir, { recursive: true })
 })
 
 afterEach(() => rmSync(root, { recursive: true, force: true }))
+
+function pluginIs(version) {
+  writeFileSync(join(plugin, '.claude-plugin/plugin.json'), JSON.stringify({ version }))
+}
 
 function install(version) {
   const file = join(installDir, 'atelier')
@@ -67,5 +69,93 @@ describe('check-cli-version.sh of an older plugin', () => {
 
     assert.equal(run.code, 0, run.stderr)
     assert.match(run.stdout, /업데이트 필요: v0\.68\.0 → v0\.68\.1/)
+  })
+})
+
+const SILENT = { code: 0, stdout: '', stderr: '' }
+
+describe('check-cli-version.sh ordering versions', () => {
+  const check = () => checkVersion(`${installDir}:${SYSTEM_PATH}`)
+
+  for (const [lower, higher] of ORDERED_PAIRS) {
+    test(`reports ${lower} as older than ${higher}`, () => {
+      pluginIs(higher)
+      install(lower)
+
+      assert.deepEqual(check(), {
+        code: 0,
+        stdout: `atelier CLI 업데이트 필요: v${lower} → v${higher}. /atelier:update 를 실행하세요.\n`,
+        stderr: '',
+      })
+    })
+
+    test(`does not report ${higher} as older than ${lower}`, () => {
+      pluginIs(lower)
+      install(higher)
+
+      assert.deepEqual(check(), SILENT)
+    })
+  }
+
+  for (const [left, right] of EQUAL_PAIRS) {
+    for (const [cli, version] of [[left, right], [right, left]]) {
+      test(`stays silent for CLI ${cli} and plugin ${version}`, () => {
+        pluginIs(version)
+        install(cli)
+
+        assert.deepEqual(check(), SILENT)
+      })
+    }
+  }
+
+  for (const bad of INVALID_VERSIONS) {
+    for (const [cli, version] of [[bad, '1.0.0'], ['1.0.0', bad]]) {
+      test(`stays silent for CLI "${cli}" and plugin "${version}"`, () => {
+        pluginIs(version)
+        install(cli)
+
+        assert.deepEqual(check(), SILENT)
+      })
+    }
+  }
+})
+
+describe('check-cli-version.sh when it cannot compare', () => {
+  beforeEach(() => install('0.0.1'))
+
+  for (const [state, breakLibrary, stderr] of [
+    ['missing', file => rmSync(file, { force: true }), /version-order\.sh/],
+    ['cut short', file => writeFileSync(file, 'compare_versions() {\n'), /version-order\.sh/],
+    ['empty', file => writeFileSync(file, ''), /compare_versions/],
+  ]) {
+    test(`does not block or report when version-order.sh is ${state}`, () => {
+      breakLibrary(join(plugin, 'scripts/version-order.sh'))
+
+      const run = checkVersion(`${installDir}:${SYSTEM_PATH}`)
+
+      assert.equal(run.code, 0, run.stderr)
+      assert.equal(run.stdout, '')
+      assert.match(run.stderr, stderr)
+    })
+  }
+
+  test('does not block or report without awk', () => {
+    const tools = join(root, 'tools')
+    mkdirSync(tools)
+    for (const [name, target] of [
+      ['bash', '/bin/bash'],
+      ['cat', '/bin/cat'],
+      ['dirname', '/usr/bin/dirname'],
+      ['grep', '/usr/bin/grep'],
+      ['head', '/usr/bin/head'],
+      ['sed', '/usr/bin/sed'],
+    ]) {
+      symlinkSync(target, join(tools, name))
+    }
+
+    const run = checkVersion(`${installDir}:${tools}`)
+
+    assert.equal(run.code, 0, run.stderr)
+    assert.equal(run.stdout, '')
   })
 })
