@@ -4,6 +4,7 @@ use install_fake_release::*;
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 const ORDER: &str =
     "atelier 플러그인을 쓰고 있다면 0.68.1 이상으로 갱신한 뒤 최신 atelier 를 설치하세요.";
 const CANNOT_CHECK: &str = "이 `gh` 로는 확인할 수 없습니다.";
@@ -733,31 +734,48 @@ fn the_shared_version_table_holds_in_both_directions() {
     });
 }
 
-#[test]
-fn installs_the_built_binary_and_shows_its_status() {
-    let version = env!("CARGO_PKG_VERSION");
+/// Publishes the built `atelier` for this machine.
+fn publish_built_binary(s: &mut Sandbox) {
     let host_asset = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => Some(MAC_ASSET),
         ("linux", "x86_64") => Some(LINUX_ASSET),
         _ => None,
     };
-    in_each_shell(|s| {
-        if host_asset.is_some() {
-            s.remove_command("uname");
-        }
-        let binary = env!("CARGO_BIN_EXE_atelier");
-        s.publish_file(version, host_asset.unwrap_or(LINUX_ASSET), binary.as_ref());
+    if host_asset.is_some() {
+        s.remove_command("uname");
+    }
+    let binary = env!("CARGO_BIN_EXE_atelier");
+    s.publish_file(VERSION, host_asset.unwrap_or(LINUX_ASSET), binary.as_ref());
+}
 
+#[test]
+fn installs_the_built_binary_and_shows_its_status() {
+    in_each_shell(|s| {
+        publish_built_binary(s);
         s.command(
             "claude",
             r#"echo '[{"id":"atelier@kys-claude-plugin","version":"0.68.0","scope":"user"}]'"#,
         );
 
-        let out = s.succeeds(&[version]);
+        let out = s.succeeds(&[VERSION]);
 
-        out.shows(&format!("설치했습니다: atelier {version}"));
+        out.shows(&format!("설치했습니다: atelier {VERSION}"));
         out.shows("경고: 0.68.1 보다 낮은 버전이 있습니다");
         out.shows("claude plugin update atelier@kys-claude-plugin --scope user");
-        assert_eq!(s.installed(), format!("atelier {version}\n"));
+        assert_eq!(s.installed(), format!("atelier {VERSION}\n"));
+    });
+}
+
+#[test]
+fn a_plugin_list_without_an_end_does_not_stop_the_installation() {
+    in_each_shell(|s| {
+        publish_built_binary(s);
+        s.command("claude", "exec /usr/bin/head -c 1073741824 /dev/zero");
+
+        let out = s.succeeds(&[VERSION]);
+
+        out.shows(&format!("설치했습니다: atelier {VERSION}"));
+        out.shows("출력이 2 MiB 를 넘어 읽기를 멈췄습니다");
+        assert_eq!(s.installed(), format!("atelier {VERSION}\n"));
     });
 }
