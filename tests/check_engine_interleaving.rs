@@ -118,6 +118,7 @@ impl World {
                 Outcome::Complete(Scan {
                     found: found(&keys),
                     memo: Some(json!({"cursor": cursor})),
+                    tells_skipped_checks: false,
                 })
             }
             Read::Failed => failed("network", Class::Transient),

@@ -45,6 +45,11 @@ pub fn escape_json(document: &str) -> String {
     HIDDEN.replace_all(document, escape).into_owned()
 }
 
+/// A JSON string without hidden characters.
+pub fn quote(text: &str) -> String {
+    escape_json(&serde_json::Value::from(text).to_string())
+}
+
 /// The first `limit` characters of a longer text.
 pub fn cut(text: &str, limit: usize) -> Option<&str> {
     text.char_indices().nth(limit).map(|(end, _)| &text[..end])
