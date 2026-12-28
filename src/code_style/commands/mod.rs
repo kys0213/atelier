@@ -247,11 +247,10 @@ impl<'w> Workspace<'w> {
         };
         for group in groups {
             let folder = self.paths.install_dir(group);
-            if let Some(target) = self.deps.fs.link_target(&folder) {
-                if self.deps.fs.is_dir(&folder) {
-                    let name = group.name().to_string();
-                    remove(name, folder, Fix::UnlinkGroup { target });
-                }
+            let target = self.deps.fs.link_target(&folder);
+            if let Some(target) = target.filter(|_| self.deps.fs.is_dir(&folder)) {
+                let name = group.name().to_string();
+                remove(name, folder, Fix::UnlinkGroup { target });
                 continue;
             }
             for file in self.copies(group)? {
