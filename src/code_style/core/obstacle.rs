@@ -114,6 +114,17 @@ impl Obstacle {
         }
     }
 
+    /// `None` when making the project's folder a folder is not what is needed.
+    pub fn for_project_dir(&self) -> Option<String> {
+        match self {
+            Obstacle::BrokenLink { .. } | Obstacle::NotAFolder(_) => Some(format!(
+                "{}. Check that --project-dir is the folder of the project, then re-run.",
+                self.cause()
+            )),
+            Obstacle::NotAFile(_) | Obstacle::Denied(_) | Obstacle::Failed { .. } => None,
+        }
+    }
+
     pub fn for_record(&self) -> String {
         let advice = match self {
             Obstacle::BrokenLink {
