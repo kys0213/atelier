@@ -21,7 +21,7 @@ use std::io;
     name = "check",
     version,
     about = "Find work without an AI agent (exit 0: work waits, 1: no change, 2 or more: failure)",
-    after_help = "Limits:\n  A GitHub repo with more than 1000 open issues is not supported in 1.0. It fails with too_many_issues, and the other repos are still checked.\n\nRemoving a repo from the settings:\n  Finish its waiting items first: the next run or baseline drops its records. After you add it back, `baseline` marks every open issue as seen, so look at those yourself.",
+    after_help = "Limits:\n  A GitHub repo with more than 1000 open issues is not supported in 1.0. It fails with too_many_issues, and the other repos are still checked.\n\nUnknown checks:\n  When the settings name a check that this version does not know, `run` skips it and ends with 3 where it would end with 1.\n\nRemoving a repo from the settings:\n  Finish its waiting items first: the next run or baseline drops its records. After you add it back, `baseline` marks every open issue as seen, so look at those yourself.",
     arg_required_else_help = true
 )]
 struct Cli {
@@ -237,9 +237,9 @@ fn describe(session: &Session, facts: &Map<String, Value>) -> Option<String> {
     }
     let (job, code) = (Job::parse(text("job")?)?, text("code")?);
     let unit = text("failed_unit");
-    let failed = match (text("rule"), unit) {
-        (Some(rule), Some(unit)) => format!("{rule} {unit}"),
-        (None, Some(check)) => format!("{} {}", job.name(), show_check(check)),
+    let failed = match (text("rule"), unit, text("check")) {
+        (Some(rule), Some(unit), _) => format!("{rule} {unit}"),
+        (None, _, Some(check)) => format!("{} {}", job.name(), show_check(check)),
         _ => job.name().to_string(),
     };
     let hint = match (text("rule"), unit) {

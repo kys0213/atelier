@@ -53,6 +53,7 @@ fn a_failure_of_another_job_is_handed_out_and_closed() {
             "job",
             "rule",
             "failed_unit",
+            "check",
             "code",
             "class",
             "since",
@@ -60,6 +61,7 @@ fn a_failure_of_another_job_is_handed_out_and_closed() {
         ]
     );
     assert_eq!(facts["failed_unit"], "Example-Org/App");
+    assert_eq!(facts["check"], Value::Null);
     assert_eq!(
         (&item["untrusted"], &item["truncated"]),
         (&json!({}), &json!([]))
@@ -299,6 +301,45 @@ fn a_job_without_a_known_check_is_not_one_without_a_repo() {
                 assert!(!line.contains("저장소"), "{line}");
             }
         }
+    }
+}
+
+#[test]
+fn repos_that_fail_together_are_told_in_one_answer() {
+    let repos: Vec<_> = (1..=12).map(|n| format!("example-org/r{n}")).collect();
+    let repos: Vec<_> = repos.iter().map(String::as_str).collect();
+    for (count, handed_out, left) in [(3, vec![3, 0], 0), (12, vec![10, 2, 0], 2)] {
+        let repos = &repos[..count];
+        let home = Home::watching(repos);
+        repos.iter().for_each(|repo| home.fails(repo, "HTTP 401"));
+        assert_eq!(home.code(&["run", "intake"]), 5);
+        let run = home.run(&["run", "health"]);
+        assert_eq!(run.code, 0);
+        assert_eq!(run.stdout, format!("새 건 {count}, 대기 {count}, 실패 0\n"));
+        assert_eq!(run.stderr.matches(" (auth): ").count(), count);
+
+        let mut told = Vec::new();
+        for (round, expected) in handed_out.into_iter().enumerate() {
+            let due = home.run(&["due", "health"]);
+            let due: Value = serde_json::from_str(&due.stdout).unwrap();
+            let items = due["items"].as_array().unwrap();
+            assert_eq!(items.len(), expected);
+            if round == 0 {
+                assert_eq!(due["pending_remaining"], left);
+                assert_eq!(home.code(&["run", "health"]), i32::from(left == 0));
+            }
+            let errors = due["errors"].as_array().unwrap().iter();
+            let mut errors: Vec<_> = errors.map(|it| it["unit"].as_str().unwrap()).collect();
+            errors.sort();
+            let mut all = repos.to_vec();
+            all.sort();
+            assert_eq!(errors, all);
+            told.extend(items.iter().map(|item| item["key"].to_string()));
+        }
+        told.sort();
+        told.dedup();
+        assert_eq!(told.len(), count);
+        assert_eq!(home.code(&["run", "health"]), 1);
     }
 }
 

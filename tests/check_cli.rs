@@ -646,6 +646,9 @@ fn only_a_complete_command_runs() {
     }
     assert!(help.stdout.contains("more than 1000 open issues"));
     assert!(help.stdout.contains("Removing a repo from the settings"));
+    assert!(help
+        .stdout
+        .contains("a check that this version does not know"));
     assert_eq!(home.code(&["run", "--help"]), 0);
 }
 

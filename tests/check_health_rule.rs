@@ -338,10 +338,10 @@ fn a_failed_unit_is_told_when_waiting_does_not_help() {
         ("network", "transient", 9, half_hour, Some("transient")),
         ("budget_exhausted", "transient", 1, half_hour, None),
         ("auth", "fix", 1, 0, Some("fix")),
-        ("forbidden", "transient", 1, DAY, None),
-        ("forbidden", "transient", 2, half_hour, Some("transient")),
-        ("forbidden", "fix", 1, 0, Some("fix")),
-        ("forbidden", "a_later_class", 1, 0, Some("fix")),
+        ("a_later_code", "transient", 1, DAY, None),
+        ("a_later_code", "transient", 2, half_hour, Some("transient")),
+        ("a_later_code", "fix", 1, 0, Some("fix")),
+        ("a_later_code", "a_later_class", 1, 0, Some("fix")),
     ];
     for (code, recorded, count, age, told) in cases {
         let fx = Fixture::watching(unit_failure(code, recorded, NOW - age, count));
@@ -710,7 +710,8 @@ fn a_failure_is_described_with_verified_facts_only() {
     let (digest, facts) = fx.only();
     assert_eq!(
         facts,
-        json!({"job": "intake", "rule": null, "failed_unit": null, "code": "round_unfinished",
+        json!({"job": "intake", "rule": null, "failed_unit": null, "check": null,
+               "code": "round_unfinished",
                "class": "fix", "since": NOW - HOUR, "days": 0})
     );
     assert_eq!(digest, "6f4e1df55a91e7187c9ce270");
@@ -720,7 +721,7 @@ fn a_failure_is_described_with_verified_facts_only() {
     assert_eq!(
         facts,
         json!({"job": "intake", "rule": "new.issue", "failed_unit": "Example-Org/App",
-               "code": "auth", "class": "fix", "since": NOW - 2 * DAY - HOUR, "days": 2})
+               "check": null, "code": "auth", "class": "fix", "since": NOW - 2 * DAY - HOUR, "days": 2})
     );
     assert_eq!(digest, "82babd9ca1efd061932e696d");
     let due = fx.due();
@@ -895,12 +896,12 @@ fn unknown_checks_of_any_name_do_not_mix() {
     fx.skips(&[&one, &two, "a\0b", "a", &long]);
     let found = fx.check();
     assert_eq!(found.len(), 5);
-    let cut = found.values().filter(|facts| facts["failed_unit"] == *long);
+    let cut = found.values().filter(|facts| facts["check"] == *long);
     assert_eq!(cut.count(), 3);
     let items = fx.due().items;
     let marked = items.iter().filter(|item| !item.truncated.is_empty());
     let marked: Vec<_> = marked.map(|item| &item.truncated).collect();
-    assert_eq!(marked, [&["failed_unit"], &["failed_unit"]]);
+    assert_eq!(marked, [&["check"], &["check"]]);
     assert!(items.iter().all(|item| item.untrusted.is_empty()));
 }
 

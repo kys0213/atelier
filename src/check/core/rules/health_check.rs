@@ -374,8 +374,11 @@ struct Trouble<'a> {
     rule: Option<&'a str>,
     /// Tells it apart from others of the job and the rule.
     id: String,
-    name: Option<&'a str>,
-    is_name_cut: bool,
+    /// The unit in the settings that failed.
+    unit: Option<&'a str>,
+    /// The name of a check that this version does not know, cut when long.
+    check: Option<&'a str>,
+    is_check_cut: bool,
     code: &'a str,
     class: Class,
     since: u64,
@@ -388,8 +391,9 @@ impl<'a> Trouble<'a> {
         Trouble {
             rule: None,
             id: check.map(digest).unwrap_or_default(),
-            name: start.or(check),
-            is_name_cut: start.is_some(),
+            unit: None,
+            check: start.or(check),
+            is_check_cut: start.is_some(),
             code: failure.code.name(),
             class: failure.code.class(),
             since: failure.since,
@@ -400,8 +404,9 @@ impl<'a> Trouble<'a> {
         Trouble {
             rule: Some(unit.scope.rule().name()),
             id: unit.scope.unit().to_string(),
-            name: Some(&unit.name),
-            is_name_cut: false,
+            unit: Some(&unit.name),
+            check: None,
+            is_check_cut: false,
             code: &failing.code,
             class: failing.class,
             since: failing.since,
@@ -417,17 +422,18 @@ impl<'a> Trouble<'a> {
             &self.since.to_string(),
             &days.to_string(),
         ];
-        let facts: [(&str, Value); 7] = [
+        let facts: [(&str, Value); 8] = [
             ("job", job.name().into()),
             ("rule", self.rule.into()),
-            ("failed_unit", self.name.into()),
+            ("failed_unit", self.unit.into()),
+            ("check", self.check.into()),
             ("code", self.code.into()),
             ("class", self.class.name().into()),
             ("since", self.since.into()),
             ("days", days.into()),
         ];
         let facts = facts.into_iter();
-        let cut = self.is_name_cut.then(|| "failed_unit".to_string());
+        let cut = self.is_check_cut.then(|| "check".to_string());
         Found {
             key: item_key(Rule::HealthCheck, job.name(), &identity),
             facts: facts.map(|(name, fact)| (name.to_string(), fact)).collect(),
