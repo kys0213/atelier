@@ -270,7 +270,7 @@ fn a_check_that_this_version_does_not_know_keeps_a_new_automation_off() {
     };
     let mut config = json!({"schema": 1});
     with_checks(&mut config, json!(["new", "new.discord"]));
-    let ended = ade.install(&["--repo", APP, "--yes"]);
+    let ended = install(&ade, &["--repo", APP, "--yes"]);
     let told = [
         "시험이 실패했습니다",
         "종료 코드 3",
@@ -290,7 +290,7 @@ fn a_check_that_this_version_does_not_know_keeps_a_new_automation_off() {
     let config = fs::read(ade.at(".atelier/config.json")).unwrap();
     let mut config: Value = serde_json::from_slice(&config).unwrap();
     with_checks(&mut config, json!(["new"]));
-    assert_ends(&ade.install(&["--yes"]), 0, &["atelier/intake: 켜짐"]);
+    assert_ends(&install(&ade, &["--yes"]), 0, &["atelier/intake: 켜짐"]);
     assert_eq!(is_on("atelier/intake"), true);
     assert_eq!(ade.automations().len(), 2);
 }
