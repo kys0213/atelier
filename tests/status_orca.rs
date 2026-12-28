@@ -129,15 +129,16 @@ fn a_run_whose_agent_did_not_start_is_counted_apart() {
     assert_shows(&world, &["실행 4회, 시작 실패 2회, 건너뜀 1회"]);
 }
 
+fn runs(statuses: &[(&str, u64)]) -> Vec<Run> {
+    let runs = statuses.iter().map(|(status, created_at)| Run {
+        created_at: *created_at,
+        ..run(status)
+    });
+    runs.collect()
+}
+
 #[test]
 fn a_last_round_that_orca_could_not_start_is_told() {
-    let runs = |statuses: &[(&str, u64)]| {
-        let runs = statuses.iter().map(|(status, created_at)| Run {
-            created_at: *created_at,
-            ..run(status)
-        });
-        runs.collect::<Vec<_>>()
-    };
     let refused = "skipped_unavailable";
     for (statuses, todo) in [
         (&[(refused, 3)][..], true),
@@ -165,6 +166,44 @@ fn a_last_round_that_orca_could_not_start_is_told() {
     }
     let shown = assert_shows(&world, &["건너뜀 1회", "할 일 없음"]);
     assert!(!shown.contains("봇이 멈춰"), "{shown}");
+}
+
+#[test]
+fn a_last_round_whose_agent_did_not_start_is_told_as_a_notice() {
+    let failed = "dispatch_failed";
+    for (statuses, told) in [
+        (&[(failed, 3)][..], true),
+        (&[(failed, 3), (failed, 2), (failed, 1)], true),
+        (&[(failed, 3), ("completed", 2)], true),
+        (&[("completed", 2), (failed, 3)], true),
+        (&[(failed, 3), ("skipped_precheck", 4)], false),
+        (&[("skipped_precheck", 4), (failed, 3)], false),
+        (&[("completed", 4), (failed, 3)], false),
+        (&[("dispatching", 4), (failed, 3)], false),
+        (&[], false),
+    ] {
+        let world = healthy();
+        *world.runs.borrow_mut() = runs(statuses);
+        let shown = assert_shows(&world, &["atelier/intake: 켜짐", "atelier/health: 켜짐"]);
+        let notices = shown.matches("알림: Orca가 최근 회차에서 에이전트를 시작하지 못했습니다");
+        assert_eq!(notices.count(), if told { 2 } else { 0 }, "{shown}");
+        assert_eq!(shown.contains("실행 기록에서 이유를"), told, "{shown}");
+        assert_eq!(shown.contains("할 일 없음"), !told, "{shown}");
+        assert!(!shown.contains("할 일:"), "{shown}");
+    }
+
+    let world = healthy();
+    *world.runs.borrow_mut() = runs(&[("skipped_unavailable", 4), (failed, 3)]);
+    let shown = assert_shows(&world, &["할 일: Orca가 최근 회차를 시작하지 못했습니다"]);
+    assert!(!shown.contains("에이전트를 시작하지"), "{shown}");
+
+    let world = healthy();
+    *world.runs.borrow_mut() = runs(&[(failed, 3)]);
+    for job in Job::ALL {
+        world.change(job, |automation| automation.enabled = false);
+    }
+    let shown = assert_shows(&world, &["시작 실패 1회", "할 일 없음"]);
+    assert!(!shown.contains("에이전트를 시작하지"), "{shown}");
 }
 
 #[test]

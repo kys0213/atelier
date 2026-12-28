@@ -9,6 +9,7 @@ use crate::shared::text::escape_unprintable;
 use crate::sources::orca::Orca;
 use crate::status::core::registration::{
     Checked, Copied, Failing, JobStatus, Missing, Note, Registration, Runs, Skipping, State,
+    Unstarted,
 };
 
 pub const TITLE: &str = "Orca 자동화";
@@ -46,13 +47,17 @@ pub fn section(place: &Place) -> String {
         lines.extend(details.map(|line| format!("  {line}")));
     }
     let has_runs = |found: &JobStatus| !matches!(found.runs, Some(Err(_)));
+    let has_started = |found: &JobStatus| found.unstarted().is_none();
     let is_read = read.settings.is_ok()
         && read.record.is_ok()
         && read.orca.is_none()
         && read.jobs.iter().all(has_runs);
     if read.jobs.is_empty() {
         lines.push(format!("등록하지 않았습니다. 등록하려면: {INSTALL}"));
-    } else if is_read && told.iter().all(|found| found.todos.is_empty()) {
+    } else if is_read
+        && read.jobs.iter().all(has_started)
+        && told.iter().all(|found| found.todos.is_empty())
+    {
         lines.push("할 일 없음".to_string());
     }
     let lines: String = lines.iter().map(|line| format!("  {line}\n")).collect();
@@ -109,10 +114,14 @@ fn job(found: &JobStatus, now: u64) -> Told {
         )),
         None => {}
     }
-    if found.is_refused() {
-        told.todo(
+    match found.unstarted() {
+        Some(Unstarted::Round) => told.todo(
             "Orca가 최근 회차를 시작하지 못했습니다. Orca에서 봇이 멈춰 있는지, 실행 기록의 이유가 무엇인지 보세요. 고치면 다음 회차 뒤에 이 할 일이 사라집니다",
-        );
+        ),
+        Some(Unstarted::Agent) => told.notice(
+            "Orca가 최근 회차에서 에이전트를 시작하지 못했습니다. Orca의 실행 기록에서 이유를 보세요. 다음 회차가 기록되면 이 알림이 사라집니다",
+        ),
+        None => {}
     }
     for check in &found.failing.checks {
         told.todo(format!(
