@@ -186,9 +186,10 @@ describe('check-cli-version.sh with a CLI that does not behave', () => {
   }
 })
 
-describe('check-cli-version.sh with a CLI that never exits', () => {
-  const pidFile = () => join(root, 'pid')
-  const recordedPid = () => (existsSync(pidFile()) ? Number(readFileSync(pidFile(), 'utf8')) : 0)
+describe('check-cli-version.sh with a CLI that leaves processes behind', () => {
+  const pidFile = () => join(root, 'pids')
+  const record = pid => `echo ${pid} >> '${pidFile()}'`
+  const recordedPids = () => (existsSync(pidFile()) ? readFileSync(pidFile(), 'utf8').split('\n').filter(Boolean).map(Number) : [])
 
   function isAlive(pid) {
     try {
@@ -201,25 +202,30 @@ describe('check-cli-version.sh with a CLI that never exits', () => {
   }
 
   afterEach(() => {
-    const pid = recordedPid()
-    if (pid > 1 && isAlive(pid)) process.kill(pid, 'SIGKILL')
+    for (const pid of recordedPids()) if (pid > 1 && isAlive(pid)) process.kill(pid, 'SIGKILL')
   })
 
-  for (const [moment, output, stdout] of [
-    ['before its version', '', ''],
-    ['in the middle of the version line', 'printf "atelier 0.0.1"', ''],
-    ['after its version', 'echo "atelier 0.0.1"', UPDATE],
-  ]) {
-    test(`ends in time and kills a CLI that hangs ${moment}`, async () => {
-      installScript(`echo $$ > '${pidFile()}'\n${output}\nexec /bin/sleep 30`)
+  const hang = output => [record('$$'), output, 'exec /bin/sleep 25'].join('\n')
+  const child = () => `/bin/sleep 25 &\n${record('$!')}`
 
-      const run = checkVersion(`${installDir}:${SYSTEM_PATH}`, 8000)
+  for (const [behavior, body, processes, stdout] of [
+    ['hangs before its version', () => hang(''), 1, ''],
+    ['hangs in the middle of the version line', () => hang('printf "atelier 0.0.1"'), 1, ''],
+    ['hangs after its version', () => hang('echo "atelier 0.0.1"'), 1, UPDATE],
+    ['ignores TERM', () => `trap '' TERM\n${hang('')}`, 1, ''],
+    ['waits for a child it started', () => [record('$$'), child(), 'wait'].join('\n'), 2, ''],
+    ['leaves a child after its version', () => [record('$$'), child(), 'echo "atelier 0.0.1"'].join('\n'), 2, UPDATE],
+  ]) {
+    test(`ends in time and leaves no process of a CLI that ${behavior}`, async () => {
+      installScript(body())
+
+      const run = checkVersion(`${installDir}:${SYSTEM_PATH}`, 20000)
 
       assert.deepEqual(run, { code: 0, stdout, stderr: '' })
-      const pid = recordedPid()
-      assert.ok(pid > 1, 'the fake CLI ran')
-      for (let tries = 0; tries < 50 && isAlive(pid); tries += 1) await sleep(20)
-      assert.equal(isAlive(pid), false, `process ${pid} is still alive`)
+      const pids = recordedPids()
+      assert.equal(pids.length, processes, 'the fake CLI ran')
+      for (let tries = 0; tries < 50 && pids.some(isAlive); tries += 1) await sleep(20)
+      assert.deepEqual(pids.filter(isAlive), [])
     })
   }
 })
