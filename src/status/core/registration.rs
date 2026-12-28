@@ -164,14 +164,6 @@ impl JobStatus {
         matches!(self.state, State::Found { enabled: true, .. })
             && matches!(&self.runs, Some(Ok(runs)) if runs.is_last_refused)
     }
-
-    /// Whether more than one automation can do the work, or one that only the
-    /// user knows about does it.
-    pub fn has_rivals(&self) -> bool {
-        let own = usize::from(matches!(self.state, State::Found { .. }));
-        let is_rival = own + self.copies.len() > 1;
-        !self.copies.is_empty() && (is_rival || self.copies.iter().any(|copy| copy.enabled))
-    }
 }
 
 impl State {

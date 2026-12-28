@@ -152,7 +152,7 @@ fn job(found: &JobStatus, now: u64) -> Told {
     }
     for Copied { id, name, enabled } in &found.copies {
         let line = copy(id, name, *enabled);
-        if found.has_rivals() {
+        if *enabled {
             told.todo(line);
         } else {
             told.notice(line);

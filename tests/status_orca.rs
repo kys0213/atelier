@@ -434,13 +434,18 @@ fn a_copy_of_the_user_is_told() {
     };
     for (own, copies, todo) in [
         (true, vec![copy("copy-1", true)], true),
-        (true, vec![copy("copy-1", false)], true),
+        (true, vec![copy("copy-1", false)], false),
+        (
+            true,
+            vec![copy("copy-1", false), copy("copy-2", true)],
+            true,
+        ),
         (false, vec![copy("copy-1", true)], true),
         (false, vec![copy("copy-1", false)], false),
         (
             false,
             vec![copy("copy-1", false), copy("copy-2", false)],
-            true,
+            false,
         ),
     ] {
         let world = with(
@@ -450,7 +455,9 @@ fn a_copy_of_the_user_is_told() {
         world.automations.borrow_mut().extend(copies.clone());
         let shown = assert_shows(&world, &["my copy"]);
         for copy in copies {
-            assert!(shown.contains(&copy.id), "{shown}");
+            let label = if copy.enabled { "할 일:" } else { "알림:" };
+            let line = shown.lines().find(|line| line.contains(&copy.id)).unwrap();
+            assert!(line.trim_start().starts_with(label), "{shown}");
         }
         assert_eq!(shown.contains("할 일:"), todo, "{shown}");
         assert_eq!(shown.contains("할 일 없음"), !todo, "{shown}");
