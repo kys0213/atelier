@@ -54,20 +54,27 @@ macOS arm64 와 Linux x86_64 에서 `~/.local/bin/atelier` 에 설치해요. 브
   ```
 
 - **proxy**: `install.sh` 는 `~/.curlrc` 를 읽지 않아요. proxy 는 `HTTPS_PROXY` 환경 변수로 지정하세요.
+- **Orca 자동화 (선택)**: Orca 를 쓰면 `atelier ade plugin install --orca` 로 새 이슈와 점검 고장을 확인하는 자동화 두 개를 등록할 수 있어요. 바꿀 것을 보여 주고 확인받은 뒤에 등록해요. 실제 Orca 에서는 아직 확인하지 않았어요.
 - **상태 확인**: `atelier status` 가 Orca 자동화의 상태와 할 일, 갱신할 옛 플러그인과 명령을 보여 줘요. 아무것도 바꾸지 않아요.
 
 ### 제거와 0.68.1 로 돌아가기
 
 > **guard 를 등록했으면 CLI 보다 등록을 먼저 지워요.** CLI 를 먼저 지우면 개인 설정에 등록한 guard 가 모든 편집과 Bash 를 막아요.
 
-1. 편집기로 `~/.claude/settings.json` 을 열어 `hooks.PreToolUse` 에서 `atelier git guard` 가 든 항목을 지워요. 프로젝트에 등록했으면 그 저장소의 `.claude/settings.json` 과 `.claude/settings.local.json` 에서도 지워요.
-2. CLI 를 지워요.
+1. Orca 자동화를 등록했으면 먼저 지워요. 등록하지 않았으면 건너뛰어요. CLI 를 먼저 지우면 자동화가 켜진 채로 남아 봇을 계속 깨워요. Orca 앱이 켜져 있어야 해요. 직접 고친 자동화는 지우지 않고 끄기만 해요.
+
+   ```bash
+   atelier ade plugin uninstall --orca
+   ```
+
+2. guard 를 등록했으면 편집기로 `~/.claude/settings.json` 을 열어 `hooks.PreToolUse` 에서 `atelier git guard` 가 든 항목을 지워요. 프로젝트에 등록했으면 그 저장소의 `.claude/settings.json` 과 `.claude/settings.local.json` 에서도 지워요.
+3. CLI 를 지워요.
 
    ```bash
    rm ~/.local/bin/atelier
    ```
 
-3. 0.68.1 로 돌아가려면 옛 플러그인에서 `/atelier:setup` 을 실행해요. CLI 를 다시 빌드하고, guard 를 고르면 옛 방식으로 등록해요.
+4. 0.68.1 로 돌아가려면 옛 플러그인에서 `/atelier:setup` 을 실행해요. CLI 를 다시 빌드하고, guard 를 고르면 옛 방식으로 등록해요.
 
 ## 빌드
 

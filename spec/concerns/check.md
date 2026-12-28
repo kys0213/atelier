@@ -82,6 +82,7 @@
 | `atelier check due <작업>` | 대기 건, 지금 남은 실패, 건너뛴 점검을 JSON 으로 내줘요 |
 | `atelier check ack <작업> <건>…` | 받은 건을 완료로 표시해요 |
 | `atelier check preview <작업>` | 기록을 바꾸지 않고 `run` 의 결과를 보여 줘요 |
+| `atelier check guide <작업>` | 깨어난 에이전트가 따를 절차를 보여 줘요. 설정이 없거나 깨져도 나오고, 아무것도 바꾸지 않아요. 절차에 설정이나 이슈의 글을 섞지 않아요 |
 | `atelier config set repos` | 저장한 뒤 기준 표시를 안내해요 |
 
 ## 실패 처리
@@ -202,7 +203,7 @@
 
 `health.check` 에서 작업 전체의 고장은 `rule` 과 `failed_unit` 이 `null` 이에요. 모르는 점검(`check_unknown`)은 `rule` 이 `null`, `failed_unit` 이 점검 이름의 앞 100자, `since` 가 `health` 가 처음 본 때예요. 이름은 설정에 있던 글이라 지시로 읽지 않아요.
 
-`run`, `baseline`, `ack`, `preview` 의 출력은 사람이 읽는 글이고 형식을 고정하지 않아요.
+`run`, `baseline`, `ack`, `preview`, `guide` 의 출력은 사람이 읽는 글이고 형식을 고정하지 않아요.
 
 ## 제약 조건
 
