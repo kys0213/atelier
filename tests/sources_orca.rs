@@ -607,7 +607,7 @@ fn a_program_outside_the_test_is_refused_before_it_starts() {
         let outside = Fixture::answering(status());
         let fx = Fixture::new(ANSWER);
         std::os::unix::fs::symlink(outside.at("bin/orca"), fx.at("folder/orca")).unwrap();
-        let theirs = Some(outside.text("bin/orca"));
+        let theirs = outside.text("bin/orca");
         let ours = || OrcaCli {
             path: Some("/nonexistent".into()),
             ..fx.orca()
@@ -615,7 +615,7 @@ fn a_program_outside_the_test_is_refused_before_it_starts() {
         let climbing = fx.text("missing/../../orca");
         let refused = [
             OrcaCli {
-                configured: theirs.clone(),
+                configured: Some(theirs.clone()),
                 ..ours()
             },
             OrcaCli {
@@ -635,7 +635,7 @@ fn a_program_outside_the_test_is_refused_before_it_starts() {
                 ..ours()
             },
             OrcaCli {
-                app: theirs.unwrap(),
+                app: theirs,
                 ..ours()
             },
             OrcaCli {
