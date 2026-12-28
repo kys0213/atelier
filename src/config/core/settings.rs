@@ -187,7 +187,7 @@ impl Settings {
     }
 
     /// `None` when this version knows every check of the job.
-    pub fn skip_warning(&self, job: Job) -> Option<String> {
+    fn skip_warning(&self, job: Job) -> Option<String> {
         self.skipped_checks(job).warning(job)
     }
 

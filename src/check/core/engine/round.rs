@@ -52,6 +52,8 @@ pub struct MarkedUnit {
 #[derive(Debug)]
 pub struct Preview {
     pub report: CommitReport,
+    /// Work that the next round will drop with a unit that left the settings.
+    pub forgotten: Vec<Forgotten>,
     ledger: Ledger,
 }
 
@@ -112,7 +114,11 @@ impl Runner<'_> {
         let report = ledger
             .commit(&ticket, outcomes, self.clock.now())
             .map_err(|UnknownRound| self.file_changed())?;
-        Ok(Preview { report, ledger })
+        Ok(Preview {
+            report,
+            forgotten: ticket.into_forgotten(),
+            ledger,
+        })
     }
 
     /// Marks what is there now as seen in the units without a baseline that
@@ -392,8 +398,6 @@ enum Attempt<T> {
     NotTried(Failure),
 }
 
-/// A mistake in reading one unit, which text from outside can set off, does not
-/// stop the others.
 /// atelier stopped in the middle of a unit.
 struct Panicked;
 
@@ -403,6 +407,8 @@ impl From<Panicked> for Failure {
     }
 }
 
+/// A mistake in reading one unit, which text from outside can set off, does not
+/// stop the others.
 fn unless_it_panics<T>(ask: impl FnOnce() -> T) -> Result<T, Panicked> {
     catch_unwind(AssertUnwindSafe(ask)).map_err(|_| Panicked)
 }

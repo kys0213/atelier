@@ -1,9 +1,10 @@
-use super::hints::hint;
+use super::hints::{hint, hint_without_units};
 use super::job::JobChecks;
 use super::output::Output;
 use crate::check::core::engine::{Runner, ScopeId, UnitFailure};
 use crate::check::core::rules::{CheckRule, JobFailure, Ongoing};
 use crate::config::core::checks::show_check;
+use crate::config::core::key::Job;
 use crate::shared::clock::utc_minute;
 use crate::shared::text::escape_unprintable;
 
@@ -50,7 +51,9 @@ impl Session<'_> {
                 for unit in self.units() {
                     if let Some(memo) = memos.get(&unit.scope) {
                         let failures = unit.rule.ongoing_of_job(unit.scope.unit(), memo);
-                        failures.iter().for_each(|it| tell_job_failure(it, output));
+                        for failure in &failures {
+                            self.tell_job_failure(failure, output);
+                        }
                     }
                 }
             }
@@ -68,6 +71,32 @@ impl Session<'_> {
         }
     }
 
+    /// What the user can do about a failure of a whole job.
+    pub fn hint_of_job(&self, code: &str, job: Job) -> String {
+        if self.checks.jobs_without_units.contains(&job) {
+            hint_without_units(code, job)
+        } else {
+            hint(code, job, "")
+        }
+    }
+
+    fn tell_job_failure(&self, failure: &JobFailure, output: &mut Output) {
+        let JobFailure {
+            job,
+            check,
+            code,
+            since,
+        } = failure;
+        let check = check.as_deref().map(show_check);
+        let check = check.map(|check| format!(" {check}")).unwrap_or_default();
+        output.say(&format!(
+            "이어지는 고장: {}{check} ({code}): {}부터 이어지고 있습니다. {}",
+            job.name(),
+            utc_minute(*since),
+            self.hint_of_job(code, *job)
+        ));
+    }
+
     pub fn tell_failure(&self, unit: &Unit, code: &str, output: &mut Output) {
         let hint = hint(code, self.checks.job, unit.scope.unit());
         output.say(&format!("실패: {} ({code}): {hint}", unit.label()));
@@ -80,23 +109,6 @@ impl Session<'_> {
             }
         }
     }
-}
-
-fn tell_job_failure(failure: &JobFailure, output: &mut Output) {
-    let JobFailure {
-        job,
-        check,
-        code,
-        since,
-    } = failure;
-    let check = check.as_deref().map(show_check);
-    let check = check.map(|check| format!(" {check}")).unwrap_or_default();
-    output.say(&format!(
-        "이어지는 고장: {}{check} ({code}): {}부터 이어지고 있습니다. {}",
-        job.name(),
-        utc_minute(*since),
-        hint(code, *job, "")
-    ));
 }
 
 pub fn code_of<'a>(failures: &'a [UnitFailure], unit: &Unit) -> Option<&'a str> {

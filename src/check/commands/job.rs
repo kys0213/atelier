@@ -19,6 +19,8 @@ pub struct JobChecks {
     pub ledger: Document,
     pub rules: Vec<Box<dyn CheckRule>>,
     pub skipped_checks: SkippedChecks,
+    /// Jobs with known checks and nothing to look at.
+    pub jobs_without_units: Vec<Job>,
     /// Entries of the settings that this version skips.
     pub warnings: Vec<String>,
 }
@@ -42,25 +44,32 @@ impl JobChecks {
         let settings = config
             .settings()
             .map_err(|error| error_lines(&error, config.path()))?;
+        let after_warnings = |error: String| {
+            let warnings = settings.warnings().iter();
+            let warnings = warnings.map(|warning| format!("경고: {warning}"));
+            warnings.chain([error]).collect::<Vec<_>>()
+        };
         let rules = settings.rules(job).into_iter().map(|rule| match rule {
             Rule::NewIssue => new_issue(&settings, &home, path.clone()),
             Rule::HealthCheck => Ok(health_check(&settings, &home)),
         });
-        let rules: Vec<_> = rules.collect::<Result<_, _>>().map_err(|line| vec![line])?;
+        let rules: Vec<_> = rules.collect::<Result<_, _>>().map_err(after_warnings)?;
         if rules.is_empty() {
-            let skipped = settings.skip_warning(job);
-            let skipped = skipped.map(|warning| format!("경고: {warning}"));
-            let error = format!(
+            return Err(after_warnings(format!(
                 "오류: {}에 이 버전이 아는 점검이 없습니다",
                 Key::Checks(job).name()
-            );
-            return Err(skipped.into_iter().chain([error]).collect());
+            )));
         }
+        let without_units = |job: &Job| {
+            let rules = settings.rules(*job);
+            !rules.is_empty() && rules.iter().all(|rule| settings.units(*rule).is_empty())
+        };
         Ok(JobChecks {
             job,
             ledger: ledger(&home, job),
             rules,
             skipped_checks: settings.skipped_checks(job),
+            jobs_without_units: Job::ALL.into_iter().filter(without_units).collect(),
             warnings: settings.warnings().to_vec(),
         })
     }

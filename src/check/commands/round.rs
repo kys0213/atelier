@@ -1,5 +1,5 @@
 use super::output::Output;
-use crate::check::core::engine::{Exit, Round, RoundError, Verdict};
+use crate::check::core::engine::{Exit, Forgotten, Round, RoundError, Verdict};
 use crate::shared::text::escape_unprintable;
 
 /// Tells what happened to the ledger and gives the exit code of the round.
@@ -36,13 +36,21 @@ pub fn tell_saved<T>(round: &Round<T>, output: &mut Output) {
     }
     for forgotten in &round.forgotten {
         output.say(&format!(
-            "설정에서 빠져 처리 기록을 지웠습니다: {} {} (대기 {}건, 받아 간 뒤 완료하지 않은 건 {}건). 끝내지 않은 이슈는 직접 확인하세요",
-            forgotten.scope.rule().name(),
-            escape_unprintable(forgotten.scope.unit()),
-            forgotten.pending,
-            forgotten.claimed
+            "설정에서 빠져 처리 기록을 지웠습니다: {}. 끝내지 않은 이슈는 직접 확인하세요",
+            unfinished(forgotten)
         ));
     }
+}
+
+/// The unit and how much of its work nobody finished.
+pub fn unfinished(forgotten: &Forgotten) -> String {
+    format!(
+        "{} {} (대기 {}건, 받아 간 뒤 완료하지 않은 건 {}건)",
+        forgotten.scope.rule().name(),
+        escape_unprintable(forgotten.scope.unit()),
+        forgotten.pending,
+        forgotten.claimed
+    )
 }
 
 pub fn tell_round_error(error: &RoundError, output: &mut Output) -> Exit {
