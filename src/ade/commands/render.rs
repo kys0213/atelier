@@ -5,6 +5,8 @@ use crate::ade::core::outside::{End, INSTALLED};
 use crate::ade::core::plan::{Install, Stop, TextStep};
 use crate::ade::core::report::{Blocked, Event, JobReport, Kind};
 use crate::ade::core::texts::{texts, Texts};
+use crate::check::commands::hints::hint_of_gh;
+use crate::check::core::engine::Program;
 use crate::config::commands::cli::error_lines;
 use crate::config::commands::ConfigError;
 use crate::config::core::key::Key;
@@ -550,16 +552,16 @@ fn orca_error(error: &OrcaError) -> String {
     }
 }
 
-fn gh_error(error: &GhError) -> &'static str {
-    match error {
+fn gh_error(error: &GhError) -> String {
+    let text = match error {
         GhError::Auth => "`gh auth login`으로 로그인하세요",
-        GhError::NotFound | GhError::CannotRun(_) => {
-            "`gh`를 찾을 수 없거나 실행할 수 없습니다. 설치했으면 `atelier config set paths.gh <절대 경로>`로 정하세요"
-        }
+        GhError::NotFound => return hint_of_gh(&Program::Missing),
+        GhError::CannotRun(path) => return hint_of_gh(&Program::CannotRun(path.clone())),
         GhError::PathUnusable => "PATH에 `/usr/bin` 같은 절대 경로를 넣으세요",
         GhError::Network | GhError::TimedOut | GhError::ServerError | GhError::RateLimited => {
             "GitHub의 답을 받지 못했습니다. 잠시 뒤에 다시 실행하세요"
         }
         _ => "`gh api user`를 직접 실행해 원인을 확인하세요",
-    }
+    };
+    text.to_string()
 }

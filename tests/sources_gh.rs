@@ -583,4 +583,9 @@ fn the_login_is_one_word_or_a_failure() {
     }
     let refused = Fixture::new("echo 'gh auth login' >&2; exit 4");
     assert_eq!(refused.gh().login(&ample()), Err(GhError::Auth));
+    for code in [126, 127] {
+        let broken = Fixture::new(&format!("exit {code}"));
+        let found = broken.gh().login(&ample());
+        assert!(matches!(found, Err(GhError::CannotRun(_))), "{found:?}");
+    }
 }
