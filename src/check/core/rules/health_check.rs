@@ -331,6 +331,13 @@ fn unfinished(condition: &Condition, before: Option<Unfinished>, now: u64) -> Op
     })
 }
 
+/// The first time of the oldest item, when nobody takes the work.
+pub fn unclaimed_since(condition: &Condition, now: u64) -> Option<u64> {
+    condition.oldest_pending.filter(|oldest| {
+        condition.unclaimed >= UNCLAIMED_ROUNDS && now.saturating_sub(*oldest) >= WAITING_LIMIT
+    })
+}
+
 /// Returns the failure and when the one before was seen to be over. An item can
 /// be older than that time, so a new failure begins at the later of the two.
 fn unclaimed(
@@ -340,9 +347,7 @@ fn unclaimed(
     now: u64,
 ) -> (Option<Unclaimed>, Option<u64>) {
     let rounds = condition.unclaimed;
-    let oldest = condition.oldest_pending.filter(|oldest| {
-        rounds >= UNCLAIMED_ROUNDS && now.saturating_sub(*oldest) >= WAITING_LIMIT
-    });
+    let oldest = unclaimed_since(condition, now);
     let goes_on =
         |before: &Unclaimed| oldest.is_some() && before.rounds <= rounds && before.since <= now;
     let (same, ended) = match before {
