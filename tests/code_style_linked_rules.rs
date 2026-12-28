@@ -716,7 +716,7 @@ fn update_keeps_the_rules_of_a_neighbour_whose_name_starts_like_the_project() {
 fn update_removes_only_the_link_to_an_orphaned_rule_in_a_folder_of_the_project() {
     let sb = with_orphans();
     let copy = sb.installed("go/errors.md");
-    sb.swap_for_link(&copy, &sb.at("outside/errors.md"));
+    sb.swap_for_link(&copy, &sb.at("outside/notes.md"));
     let before = tree(&sb.at("outside"));
 
     let output = sb.run("update");
