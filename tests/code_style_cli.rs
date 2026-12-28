@@ -764,10 +764,8 @@ fn an_install_without_a_record_is_still_read_from_its_folders() {
         .stdout(predicate::str::contains("code-style/base/comments.md=NEW"));
     fx.cmd("uninstall", &["go"]).assert().success();
     assert!(!Path::new(&fx.copy("go", "go-naming.md")).exists());
-    fx.cmd("check", &[])
-        .assert()
-        .code(1)
-        .stdout(predicate::str::contains("NEW"));
+    let checked = fx.cmd("check", &[]).output().unwrap();
+    assert!(status_line_says_not_installed(&checked), "{checked:?}");
 }
 
 const LOSS: &str = "Without the old record, rules you left out on purpose come back.";
@@ -1378,16 +1376,10 @@ fn has_no_rules(folder: Folder) -> bool {
     matches!(folder, Folder::Empty | Folder::BackupOnly)
 }
 
-fn has_a_folder_without_rules_that_counts_as_a_language(state: &[Folder; 4]) -> bool {
-    state.iter().any(|folder| has_no_rules(*folder))
-}
-
 #[test]
-fn a_lost_record_changes_nothing_when_every_rule_is_there() {
+fn a_lost_record_changes_nothing_when_no_rule_was_left_out() {
     let mut wrong = Vec::new();
-    for state in
-        every_state().filter(|state| !has_a_folder_without_rules_that_counts_as_a_language(state))
-    {
+    for state in every_state() {
         for (sub, args) in CALLS_ON_ANY_STATE {
             let expected = outcome(&project_with(state, true), sub, args);
             let found = outcome(&project_with(state, false), sub, args);
@@ -1398,7 +1390,12 @@ fn a_lost_record_changes_nothing_when_every_rule_is_there() {
             }
         }
     }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(
+        wrong.is_empty(),
+        "{} differ\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }
 
 #[test]
@@ -1424,4 +1421,55 @@ fn no_command_puts_the_rules_of_an_app_in_its_folder_without_rules() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn update_brings_nothing_back_once_every_language_is_taken_out() {
+    for (langs, apps) in [
+        (&["go"][..], &[][..]),
+        (&["go", "rust"], &[]),
+        (&["go"], &["--app", "cli"]),
+    ] {
+        let fx = Fixture::new();
+        fx.cmd("install", langs).args(apps).assert().success();
+        fx.cmd("uninstall", langs).assert().success();
+        let before = tree(fx.tmp.path());
+
+        let checked = fx.cmd("check", &[]).output().unwrap();
+        assert!(
+            status_line_says_not_installed(&checked),
+            "{langs:?} {apps:?}: {checked:?}"
+        );
+        fx.cmd("update", &[]).assert().code(2);
+        assert_eq!(tree(fx.tmp.path()), before, "{langs:?} {apps:?}");
+    }
+}
+
+#[test]
+fn a_language_with_every_rule_deleted_and_no_record_is_not_installed() {
+    let fx = without_a_record();
+    for file in ["go-errors.md", "go-naming.md"] {
+        std::fs::remove_file(fx.copy("go", file)).unwrap();
+    }
+
+    let checked = fx.cmd("check", &[]).output().unwrap();
+    assert!(status_line_says_not_installed(&checked), "{checked:?}");
+}
+
+#[test]
+fn rules_of_your_own_in_a_folder_without_shipped_rules_are_left_alone() {
+    for group in ["go", "cli"] {
+        let fx = Fixture::new();
+        fx.cmd("install", &["rust"]).assert().success();
+        std::fs::remove_file(record_of(&fx)).unwrap();
+        write(&fx.copy(group, "mine.md"), "mine\n");
+
+        fx.cmd("check", &[])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("mine.md").not());
+        fx.cmd("update", &[]).assert().success();
+        fx.cmd("uninstall", &["rust"]).assert().success();
+        assert!(Path::new(&fx.copy(group, "mine.md")).is_file(), "{group}");
+    }
 }

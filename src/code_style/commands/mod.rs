@@ -61,17 +61,7 @@ impl<'w> Workspace<'w> {
         let record = load_record(deps, paths)?;
         let installed = match &record {
             Some(record) => record.groups().into_iter().collect(),
-            None => subdirs(deps, &paths.install_root())?
-                .into_iter()
-                .filter(|dir| dir != Group::Base.name())
-                .map(|dir| {
-                    let app = Group::App(dir.clone());
-                    let is_app = apps.contains(&dir)
-                        && !rule_files(deps, &paths.source_dir(&app))?
-                            .is_disjoint(&rule_files(deps, &paths.install_dir(&app))?);
-                    Ok(if is_app { app } else { Group::Lang(dir) })
-                })
-                .collect::<Result<_, String>>()?,
+            None => installed_by_its_rules(deps, paths, &langs, &apps)?,
         };
         Ok(Workspace {
             deps,
@@ -349,6 +339,40 @@ fn load_record(
     InstallRecord::parse(&content)
         .map(Some)
         .map_err(|e| format!("{path}: {e}"))
+}
+
+fn installed_by_its_rules(
+    deps: &CodeStyleDeps,
+    paths: &CodeStylePaths,
+    langs: &BTreeSet<String>,
+    apps: &BTreeSet<String>,
+) -> Result<BTreeSet<Group>, String> {
+    let mut installed = BTreeSet::new();
+    for name in subdirs(deps, &paths.install_root())? {
+        if name == Group::Base.name() {
+            continue;
+        }
+        let is_shipped = langs.contains(&name) || apps.contains(&name);
+        let group = if apps.contains(&name) {
+            Group::App(name)
+        } else {
+            Group::Lang(name)
+        };
+        if !is_shipped || has_a_shipped_rule(deps, paths, &group)? {
+            installed.insert(group);
+        }
+    }
+    Ok(installed)
+}
+
+fn has_a_shipped_rule(
+    deps: &CodeStyleDeps,
+    paths: &CodeStylePaths,
+    group: &Group,
+) -> Result<bool, String> {
+    let sources = rule_files(deps, &paths.source_dir(group))?;
+    let copies = rule_files(deps, &paths.install_dir(group))?;
+    Ok(!sources.is_disjoint(&copies))
 }
 
 fn subdirs(deps: &CodeStyleDeps, dir: &str) -> Result<BTreeSet<String>, String> {
