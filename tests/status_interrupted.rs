@@ -12,6 +12,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const SIGNALS: [libc::c_int; 4] = [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM];
+/// macOS writes a crash report for every process that SIGQUIT ends.
+const SIGNALS_WITHOUT_A_REPORT: [libc::c_int; 3] = [libc::SIGHUP, libc::SIGINT, libc::SIGTERM];
 
 /// Starts `atelier status` with this disposition for `SIGNALS`, whatever the
 /// test inherited, and waits until the fake has noted its process ids.
@@ -58,7 +60,7 @@ fn quiet(seconds: u32) -> FakeClaude {
 
 #[test]
 fn a_signal_to_atelier_alone_ends_everything_and_atelier() {
-    for signal in SIGNALS {
+    for signal in SIGNALS_WITHOUT_A_REPORT {
         let fake = quiet(20);
         let mut atelier = start(&fake, libc::SIG_DFL);
         let sent = Instant::now();
