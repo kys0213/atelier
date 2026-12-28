@@ -1,6 +1,6 @@
 mod check_engine_mocks;
 
-use atelier::check::core::engine::{AckResult, Acked, Class, Ledger, Ticket};
+use atelier::check::core::engine::{AckResult, Acked, Ledger, Ticket};
 use check_engine_mocks::*;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -255,7 +255,7 @@ impl World {
         let (ticket, order, issues) = &self.rounds[&begun];
         let outcome = match read {
             Read::Complete => complete(issues),
-            Read::Failed => failed("network", Class::Transient),
+            Read::Failed => failed("network"),
             Read::NotTried => not_tried(),
         };
         commit(&mut self.ledger, ticket, outcome, now);

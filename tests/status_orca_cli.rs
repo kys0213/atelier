@@ -4,6 +4,7 @@ mod ade_binary;
 mod ade_support;
 mod check_home;
 mod fake_command;
+mod orca_inside;
 
 use ade_binary::{assert_ends, Ade};
 use check_home::{Outcome, APP};

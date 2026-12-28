@@ -5,6 +5,7 @@
 use crate::ade_support::orca::{bot, World};
 use crate::check_home::{issue, Home, Outcome, APP};
 use crate::fake_command::add_command;
+use crate::orca_inside::assert_command_inside;
 use atelier::shared::exec;
 use atelier::sources::orca::{Automation, ContentChange, NewAutomation, Orca as _};
 use serde_json::{json, Value};
@@ -13,7 +14,7 @@ use std::io::{Read as _, Write as _};
 use std::os::fd::{FromRawFd as _, OwnedFd};
 use std::os::unix::fs::symlink;
 use std::os::unix::process::CommandExt as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
@@ -54,23 +55,11 @@ impl Ade {
         fs::write(self.at("bin/gh.answers/login"), format!("{login}\n")).unwrap();
     }
 
-    pub fn configured_orca(&self) -> Option<String> {
-        let config = fs::read(self.at(".atelier/config.json")).ok()?;
-        let config: Value = serde_json::from_slice(&config).ok()?;
-        config["paths"]["orca"].as_str().map(str::to_string)
-    }
-
     pub fn command(&self, args: &[&str]) -> Command {
         self.atelier(&[&["ade"], args].concat())
     }
 
-    /// Fails instead of starting a program that could find the real Orca.
     pub fn atelier(&self, args: &[&str]) -> Command {
-        let inside = |path: &Path| path.starts_with(self.at(""));
-        match self.configured_orca() {
-            Some(path) => assert!(inside(Path::new(&path)), "{path}"),
-            None => assert!(self.at("bin/orca").is_file(), "no fake orca"),
-        }
         let mut command = Command::new(env!("CARGO_BIN_EXE_atelier"));
         command.args(args).env_clear();
         command.env("HOME", self.at("")).current_dir(self.at(""));
@@ -83,10 +72,12 @@ impl Ade {
         };
         // SAFETY: `limit` only makes a call that is safe in a signal handler.
         unsafe { command.pre_exec(limit) };
+        assert_command_inside(&self.at(""), &command);
         command
     }
 
     pub fn run(&self, command: &mut Command) -> Outcome {
+        assert_command_inside(&self.at(""), command);
         let limit = Duration::from_secs(LIMIT.into());
         let ended = exec::run(command, &self.at(""), limit).unwrap();
         Outcome {

@@ -1,4 +1,6 @@
+mod fake_command;
 mod install_fake_release;
+mod orca_inside;
 
 use install_fake_release::*;
 use std::fs;
@@ -753,6 +755,7 @@ fn installs_the_built_binary_and_shows_its_status() {
             r#"echo '[{"id":"atelier@kys-claude-plugin","version":"0.68.0","scope":"user"}]'"#,
         );
 
+        orca_inside::point_at_no_orca(&s.home_dir());
         let out = s.succeeds(&[version]);
 
         out.shows(&format!("설치했습니다: atelier {version}"));

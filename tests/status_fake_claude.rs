@@ -3,9 +3,13 @@
 
 #[path = "fake_command.rs"]
 pub mod fake_command;
+#[path = "orca_inside/mod.rs"]
+mod orca_inside;
 
 use fake_command::add_command;
+use orca_inside::{assert_command_inside, point_at_no_orca};
 use std::path::PathBuf;
+use std::process::Command;
 
 pub struct FakeClaude {
     tmp: tempfile::TempDir,
@@ -17,6 +21,7 @@ impl FakeClaude {
         for dir in ["bin", "home", "work"] {
             std::fs::create_dir(tmp.path().join(dir)).unwrap();
         }
+        point_at_no_orca(&tmp.path().join("home"));
         Self { tmp }
     }
 
@@ -72,12 +77,13 @@ impl FakeClaude {
     }
 
     fn isolated(&self, program: &str) -> assert_cmd::Command {
-        let mut command = assert_cmd::Command::new(program);
+        let mut command = Command::new(program);
         command
             .env_clear()
             .env("PATH", self.tmp.path().join("bin"))
             .env("HOME", self.tmp.path().join("home"))
             .current_dir(self.tmp.path().join("work"));
-        command
+        assert_command_inside(self.tmp.path(), &command);
+        assert_cmd::Command::from_std(command)
     }
 }

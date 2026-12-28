@@ -1,6 +1,10 @@
 //! A process has one panic hook, so every case runs in a process of its own.
 
+mod fake_command;
+mod orca_inside;
+
 use atelier::check::commands::output::guarded;
+use orca_inside::{assert_command_inside, point_at_no_orca};
 use serde_json::{json, Value};
 use std::panic::catch_unwind;
 use std::process::Command;
@@ -11,11 +15,14 @@ const TITLE: &str = "TITLE of someone else";
 /// What the ignored test `name` writes to stderr.
 fn stderr_of(name: &str) -> String {
     let home = TempDir::new().unwrap();
+    point_at_no_orca(home.path());
     let mut command = Command::new(std::env::current_exe().unwrap());
+    command.env_clear();
     command.env("HOME", home.path()).env("PATH", home.path());
     // Stops `ade` before it starts a program.
     command.env("ORCA_ENVIRONMENT", "elsewhere");
     command.args(["--ignored", "--exact", "--nocapture", name]);
+    assert_command_inside(home.path(), &command);
     let output = command.output().unwrap();
     assert!(output.status.success());
     String::from_utf8(output.stderr).unwrap()

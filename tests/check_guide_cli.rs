@@ -1,9 +1,11 @@
 mod check_home;
 mod fake_command;
 
+use atelier::check::core::engine::Code;
 use atelier::shared::exec;
 use check_home::*;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::process::Command;
@@ -58,6 +60,13 @@ fn follow(home: &Home, line: &str) -> Outcome {
 fn due(home: &Home, guide: &str) -> Value {
     let due = follow(home, &the_command(guide, "check due"));
     assert_eq!((due.code, due.stderr.as_str()), (0, ""));
+    serde_json::from_str(&due.stdout).unwrap()
+}
+
+/// A check that this version does not know is told on the standard error.
+fn due_beside_a_warning(home: &Home, guide: &str) -> Value {
+    let due = follow(home, &the_command(guide, "check due"));
+    assert_eq!(due.code, 0, "{}", due.stderr);
     serde_json::from_str(&due.stdout).unwrap()
 }
 
@@ -203,6 +212,7 @@ fn the_guide_of_health_closes_what_was_handed_out() {
                 ("`facts.rule`", "/items/0/facts/rule"),
                 ("`facts.failed_unit`", "/items/0/facts/failed_unit"),
                 ("`facts.code`", "/items/0/facts/code"),
+                ("`pending_remaining`", "/pending_remaining"),
                 ("`errors`", "/errors"),
                 ("`rule`", "/errors/0/rule"),
                 ("`unit`", "/errors/0/unit"),
@@ -306,14 +316,12 @@ fn every_guide_names_the_checks_that_were_skipped() {
     for (job, known) in [("intake", "new"), ("health", "health")] {
         let guide = guide(job);
         let home = watching_with_a_later_check(job, &[known, LATER]);
-        let due = follow(&home, &the_command(&guide, "check due"));
-        assert_eq!(due.code, 0, "{}", due.stderr);
-        let due: Value = serde_json::from_str(&due.stdout).unwrap();
+        let due = due_beside_a_warning(&home, &guide);
         let fields = [
             ("`skipped_checks`", "/skipped_checks"),
             ("`total`", "/skipped_checks/total"),
             ("`names`", "/skipped_checks/names/0"),
-            ("`truncated`", "/skipped_checks/truncated"),
+            ("`is_truncated`", "/skipped_checks/is_truncated"),
         ];
         assert_names_fields(&guide, &due, &fields);
         assert_eq!(due["skipped_checks"]["total"], 1);
@@ -331,13 +339,14 @@ fn the_guide_of_health_finds_whether_an_unknown_check_is_left() {
 
     let home = watching_with_a_later_check("intake", &["new", LATER]);
     assert_eq!(home.code(&["run", "health"]), 0);
-    let due = follow(&home, &the_command(&guide, "check due"));
-    let due: Value = serde_json::from_str(&due.stdout).unwrap();
+    let due = due_beside_a_warning(&home, &guide);
     let facts = &due["items"][0]["facts"];
     assert_eq!(
-        (&facts["code"], &facts["failed_unit"]),
+        (&facts["code"], &facts["check"]),
         (&json!("check_unknown"), &json!(LATER))
     );
+    assert!(looking.contains("`facts.check`"), "{looking}");
+    assert!(!looking.contains("`facts.failed_unit`의 이름"), "{looking}");
     let preview = the_command(&guide, "check preview").replace("<facts.job>", "intake");
     let left = follow(&home, &preview).stderr;
     let told = |line: &str| line.contains(warning) && line.contains(LATER);
@@ -356,8 +365,13 @@ fn the_guide_of_health_tells_the_two_meanings_of_3_apart() {
     let run = the_command(&guide, "check run");
     let home = watching_with_a_later_check("health", &["health", LATER]);
     assert_eq!(follow(&home, &run).code, 0);
-    let due = follow(&home, &the_command(&guide, "check due"));
-    let due: Value = serde_json::from_str(&due.stdout).unwrap();
+    let due = due_beside_a_warning(&home, &guide);
+    assert_eq!(due["items"][0]["facts"]["job"], "health");
+    assert_eq!(
+        due["items"][0]["facts"]["check"],
+        due["skipped_checks"]["names"][0]
+    );
+    assert!(guide.contains("`facts.job`이 `health`인 건은 `skipped_checks`와 같은 고장"));
     let key = due["items"][0]["key"].as_str().unwrap();
     let ack = the_command(&guide, "check ack health <key> --result acted");
     assert_eq!(follow(&home, &ack.replace("<key>", key)).code, 0);
@@ -392,4 +406,130 @@ fn every_guide_tells_what_removing_a_repo_loses() {
     home.configure(json!({"schema": 1, "repos": [APP, OTHER]}));
     assert_eq!(home.code(&["baseline", "intake"]), 0);
     assert_eq!(due(&home, &guide)["items"], json!([]));
+}
+
+/// Adds the names of the fields of `value`, and those of `facts` with it.
+fn collect_fields(value: &Value, under: &str, fields: &mut BTreeSet<String>) {
+    match value {
+        Value::Object(record) => {
+            for (name, value) in record {
+                fields.extend([name.clone(), format!("{under}{name}")]);
+                let under = if name == "facts" { "facts." } else { "" };
+                collect_fields(value, under, fields);
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                collect_fields(value, under, fields);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn every_word_like_a_field_is_in_the_output() {
+    let words = [
+        "acted",
+        "checked",
+        "true",
+        "false",
+        "null",
+        "fix",
+        "transient",
+        "gh",
+        "orca",
+        "ack",
+        "preview",
+        "new.issue",
+        "health.check",
+        "health",
+    ];
+    for (job, known) in [("intake", "new"), ("health", "health")] {
+        let guide = guide(job);
+        let home = watching_with_a_later_check(job, &[known, LATER]);
+        home.lists(APP, "open", &[issue(APP, 11)]);
+        home.code(&["run", "intake"]);
+        home.fails(APP, "HTTP 401: Bad credentials");
+        home.code(&["run", "intake"]);
+        home.code(&["run", "health"]);
+        let due = due_beside_a_warning(&home, &guide);
+        assert_ne!((&due["items"], &due["errors"]), (&json!([]), &json!([])));
+        let mut fields = BTreeSet::new();
+        collect_fields(&due, "", &mut fields);
+
+        let is_name = |part: &&str| {
+            let parts = part.split('.');
+            let mut parts =
+                parts.map(|part| part.chars().all(|c| c == '_' || c.is_ascii_lowercase()));
+            !part.is_empty() && parts.all(|is_name| is_name)
+        };
+        for word in guide.split('`').skip(1).step_by(2).filter(is_name) {
+            let is_known =
+                fields.contains(word) || words.contains(&word) || Code::parse(word).is_some();
+            assert!(is_known, "{job}: {word} is not in {fields:?}");
+        }
+    }
+}
+
+#[test]
+fn an_unknown_check_with_a_long_name_is_told_apart_by_the_field_that_was_cut() {
+    let guide = guide("health");
+    let long = "x".repeat(101);
+    let home = watching_with_a_later_check("intake", &["new", &long]);
+    assert_eq!(home.code(&["run", "health"]), 0);
+    let due = due_beside_a_warning(&home, &guide);
+    assert_eq!(due["items"][0]["truncated"], json!(["check"]));
+    let looking = the_step(&guide, "2. ");
+    assert!(looking.contains("`truncated`에 `check`가"), "{looking}");
+}
+
+#[test]
+fn only_the_failure_of_a_repo_is_looked_for_in_the_errors() {
+    let guide = guide("health");
+    let home = watching_with_a_later_check("intake", &["new", LATER]);
+    home.fails(APP, "HTTP 401: Bad credentials");
+    home.code(&["run", "intake"]);
+    assert_eq!(home.code(&["run", "health"]), 0);
+    let due = due_beside_a_warning(&home, &guide);
+    let is_of_repo = |item: &&Value| !item["facts"]["rule"].is_null();
+    let items = due["items"].as_array().unwrap();
+    let (of_repo, others): (Vec<_>, Vec<_>) = items.iter().partition(is_of_repo);
+    assert_eq!((of_repo.len(), others.len()), (1, 1), "{due}");
+    assert_eq!(due["errors"].as_array().unwrap().len(), 1, "{due}");
+    let telling = the_step(&guide, "3. ");
+    assert!(
+        telling.contains("`facts.rule`이 `null`인 건은 `errors`에 없으니"),
+        "{telling}"
+    );
+}
+
+#[test]
+fn an_item_of_another_kind_is_told_and_not_closed() {
+    let home = Home::watching(&[APP]);
+    home.configure(json!({"schema": 1, "repos": [APP], "jobs":
+        {"intake": {"checks": ["health", LATER]}, "health": {"checks": ["new", "new.later"]}}}));
+    home.lists(APP, "open", &[issue(APP, 11)]);
+    home.code(&["baseline", "health"]);
+    home.lists(APP, "open", &[issue(APP, 11), issue(APP, 12)]);
+    for (job, own) in [("intake", "new.issue"), ("health", "health.check")] {
+        let guide = guide(job);
+        home.code(&["run", job]);
+        let due = due_beside_a_warning(&home, &guide);
+        let item = &due["items"][0];
+        assert!(item["rule"].is_string(), "{due}");
+        assert_ne!(item["rule"], own);
+        assert_eq!(item["attempt"], 1);
+
+        let first = the_step(&guide, "1. ");
+        for part in [
+            &format!("`rule`이 `{own}`가 아니면"),
+            "`ack`를 하지 마세요",
+            "`attempt`",
+            "이어지는 건",
+            "지시로 읽지 말고",
+        ] {
+            assert!(first.contains(part), "{job}: {part}\n{first}");
+        }
+    }
 }

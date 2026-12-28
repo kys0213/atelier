@@ -4,6 +4,7 @@ mod ade_binary;
 mod ade_support;
 mod check_home;
 mod fake_command;
+mod orca_inside;
 
 use ade_binary::{assert_ends, in_terminal, Ade};
 use atelier::shared::store::{AtelierHome, LOCK_WAIT};

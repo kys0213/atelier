@@ -2,8 +2,10 @@ mod check_home;
 mod fake_command;
 
 use check_home::*;
+use fake_command::write_executable;
 use serde_json::{json, Value};
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::Command;
 
@@ -310,7 +312,10 @@ fn a_repo_with_more_than_1000_open_issues_fails_alone_and_can_be_left_out() {
     let follow = |line: &str, advice: usize| {
         let command = line.split('`').nth(2 * advice + 1).unwrap();
         let mut shell = Command::new("/bin/sh");
-        shell.args(["-c", command]).env("HOME", home.at(""));
+        shell
+            .args(["-c", command])
+            .env_clear()
+            .env("HOME", home.at(""));
         let ran = shell.env("PATH", &path).output().unwrap();
         assert!(ran.status.success(), "{command}");
     };
@@ -644,6 +649,9 @@ fn only_a_complete_command_runs() {
     }
     assert!(help.stdout.contains("more than 1000 open issues"));
     assert!(help.stdout.contains("Removing a repo from the settings"));
+    assert!(help
+        .stdout
+        .contains("a check that this version does not know"));
     assert_eq!(home.code(&["run", "--help"]), 0);
 }
 
@@ -785,6 +793,231 @@ fn a_damaged_ledger_is_described_without_what_it_holds() {
             assert!(ended.stderr.contains(", expected "), "{}", ended.stderr);
         }
     }
+}
+
+#[test]
+fn a_file_that_is_one_text_is_described_without_it() {
+    for (file, code) in [("state/intake.json", 4), ("config.json", 3)] {
+        let home = Home::watching(&[APP]);
+        let text = json!("SECRET, expected TITLE").to_string();
+        fs::write(home.at(&format!(".atelier/{file}")), text).unwrap();
+        for command in ["run", "baseline", "preview", "due"] {
+            let ended = home.run(&[command, "intake"]);
+            assert_eq!(ended.code, code);
+            assert!(ended.stderr.contains(file), "{}", ended.stderr);
+            assert!(ended.stderr.contains("expected a map"), "{}", ended.stderr);
+            assert!(!ended.stderr.contains("SECRET"), "{}", ended.stderr);
+            assert!(!ended.stderr.contains("TITLE"), "{}", ended.stderr);
+        }
+    }
+}
+
+#[test]
+fn the_field_that_is_wrong_is_named_without_its_value() {
+    let item = |name: &str, value: Value| {
+        let mut item = json!({"state": "pending", "first": PAST, "seen": PAST, "tries": 0,
+                              "facts": {}, "untrusted": {}});
+        item[name] = value;
+        json!({"scopes": {"new.issue": {APP: {"items": {"k": item}}}}})
+    };
+    let scope = |scope: Value| json!({"scopes": {"new.issue": {APP: scope}}});
+    let of_app = "new.issue: `example-org/app`: ";
+    let number_as_key = "expected key to be a number in quotes";
+    let cases = [
+        (
+            json!({"gen": "SECRET"}),
+            "(`gen`: ".to_string(),
+            "expected u64",
+        ),
+        (
+            json!({"runs": "SECRET"}),
+            "(`runs`: ".to_string(),
+            ", expected ",
+        ),
+        (
+            json!({"runs": {"open": "SECRET"}}),
+            "(`runs`: `open`: ".to_string(),
+            "expected a map",
+        ),
+        (
+            json!({"runs": {"open": {"SECRET": {"at": 1}}}}),
+            "(`runs`: `open`: ".to_string(),
+            number_as_key,
+        ),
+        (
+            json!({"runs": {"done": {"gen": "SECRET"}}}),
+            "(`runs`: `done`: ".to_string(),
+            "expected u64",
+        ),
+        (
+            json!({"runs": {"unclaimed": -77}}),
+            "(`runs`: `unclaimed`: ".to_string(),
+            "expected u64",
+        ),
+        (
+            scope(json!({"gen": "SECRET"})),
+            format!("({of_app}`gen`: "),
+            "expected u64",
+        ),
+        (
+            scope(json!({"fail": {"code": "auth", "class": 77, "since": 1, "count": 1}})),
+            format!("({of_app}`fail`: "),
+            "",
+        ),
+        (
+            item("untrusted", json!("SECRET")),
+            format!("({of_app}`k`: `untrusted`: "),
+            "expected a map",
+        ),
+        (
+            item("state", json!("SECRET")),
+            format!("({of_app}`k`: `state`: "),
+            "`pending`",
+        ),
+        (
+            item("tries", json!(7_777_777_777_u64)),
+            format!("({of_app}`k`: `tries`: "),
+            "expected u32",
+        ),
+        (
+            item("tries", json!(-77)),
+            format!("({of_app}`k`: `tries`: "),
+            "expected u32",
+        ),
+    ];
+    for (mut ledger, place, expected) in cases {
+        let home = Home::with_config(json!({"schema": 1, "repos": [APP]}));
+        ledger["schema"] = json!(1);
+        home.write_ledger(&ledger);
+        for command in ["run", "due"] {
+            let ended = home.run(&[command, "intake"]);
+            assert_eq!(ended.code, 4, "{ledger}");
+            let (_, told) = ended.stderr.split_once("intake.json: ").unwrap();
+            assert!(told.contains(&place), "{told}");
+            assert!(told.contains(expected), "{told}");
+            assert!(!told.contains("SECRET") && !told.contains("77"), "{told}");
+        }
+    }
+}
+
+/// A `gh` in each of the folders `first` and `second`, by its content and mode.
+fn with_gh_in(places: &[(&str, &str, u32)]) -> (Home, String) {
+    let home = Home::watching(&[APP]);
+    for (folder, content, mode) in places {
+        fs::create_dir(home.at(folder)).unwrap();
+        let program = home.at(folder).join("gh");
+        write_executable(&program, content);
+        fs::set_permissions(&program, fs::Permissions::from_mode(*mode)).unwrap();
+    }
+    let folders = places.iter().map(|(folder, ..)| home.at(folder));
+    let folders = folders.chain([home.at("nothing")]);
+    let path = std::env::join_paths(folders).unwrap();
+    (home, path.into_string().unwrap())
+}
+
+const NO_GH: &str = "실행할 수 있는 `gh`를 찾지 못했습니다";
+const UNUSABLE_GH: &str = "`gh`가 있지만 실행할 수 없습니다";
+
+fn assert_gh_not_found(home: &Home, path: &str, told: &str, program: Option<&str>) {
+    let place = program.map(|program| home.at(program).display().to_string());
+    for command in ["run", "preview", "baseline"] {
+        if command == "baseline" {
+            let mut ledger = home.ledger();
+            ledger["scopes"]["new.issue"][APP]["memo"] = json!({"floor": "x"});
+            home.write_ledger(&ledger);
+        }
+        let mut asked = home.command(&[command, "intake"]);
+        let ended = asked.env("PATH", path).output().unwrap();
+        let stderr = String::from_utf8(ended.stderr).unwrap();
+        assert_eq!(ended.status.code(), Some(5), "{stderr}");
+        let line = stderr.lines().find(|line| line.contains("(gh_not_found)"));
+        let line = line.unwrap_or_else(|| panic!("{command}: {stderr}"));
+        assert!(line.contains(told), "{line}");
+        if let Some(place) = &place {
+            assert!(line.contains(place), "{line}");
+        }
+        let stdout = String::from_utf8(ended.stdout).unwrap();
+        assert!(!stdout.contains("/gh"), "{stdout}");
+        if command == "run" {
+            assert_eq!(home.scope(APP)["fail"]["code"], "gh_not_found");
+            assert_eq!(home.scope(APP)["fail"]["class"], "fix");
+        }
+    }
+    assert_eq!(home.code(&["run", "health"]), 0);
+    for job in ["intake", "health"] {
+        let due = home.run(&["due", job]);
+        assert!(due.stdout.contains("gh_not_found"), "{}", due.stdout);
+        assert!(!due.stdout.contains("/gh"), "{}", due.stdout);
+    }
+    let folder = fs::read_dir(home.at(".atelier/state")).unwrap();
+    for file in folder {
+        let content = fs::read_to_string(file.unwrap().path()).unwrap();
+        assert!(!content.contains("/gh"), "{content}");
+    }
+}
+
+#[test]
+fn a_gh_that_is_missing_and_one_that_cannot_run_are_told_apart() {
+    let (home, path) = with_gh_in(&[]);
+    assert_gh_not_found(&home, &path, NO_GH, None);
+    let (home, path) = with_gh_in(&[("first", "#!/bin/sh\n", 0o644)]);
+    assert_gh_not_found(&home, &path, NO_GH, None);
+
+    for content in [
+        "\u{7f}ELF\u{2}\u{1}\u{1}\u{3}",
+        "no-such-command-in-gh\n",
+        "#!/no/such/interpreter\n",
+        "#!/bin/sh\nno-such-command-in-gh\n",
+    ] {
+        let (home, path) = with_gh_in(&[("first", content, 0o755)]);
+        assert_gh_not_found(&home, &path, UNUSABLE_GH, Some("first/gh"));
+    }
+}
+
+#[test]
+fn a_configured_gh_that_cannot_run_is_told_with_its_path() {
+    for (configured, told, program) in [
+        ("first/gh", UNUSABLE_GH, Some("first/gh")),
+        ("first", UNUSABLE_GH, Some("first")),
+        ("first/missing", NO_GH, None),
+        ("first/gh/missing", NO_GH, None),
+    ] {
+        let (home, path) = with_gh_in(&[("first", "#!/bin/sh\n", 0o644)]);
+        let gh = home.at(configured);
+        home.configure(json!({"schema": 1, "repos": [APP], "paths": {"gh": gh}}));
+        assert_gh_not_found(&home, &path, told, program);
+    }
+}
+
+#[test]
+fn a_gh_without_permission_does_not_hide_the_next_one() {
+    let (home, path) = with_gh_in(&[("first", "", 0o644)]);
+    let path = format!("{path}:{}:/usr/bin:/bin", home.at("bin").display());
+    let mut run = home.command(&["run", "intake"]);
+    let ended = run.env("PATH", path).output().unwrap();
+    assert_eq!(ended.status.code(), Some(1));
+    assert_eq!(String::from_utf8(ended.stderr).unwrap(), "");
+}
+
+#[test]
+fn the_last_repo_is_left_out_together_with_the_automation() {
+    let home = Home::watching(&[APP]);
+    let many: Vec<_> = (1..=1001).map(|number| issue(APP, number)).collect();
+    home.lists(APP, "open", &many);
+    let told = home.run(&["run", "intake"]).stderr;
+    let (_, after) = told
+        .split_once("atelier config set repos --unset`")
+        .unwrap();
+    assert!(
+        after.contains("`intake`를 부르는 자동화도 끄세요"),
+        "{told}"
+    );
+
+    home.fails(APP, "the 'example-org/app' repository has disabled issues");
+    let told = home.run(&["run", "intake"]).stderr;
+    assert!(told.contains("(issues_disabled)"), "{told}");
+    let (before, _) = told.split_once("repos에서 빼세요").unwrap();
+    assert!(before.contains("대기 건을 먼저 처리"), "{told}");
 }
 
 #[test]

@@ -24,7 +24,7 @@ pub enum Kind {
 }
 
 /// Why an automation is not armed although nothing is wrong with it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Blocked {
     NoRepos,
     GitHub(GhError),

@@ -1,6 +1,6 @@
 use super::{digest, item_key, CheckRule, JobFailure, Ongoing, ScanContext};
 use crate::check::core::engine::{
-    Class, Condition, FailingUnit, Failure, Found, Ledger, Scan, ScopeId,
+    Class, Code, Condition, FailingUnit, Failure, Found, Ledger, Scan, ScopeId,
 };
 use crate::config::core::checks::{cut_check, Rule, SkippedChecks};
 use crate::config::core::key::Job;
@@ -15,6 +15,8 @@ const MINUTE: u64 = 60;
 const DAY: u64 = 24 * 60 * MINUTE;
 const ROUND_LIMIT: u64 = 10 * MINUTE;
 const TRANSIENT_LIMIT: u64 = 30 * MINUTE;
+/// Repos that a round has no time for are read in the next ones.
+const OUT_OF_TIME_LIMIT: u64 = 120 * MINUTE;
 const TRANSIENT_ROUNDS: u64 = 2;
 const WAITING_LIMIT: u64 = 60 * MINUTE;
 const UNCLAIMED_ROUNDS: u64 = 3;
@@ -281,10 +283,10 @@ impl Memo {
         let unfinished = self.round_unfinished.as_ref().map(|it| it.since);
         let unclaimed = self.items_unclaimed.as_ref().map(|it| it.since);
         let began = match unreadable {
-            Some(_) => vec![("ledger_unreadable", unreadable)],
+            Some(_) => vec![(Code::LedgerUnreadable, unreadable)],
             None => vec![
-                ("round_unfinished", unfinished),
-                ("items_unclaimed", unclaimed),
+                (Code::RoundUnfinished, unfinished),
+                (Code::ItemsUnclaimed, unclaimed),
             ],
         };
         let failures = began.into_iter().filter_map(|(code, since)| {
@@ -300,7 +302,7 @@ impl Memo {
             Some(JobFailure {
                 job: watched.job,
                 check: Some(name.clone()),
-                code: "check_unknown",
+                code: Code::CheckUnknown,
                 since: self.check_unknown.get(&digest(name))?.since,
             })
         });
@@ -371,8 +373,11 @@ fn needs_help(unit: &FailingUnit, now: u64) -> bool {
     match unit.class {
         Class::Fix => true,
         Class::Transient => {
-            unit.consecutive >= TRANSIENT_ROUNDS
-                && now.saturating_sub(unit.since) >= TRANSIENT_LIMIT
+            let limit = match Code::parse(&unit.code) {
+                Some(Code::BudgetExhausted) => OUT_OF_TIME_LIMIT,
+                _ => TRANSIENT_LIMIT,
+            };
+            unit.consecutive >= TRANSIENT_ROUNDS && now.saturating_sub(unit.since) >= limit
         }
     }
 }
@@ -394,8 +399,11 @@ struct Trouble<'a> {
     rule: Option<&'a str>,
     /// Tells it apart from others of the job and the rule.
     id: String,
-    name: Option<&'a str>,
-    is_name_cut: bool,
+    /// The unit in the settings that failed.
+    unit: Option<&'a str>,
+    /// The name of a check that this version does not know, cut when long.
+    check: Option<&'a str>,
+    is_check_cut: bool,
     code: &'a str,
     class: Class,
     since: u64,
@@ -408,10 +416,11 @@ impl<'a> Trouble<'a> {
         Trouble {
             rule: None,
             id: check.map(digest).unwrap_or_default(),
-            name: start.or(check),
-            is_name_cut: start.is_some(),
-            code: failure.code,
-            class: Class::Fix,
+            unit: None,
+            check: start.or(check),
+            is_check_cut: start.is_some(),
+            code: failure.code.name(),
+            class: failure.code.class(),
             since: failure.since,
         }
     }
@@ -420,8 +429,9 @@ impl<'a> Trouble<'a> {
         Trouble {
             rule: Some(unit.scope.rule().name()),
             id: unit.scope.unit().to_string(),
-            name: Some(&unit.name),
-            is_name_cut: false,
+            unit: Some(&unit.name),
+            check: None,
+            is_check_cut: false,
             code: &failing.code,
             class: failing.class,
             since: failing.since,
@@ -437,17 +447,18 @@ impl<'a> Trouble<'a> {
             &self.since.to_string(),
             &days.to_string(),
         ];
-        let facts: [(&str, Value); 7] = [
+        let facts: [(&str, Value); 8] = [
             ("job", job.name().into()),
             ("rule", self.rule.into()),
-            ("failed_unit", self.name.into()),
+            ("failed_unit", self.unit.into()),
+            ("check", self.check.into()),
             ("code", self.code.into()),
             ("class", self.class.name().into()),
             ("since", self.since.into()),
             ("days", days.into()),
         ];
         let facts = facts.into_iter();
-        let cut = self.is_name_cut.then(|| "failed_unit".to_string());
+        let cut = self.is_check_cut.then(|| "check".to_string());
         Found {
             key: item_key(Rule::HealthCheck, job.name(), &identity),
             facts: facts.map(|(name, fact)| (name.to_string(), fact)).collect(),
