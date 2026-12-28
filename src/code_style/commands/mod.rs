@@ -41,6 +41,7 @@ struct Workspace<'w> {
     langs: BTreeSet<String>,
     apps: BTreeSet<String>,
     installed: BTreeSet<Group>,
+    stored_record: Option<InstallRecord>,
     record: Option<InstallRecord>,
 }
 
@@ -58,7 +59,11 @@ impl<'w> Workspace<'w> {
                 "{name} is both a language and an app in the plugin sources"
             ));
         }
-        let record = load_record(deps, paths)?;
+        let stored_record = load_record(deps, paths)?;
+        let record = stored_record
+            .clone()
+            .map(|record| with_apps_out_of_the_langs(deps, paths, record, &apps))
+            .transpose()?;
         let installed = match &record {
             Some(record) => record.groups().into_iter().collect(),
             None => installed_by_its_rules(deps, paths, &langs, &apps)?,
@@ -69,6 +74,7 @@ impl<'w> Workspace<'w> {
             langs,
             apps,
             installed,
+            stored_record,
             record,
         })
     }
@@ -261,7 +267,7 @@ impl<'w> Workspace<'w> {
     }
 
     fn save_record(&self, record: &InstallRecord) -> Result<(), String> {
-        if self.record.as_ref() == Some(record) {
+        if self.stored_record.as_ref() == Some(record) {
             return Ok(());
         }
         self.deps
@@ -339,6 +345,23 @@ fn load_record(
     InstallRecord::parse(&content)
         .map(Some)
         .map_err(|e| format!("{path}: {e}"))
+}
+
+fn with_apps_out_of_the_langs(
+    deps: &CodeStyleDeps,
+    paths: &CodeStylePaths,
+    mut record: InstallRecord,
+    apps: &BTreeSet<String>,
+) -> Result<InstallRecord, String> {
+    let misplaced: Vec<String> = record.langs().intersection(apps).cloned().collect();
+    for name in misplaced {
+        let app = Group::App(name.clone());
+        if record.has_rules(&app) || has_a_shipped_rule(deps, paths, &app)? {
+            record.add(&app);
+        }
+        record.drop_lang(&name);
+    }
+    Ok(record)
 }
 
 fn installed_by_its_rules(

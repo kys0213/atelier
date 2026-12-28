@@ -1473,3 +1473,161 @@ fn rules_of_your_own_in_a_folder_without_shipped_rules_are_left_alone() {
         assert!(Path::new(&fx.copy(group, "mine.md")).is_file(), "{group}");
     }
 }
+
+fn with_an_app_recorded_as_a_language(apps: &[&str]) -> Fixture {
+    let fx = Fixture::new();
+    write(
+        &fx.source("cli", "cli-structure.md"),
+        "# cli/cli-structure.md\n",
+    );
+    fx.cmd("install", &["go", "rust"])
+        .args(["--app", "cli"])
+        .assert()
+        .success();
+    let mut record = record_in(&fx);
+    record["langs"] = serde_json::json!(["cli", "go", "rust"]);
+    record["apps"] = serde_json::json!(apps);
+    record["pinned"] = serde_json::json!({"z": 1});
+    write(&record_of(&fx), &record.to_string());
+    fx
+}
+
+fn record_in(fx: &Fixture) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(record_of(fx)).unwrap()).unwrap()
+}
+
+#[test]
+fn an_app_recorded_as_a_language_keeps_its_rules_and_check_only_reads() {
+    for apps in [&[][..], &["cli"]] {
+        let fx = with_an_app_recorded_as_a_language(apps);
+        let before = tree(fx.tmp.path());
+        fx.cmd("check", &[])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("cli/cli-output.md=OK"))
+            .stdout(predicate::str::contains("cli/cli-structure.md=OK"));
+        assert_eq!(tree(fx.tmp.path()), before, "{apps:?}");
+
+        fx.cmd("install", &["go"])
+            .args(["--app", "cli"])
+            .assert()
+            .success();
+        fx.cmd("update", &[]).assert().success();
+        for file in ["cli-output.md", "cli-structure.md"] {
+            assert!(
+                Path::new(&fx.copy("cli", file)).is_file(),
+                "{apps:?} {file}"
+            );
+        }
+        fx.cmd("check", &[]).assert().success();
+    }
+}
+
+#[test]
+fn every_command_that_writes_the_record_moves_an_app_out_of_the_languages() {
+    for apps in [&[][..], &["cli"]] {
+        for (sub, args, langs) in [
+            ("install", &["--lang", "go"][..], &["go", "rust"][..]),
+            ("update", &[], &["go", "rust"]),
+            ("update", &["--lang", "go"], &["go", "rust"]),
+            ("restore", &["--rule", "base/comments.md"], &["go", "rust"]),
+            ("uninstall", &["--lang", "rust"], &["go"]),
+        ] {
+            let case = format!("{apps:?} {sub} {args:?}");
+            let fx = with_an_app_recorded_as_a_language(apps);
+            fx.cmd(sub, &[]).args(args).assert().success();
+
+            let record = record_in(&fx);
+            assert_eq!(record["langs"], serde_json::json!(langs), "{case}");
+            assert_eq!(record["apps"], serde_json::json!(["cli"]), "{case}");
+            assert_eq!(record["pinned"], serde_json::json!({"z": 1}), "{case}");
+            assert!(record["rules"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("cli/cli-structure.md")));
+            assert!(
+                Path::new(&fx.copy("cli", "cli-output.md")).is_file(),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_app_recorded_as_a_language_is_taken_out_as_an_app() {
+    for apps in [&[][..], &["cli"]] {
+        let fx = with_an_app_recorded_as_a_language(apps);
+        fx.cmd("uninstall", &["cli"]).assert().code(2);
+        fx.cmd("uninstall", &[])
+            .args(["--app", "cli"])
+            .assert()
+            .success();
+        assert!(!Path::new(&fx.copy("cli", "cli-output.md")).exists());
+        let record = record_in(&fx);
+        assert_eq!(record["langs"], serde_json::json!(["go", "rust"]));
+        assert_eq!(record["apps"], serde_json::json!([]));
+
+        let fx = with_an_app_recorded_as_a_language(apps);
+        fx.cmd("uninstall", &["go", "rust"]).assert().success();
+        assert!(!Path::new(&record_of(&fx)).exists(), "{apps:?}");
+        assert!(!Path::new(&fx.copy("base", "comments.md")).exists());
+    }
+}
+
+#[test]
+fn rules_left_out_of_an_app_recorded_as_a_language_stay_out() {
+    for apps in [&[][..], &["cli"]] {
+        for left_out in [
+            &["cli-structure.md"][..],
+            &["cli-output.md", "cli-structure.md"],
+        ] {
+            let fx = with_an_app_recorded_as_a_language(apps);
+            for file in left_out {
+                std::fs::remove_file(fx.copy("cli", file)).unwrap();
+            }
+            for _ in 0..2 {
+                let mut checked = fx.cmd("check", &[]).assert().success();
+                for file in left_out {
+                    checked =
+                        checked.stdout(predicate::str::contains(format!("cli/{file}=EXCLUDED")));
+                }
+                fx.cmd("update", &[]).assert().success();
+                for file in left_out {
+                    assert!(
+                        !Path::new(&fx.copy("cli", file)).exists(),
+                        "{apps:?} {file}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_app_with_only_its_name_left_among_the_languages_is_not_installed() {
+    let fx = with_an_app_recorded_as_a_language(&[]);
+    for file in ["cli-output.md", "cli-structure.md"] {
+        std::fs::remove_file(fx.copy("cli", file)).unwrap();
+    }
+    let mut record = record_in(&fx);
+    record["rules"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|rule| !rule.as_str().unwrap().starts_with("cli/"));
+    write(&record_of(&fx), &record.to_string());
+
+    fx.cmd("check", &[])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("/cli/").not());
+    fx.cmd("uninstall", &[])
+        .args(["--app", "cli"])
+        .assert()
+        .code(2);
+    fx.cmd("update", &[]).assert().success();
+    assert!(!Path::new(&fx.copy("cli", "cli-output.md")).exists());
+    let record = record_in(&fx);
+    assert_eq!(record["langs"], serde_json::json!(["go", "rust"]));
+    assert_eq!(record["apps"], serde_json::json!([]));
+    assert_eq!(record["pinned"], serde_json::json!({"z": 1}));
+}

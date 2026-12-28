@@ -49,6 +49,11 @@ impl InstallRecord {
         self.rules.contains(&rule_key(group, file))
     }
 
+    pub fn has_rules(&self, group: &Group) -> bool {
+        let prefix = rule_key(group, "");
+        self.rules.iter().any(|rule| rule.starts_with(&prefix))
+    }
+
     pub fn add(&mut self, group: &Group) {
         match group {
             Group::Base => {}
@@ -59,6 +64,10 @@ impl InstallRecord {
                 self.apps.insert(name.clone());
             }
         }
+    }
+
+    pub fn drop_lang(&mut self, name: &str) {
+        self.langs.remove(name);
     }
 
     /// Drops the group and every rule recorded under it.
@@ -80,7 +89,7 @@ impl InstallRecord {
     }
 
     pub fn set_rules(&mut self, group: &Group, files: impl IntoIterator<Item = String>) {
-        let prefix = format!("{}/", group.name());
+        let prefix = rule_key(group, "");
         self.rules.retain(|rule| !rule.starts_with(&prefix));
         for file in files {
             self.rules.insert(rule_key(group, &file));
