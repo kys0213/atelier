@@ -85,6 +85,17 @@ pub struct ScanContext<'a> {
     pub deadline: &'a Deadline<'a>,
 }
 
+/// Orders the items of one round, the oldest first: a time, then a number. An
+/// item with neither comes last.
+pub type Age = (u64, u64);
+
+pub fn age(rule: Rule, facts: &Map<String, Value>) -> Age {
+    match rule {
+        Rule::NewIssue => new_issue::age(facts),
+        Rule::HealthCheck => (0, 0),
+    }
+}
+
 /// The key of an item. No part of `identity` holds NUL.
 fn item_key(rule: Rule, unit: &str, identity: &[&str]) -> String {
     let parts = [&[rule.name(), unit], identity].concat();

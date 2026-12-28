@@ -1,4 +1,5 @@
 use super::transitions::Class;
+use crate::check::core::rules;
 use crate::config::core::checks::Rule;
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -205,7 +206,15 @@ struct RawItem {
     extra: Map<String, Value>,
 }
 
+/// Where a waiting item stands in the line. The lowest is handed out first.
+pub(super) type Turn<'a> = (u64, rules::Age, &'a str);
+
 impl Item {
+    pub fn turn<'a>(&self, scope: &ScopeId, key: &'a str) -> Turn<'a> {
+        let age = rules::age(scope.rule(), &self.content.facts);
+        (self.first, age, key)
+    }
+
     pub fn pending(content: Content, now: u64) -> Self {
         Item {
             state: State::Pending,
