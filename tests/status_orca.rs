@@ -29,6 +29,13 @@ fn shown(world: &World) -> String {
     })
 }
 
+fn run(status: &str) -> Run {
+    Run {
+        status: status.to_string(),
+        started_at: None,
+    }
+}
+
 fn on(automation: Automation) -> Automation {
     Automation {
         enabled: true,
@@ -84,10 +91,6 @@ fn assert_shows(world: &World, parts: &[&str]) -> String {
 #[test]
 fn automations_that_work_have_nothing_to_do() {
     let world = healthy();
-    let run = |status: &str| Run {
-        status: status.to_string(),
-        started_at: None,
-    };
     *world.runs.borrow_mut() = vec![
         run("completed"),
         run("skipped_precheck"),
@@ -107,6 +110,23 @@ fn automations_that_work_have_nothing_to_do() {
     ];
     let shown = assert_shows(&world, &parts);
     assert!(!shown.contains("할 일:"), "{shown}");
+    assert!(!shown.contains("시작 실패"), "{shown}");
+}
+
+#[test]
+fn a_run_whose_agent_did_not_start_is_counted_apart() {
+    let world = healthy();
+    let statuses = [
+        "pending",
+        "dispatching",
+        "dispatched",
+        "completed",
+        "dispatch_failed",
+        "dispatch_failed",
+        "skipped_missed",
+    ];
+    *world.runs.borrow_mut() = statuses.map(run).to_vec();
+    assert_shows(&world, &["실행 4회, 시작 실패 2회, 건너뜀 1회"]);
 }
 
 #[test]

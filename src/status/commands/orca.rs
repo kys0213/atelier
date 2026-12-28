@@ -89,9 +89,19 @@ fn job(found: &JobStatus, now: u64) -> Told {
     let checked = checked(found, now, &mut told);
     told.line = format!("{}: {state} · {checked}", texts(found.job).name);
     match &found.runs {
-        Some(Ok(Runs { started, skipped })) => told.notices.push(format!(
-            "Orca의 최근 기록: 에이전트 실행 {started}회, 건너뜀 {skipped}회 (Orca가 건너뛴 기록을 일부만 보관해서 건너뛴 수는 정확하지 않습니다)"
-        )),
+        Some(Ok(Runs {
+            started,
+            failed,
+            skipped,
+        })) => {
+            let failed = match failed {
+                0 => String::new(),
+                failed => format!(", 시작 실패 {failed}회"),
+            };
+            told.notices.push(format!(
+                "Orca의 최근 기록: 에이전트 실행 {started}회{failed}, 건너뜀 {skipped}회 (Orca가 건너뛴 기록을 일부만 보관해서 건너뛴 수는 정확하지 않습니다)"
+            ));
+        }
         Some(Err(error)) => told.notice(format!(
             "Orca의 실행 기록을 읽지 못했습니다: {}",
             orca_error(error)

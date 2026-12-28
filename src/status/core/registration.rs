@@ -13,7 +13,7 @@ use crate::config::core::key::{Job, Key};
 use crate::config::core::settings::Settings;
 use crate::shared::clock::Clock;
 use crate::shared::store::Document;
-use crate::sources::orca::{Automation, Orca, OrcaError};
+use crate::sources::orca::{Automation, Orca, OrcaError, Run};
 
 /// A computer that sleeps through a night leaves no longer gap.
 const QUIET_LIMIT: u64 = 24 * 60 * 60;
@@ -125,6 +125,8 @@ pub enum Checked {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Runs {
     pub started: usize,
+    /// Orca could not start the agent.
+    pub failed: usize,
     pub skipped: usize,
 }
 
@@ -135,6 +137,20 @@ pub enum Missing {
     Repos,
     Baseline,
     Account,
+}
+
+impl Runs {
+    fn count(runs: &[Run]) -> Self {
+        let count =
+            |is_counted: fn(&Run) -> bool| runs.iter().filter(|run| is_counted(run)).count();
+        let failed = count(|run| run.status == "dispatch_failed");
+        let skipped = count(|run| run.status.starts_with("skipped"));
+        Runs {
+            started: runs.len() - failed - skipped,
+            failed,
+            skipped,
+        }
+    }
 }
 
 impl JobStatus {
@@ -232,14 +248,7 @@ impl Registration {
                 None => State::Unknown,
             };
             let runs = match &state {
-                State::Found { id, .. } => Some(orca.runs(id).map(|runs| {
-                    let skipped = runs.iter().filter(|run| run.status.starts_with("skipped"));
-                    let skipped = skipped.count();
-                    Runs {
-                        started: runs.len() - skipped,
-                        skipped,
-                    }
-                })),
+                State::Found { id, .. } => Some(orca.runs(id).map(|runs| Runs::count(&runs))),
                 _ => None,
             };
             let own = record.as_ref().and_then(|record| record.entry(job));
