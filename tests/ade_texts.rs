@@ -1,9 +1,11 @@
 mod fake_command;
 
 use atelier::ade::core::texts::{is_marked, texts, Difference};
+use atelier::check::core::engine::BUDGET;
 use atelier::config::core::key::Job;
 use atelier::shared::exec;
-use atelier::sources::orca::Precheck;
+use atelier::shared::store::LOCK_WAIT;
+use atelier::sources::orca::{Precheck, PRECHECK_TIMEOUT_SECONDS};
 use fake_command::add_command;
 use std::fs;
 use std::process::Command;
@@ -60,6 +62,14 @@ fn the_two_jobs_never_start_in_the_same_minute() {
         }
     }
     assert_eq!((intake.len() * 24, health.len() * 24), (144, 24));
+}
+
+/// Orca skips a run whose check takes too long, and tells nobody.
+#[test]
+fn a_check_ends_before_orca_stops_it() {
+    let to_begin_and_to_end = LOCK_WAIT * 2;
+    let longest = BUDGET + to_begin_and_to_end;
+    assert!(longest < Duration::from_secs(PRECHECK_TIMEOUT_SECONDS));
 }
 
 #[test]
