@@ -264,7 +264,12 @@ fn a_key_written_twice_is_shown_with_its_place_and_never_overwritten() {
     ] {
         let outcome = home.run(args);
         assert_eq!((outcome.code, outcome.stdout.as_str()), (3, ""), "{args:?}");
-        for part in [&path, "\"account\"", "line 4", "하나만 남기세요"] {
+        for part in [
+            &path,
+            "\"account\"",
+            "line 4",
+            "객체와 목록이면 합치고, 아니면 하나만 남기세요",
+        ] {
             assert!(outcome.stderr.contains(part), "{part}: {}", outcome.stderr);
         }
         assert!(!outcome.stderr.contains("hubot"), "{}", outcome.stderr);

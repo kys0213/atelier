@@ -710,28 +710,45 @@ const HOOK_CALLS: [&[&str]; 5] = [
     &["hook", "unregister", "Stop", "mine.sh"],
 ];
 
-/// What `HOOK_CALLS` give from `folder` with this `CLAUDE_CONFIG_DIR`. `prepare`
-/// runs in the test folder first.
-fn hook_calls(folder: &str, config: Option<&str>, prepare: &str) -> (Machine, Vec<Outcome>) {
+/// What `HOOK_CALLS` give from `folder`, for `project` when there is one, with this
+/// `CLAUDE_CONFIG_DIR`. `prepare` runs in the test folder first.
+fn hook_calls(
+    folder: &str,
+    project: Option<&str>,
+    config: Option<&str>,
+    prepare: &str,
+) -> (Machine, Vec<Outcome>) {
     let mut machine = Machine::new();
     machine.sh(prepare, ".");
     if let Some(config) = config {
         let config = config.replace("ROOT", machine.root.to_str().unwrap());
         machine.env.push(("CLAUDE_CONFIG_DIR".into(), config));
     }
-    let called = HOOK_CALLS.map(|call| machine.git_command(folder, call));
+    let project = project.map(|project| machine.at(project).display().to_string());
+    let called = HOOK_CALLS.map(|call| {
+        let mut args = call.to_vec();
+        if let Some(project) = &project {
+            args.extend(["--project-dir", project]);
+        }
+        machine.git_command(folder, &args)
+    });
     (machine, called.into())
 }
 
 #[test]
 fn the_hook_command_tells_when_claude_code_reads_another_file() {
-    let (_, usual) = hook_calls("home", None, "ln -s home link");
-    for folder in ["home", "link"] {
+    let (_, usual) = hook_calls("home", None, None, "ln -s home link");
+    for (folder, project) in [
+        ("home", None),
+        ("link", None),
+        ("plain", Some("home")),
+        ("plain", Some("link")),
+    ] {
         for (config, read) in [
             ("ROOT/config", Some("config/settings.json")),
             ("near", None),
         ] {
-            let (machine, called) = hook_calls(folder, Some(config), "ln -s home link");
+            let (machine, called) = hook_calls(folder, project, Some(config), "ln -s home link");
             let handled = machine.at("home/.claude/settings.json");
             let place = |path: &Path| path.display().to_string();
             for (with, without) in called.iter().zip(&usual) {
@@ -777,7 +794,7 @@ fn the_hook_command_tells_nothing_when_its_file_is_the_one_in_use() {
         ("repo", Some("ROOT/config"), "true"),
         ("repo", Some("near"), "true"),
     ] {
-        let (_, called) = hook_calls(folder, config, prepare);
+        let (_, called) = hook_calls(folder, None, config, prepare);
         for outcome in called {
             assert!(
                 warnings(&outcome).is_empty(),

@@ -290,8 +290,11 @@ impl Document {
         }
         let corrupt = |e: serde_json::Error| Unusable::Corrupt(without_value(&e.to_string()));
         let document: Map<String, Value> = serde_json::from_slice(content).map_err(corrupt)?;
-        check_unique_keys(content)
-            .map_err(|e| Unusable::Corrupt(format!("{e}. 하나만 남기세요")))?;
+        check_unique_keys(content).map_err(|e| {
+            Unusable::Corrupt(format!(
+                "{e}. 객체와 목록이면 합치고, 아니면 하나만 남기세요"
+            ))
+        })?;
         match document.get("schema").and_then(Value::as_u64) {
             None | Some(0) => Err(Unusable::NoSchema),
             Some(found) if found > self.schema => Err(Unusable::NewerSchema { found }),
