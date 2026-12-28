@@ -1,3 +1,4 @@
+use crate::shared::text::{escape_unprintable, is_unprintable};
 use crate::status::core::claude_cli::ListError;
 use crate::status::core::old_plugin::{
     InstalledPlugin, OldPluginStatus, UnverifiedReason, MINIMUM_VERSION, PLUGIN_ID,
@@ -78,25 +79,6 @@ fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-/// Control characters, plus the line separators and bidirectional marks that
-/// make a terminal show text in another order.
-fn is_unprintable(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-}
-
-fn escape_unprintable(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if is_unprintable(c) {
-                c.escape_unicode().to_string()
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
-}
-
 fn describe(reason: &UnverifiedReason) -> String {
     match reason {
         UnverifiedReason::List(ListError::NoAbsolutePathEntry) => {
@@ -123,6 +105,10 @@ fn describe(reason: &UnverifiedReason) -> String {
         UnverifiedReason::List(ListError::TimedOut(limit)) => format!(
             "`claude plugin list --json` 이 {}초 안에 끝나지 않았습니다",
             limit.as_secs_f32()
+        ),
+        UnverifiedReason::List(ListError::TooMuchOutput(limit)) => format!(
+            "`claude plugin list --json` 의 출력이 {} MiB 를 넘어 읽기를 멈췄습니다",
+            limit / (1024 * 1024)
         ),
         UnverifiedReason::List(ListError::Io(detail)) => {
             format!("`claude plugin list --json` 을 실행하지 못했습니다 ({detail})")

@@ -1,10 +1,9 @@
 mod status_fake_claude;
 
 use atelier::shared::executable::ResolvedCommand;
-use atelier::status::core::claude_cli::{ClaudeCli, ListError, PluginList};
+use atelier::status::core::claude_cli::{ClaudeCli, ListError, PluginList, OUTPUT_LIMIT};
 use status_fake_claude::fake_command::write_executable;
-use status_fake_claude::FakeClaude;
-use std::process::Command;
+use status_fake_claude::{assert_gone, is_alive, FakeClaude};
 use std::time::{Duration, Instant};
 
 const AMPLE: Duration = Duration::from_secs(30);
@@ -103,10 +102,63 @@ fn a_program_over_the_limit_is_gone_when_the_read_returns() {
     assert_eq!(read(&fake, limit), Err(ListError::TimedOut(limit)));
     assert!(started.elapsed() < Duration::from_secs(8));
 
-    let pid = std::fs::read_to_string(fake.program().with_file_name("pid")).unwrap();
-    let alive = Command::new("/bin/sh")
-        .args(["-c", "kill -0 \"$1\" 2>/dev/null", "sh", pid.trim()])
-        .status()
-        .unwrap();
-    assert!(!alive.success(), "process {} is still there", pid.trim());
+    let pid = fake.noted("pid").unwrap();
+    assert!(!is_alive(&pid), "process {pid} is still there");
+}
+
+#[test]
+fn output_is_read_up_to_the_limit() {
+    let printing =
+        |size: usize| FakeClaude::script(&format!("exec /usr/bin/head -c {size} /dev/zero"));
+    let size_read = |size| read(&printing(size), AMPLE).map(|output| output.len());
+    assert_eq!(size_read(OUTPUT_LIMIT), Ok(OUTPUT_LIMIT));
+    for size in [OUTPUT_LIMIT + 1, 64 * OUTPUT_LIMIT] {
+        assert_eq!(size_read(size), Err(ListError::TooMuchOutput(OUTPUT_LIMIT)));
+    }
+}
+
+#[test]
+fn everything_the_program_started_is_gone_over_a_limit() {
+    let family = "/bin/sleep 20 &\necho $! >\"${0%/*}/child\"\n\
+                  ( /bin/sleep 20 & echo $! >\"${0%/*}/grandchild\" )\n";
+    let flood = format!("/usr/bin/head -c {} /dev/zero &\nwait", 64 * OUTPUT_LIMIT);
+    for (body, limit, error) in [
+        (
+            flood.as_str(),
+            AMPLE,
+            ListError::TooMuchOutput(OUTPUT_LIMIT),
+        ),
+        (
+            "wait",
+            Duration::from_secs(2),
+            ListError::TimedOut(Duration::from_secs(2)),
+        ),
+        (
+            "exit 0",
+            Duration::from_secs(2),
+            ListError::TimedOut(Duration::from_secs(2)),
+        ),
+    ] {
+        let fake = FakeClaude::script(&format!("{family}{body}"));
+        let result = read(&fake, limit).map(|output| output.len());
+        assert_eq!(result, Err(error), "{body}");
+        for name in ["child", "grandchild"] {
+            assert_gone(&fake.noted(name).unwrap());
+        }
+    }
+}
+
+#[test]
+fn what_a_finished_program_left_running_is_not_touched() {
+    for (exit, expected) in [
+        (0, Ok(b"[]".to_vec())),
+        (3, Err(ListError::Failed(Some(3)))),
+    ] {
+        let fake = FakeClaude::script(&format!(
+            "/bin/sleep 5 >/dev/null 2>&1 &\necho $! >\"${{0%/*}}/child\"\nprintf '[]'\nexit {exit}"
+        ));
+        assert_eq!(read(&fake, AMPLE), expected);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(is_alive(&fake.noted("child").unwrap()), "exit {exit}");
+    }
 }

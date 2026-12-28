@@ -8,7 +8,7 @@ use clap::Parser;
 #[command(
     name = "atelier",
     version,
-    about = "Unified development workflow CLI (config, drift, code-style, git, session, orchestrator, status)"
+    about = "Unified development workflow CLI (check, config, drift, code-style, git, session, orchestrator, status)"
 )]
 pub struct AtelierCli {
     #[command(subcommand)]
@@ -17,6 +17,13 @@ pub struct AtelierCli {
 
 #[derive(clap::Subcommand)]
 pub enum AtelierCommand {
+    /// Scheduled checks that answer with the exit code (run / baseline / preview / due / ack)
+    #[command(disable_help_flag = true)]
+    Check {
+        /// Arguments forwarded verbatim to the check subsystem
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Settings of this computer (get / set / list)
     #[command(disable_help_flag = true)]
     Config {
@@ -72,6 +79,10 @@ pub enum AtelierCommand {
 pub fn run() -> i32 {
     let cli = AtelierCli::parse();
     match cli.command {
+        AtelierCommand::Check { args } => {
+            let argv = std::iter::once("check".to_string()).chain(args);
+            crate::check::run_from(argv)
+        }
         AtelierCommand::Config { args } => {
             let argv = std::iter::once("config".to_string()).chain(args);
             crate::config::run_from(argv)

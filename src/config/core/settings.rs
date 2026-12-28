@@ -1,4 +1,4 @@
-use crate::config::core::checks::{rules_of, Rule};
+use crate::config::core::checks::{is_unknown, rules_of, Rule, SkippedChecks};
 use crate::config::core::key::{Job, Key};
 use serde_json::{Map, Value};
 use std::fmt;
@@ -164,12 +164,14 @@ impl Settings {
         &self.warnings
     }
 
-    fn values(&self, key: Key) -> Vec<String> {
+    /// Empty when there is no value.
+    pub fn values(&self, key: Key) -> Vec<String> {
         self.get(key)
             .map_or_else(Vec::new, |setting| setting.values().to_vec())
     }
 
-    fn rules(&self, job: Job) -> Vec<Rule> {
+    /// The known rules of a job.
+    pub fn rules(&self, job: Job) -> Vec<Rule> {
         let checks = self.values(Key::Checks(job));
         let mut rules = Vec::new();
         for rule in checks.iter().filter_map(|check| rules_of(check)).flatten() {
@@ -180,7 +182,17 @@ impl Settings {
         rules
     }
 
-    fn units(&self, rule: Rule) -> Vec<String> {
+    pub fn skipped_checks(&self, job: Job) -> SkippedChecks {
+        SkippedChecks::new(self.values(Key::Checks(job)))
+    }
+
+    /// `None` when this version knows every check of the job.
+    fn skip_warning(&self, job: Job) -> Option<String> {
+        self.skipped_checks(job).warning(job)
+    }
+
+    /// The names of what a rule checks.
+    pub fn units(&self, rule: Rule) -> Vec<String> {
         match rule {
             Rule::NewIssue => self.values(Key::Repos),
             Rule::HealthCheck => Job::ALL.map(|job| job.name().to_string()).to_vec(),
@@ -208,16 +220,8 @@ impl Settings {
     }
 
     fn warn_unknown_checks(&mut self) {
-        for (key, values) in &self.stored {
-            if matches!(key, Key::Checks(_)) {
-                for check in values.iter().filter(|check| is_unknown(check)) {
-                    self.warnings.push(format!(
-                        "모르는 점검이라 건너뜁니다: {check:?} ({})",
-                        key.name()
-                    ));
-                }
-            }
-        }
+        let warnings = Job::ALL.map(|job| self.skip_warning(job));
+        self.warnings.extend(warnings.into_iter().flatten());
     }
 }
 
@@ -249,10 +253,6 @@ pub fn change(
     } else {
         Err(Refusal::new(&before, added))
     }
-}
-
-fn is_unknown(check: &str) -> bool {
-    rules_of(check).is_none()
 }
 
 fn unknown_checks(document: &Map<String, Value>, key: Key) -> Vec<String> {
