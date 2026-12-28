@@ -65,6 +65,36 @@ fn the_state_is_told_and_nothing_is_changed() {
 }
 
 #[test]
+fn a_list_of_repos_that_was_emptied_is_told_while_intake_is_on() {
+    let todo = "할 일: 새 이슈를 볼 저장소가 없습니다";
+    let add = "atelier ade plugin install --orca --repo <owner/repo>";
+    let empty_the_file = |ade: &Ade| {
+        let config = fs::read(ade.at(".atelier/config.json")).unwrap();
+        let mut config: Value = serde_json::from_slice(&config).unwrap();
+        config["repos"] = json!([]);
+        ade.0.configure(config);
+    };
+    let unset = |ade: &Ade| {
+        let mut command = ade.atelier(&["config", "set", "repos", "--unset"]);
+        assert_ends(&ade.run(&mut command), 0, &[]);
+    };
+    let ways: [&dyn Fn(&Ade); 2] = [&unset, &empty_the_file];
+    for empty in ways {
+        let ade = registered();
+        let before = ade.run(&mut status(&ade));
+        assert!(!before.stdout.contains(todo), "{}", before.stdout);
+        empty(&ade);
+        for _ in ["before the next check", "after it"] {
+            let ended = ade.run(&mut status(&ade));
+            assert_reports(&ended, &["atelier/intake: 켜짐", todo, add]);
+            assert!(!ended.stdout.contains("할 일 없음"), "{}", ended.stdout);
+            let check = ade.run(&mut ade.atelier(&["check", "run", "intake"]));
+            assert_eq!(check.code, 3, "{}", check.stderr);
+        }
+    }
+}
+
+#[test]
 fn a_computer_without_a_registration_is_left_alone() {
     let ade = Ade::new();
     assert_reports(&ade.run(&mut status(&ade)), &["등록하지 않았습니다"]);
