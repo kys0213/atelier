@@ -147,14 +147,42 @@ mod tests {
         }
     }
 
+    /// This thread blocks SIGTERM and nothing else for as long as this lives.
+    struct OnlySigtermBlocked {
+        before: libc::sigset_t,
+    }
+
+    impl OnlySigtermBlocked {
+        fn new() -> Self {
+            // SAFETY: zeroes are a valid `sigset_t`, and both pointers live
+            // through the calls.
+            unsafe {
+                let mut sigterm: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut sigterm);
+                libc::sigaddset(&mut sigterm, libc::SIGTERM);
+                let mut before: libc::sigset_t = std::mem::zeroed();
+                let set = libc::pthread_sigmask(libc::SIG_SETMASK, &sigterm, &mut before);
+                assert_eq!(set, 0);
+                Self { before }
+            }
+        }
+    }
+
+    impl Drop for OnlySigtermBlocked {
+        fn drop(&mut self) {
+            // SAFETY: `before` came from the system, and no old mask is asked for.
+            unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &self.before, std::ptr::null_mut()) };
+        }
+    }
+
     #[test]
-    fn the_reading_thread_alone_blocks_the_ending_signals() {
-        let before = blocked();
+    fn the_reading_thread_blocks_the_ending_signals_and_the_caller_keeps_its_mask() {
+        let _mask = OnlySigtermBlocked::new();
         let source = MaskOfTheReader(std::io::Cursor::new(Vec::new()));
         let output = read_on_another_thread(source)
             .recv_timeout(Duration::from_secs(5))
             .unwrap();
         assert_eq!(output.unwrap(), [1; 4]);
-        assert_eq!(blocked(), before);
+        assert_eq!(blocked(), [0, 0, 0, 1]);
     }
 }
