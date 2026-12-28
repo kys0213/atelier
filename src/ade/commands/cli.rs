@@ -41,10 +41,12 @@ enum Commands {
 #[derive(Subcommand)]
 enum PluginCommands {
     /// Register the automations, or go on with what is left to do (exit 0:
-    /// done or only shown, 1: failed or something is left for you, 2: usage)
+    /// done, or shown for --dry-run, 1: failed, not confirmed, or something is
+    /// left for you, 2: usage)
     Install(InstallArgs),
     /// Remove the automations, and only turn off the ones you changed (exit 0:
-    /// done or only shown, 1: failed or something is left for you, 2: usage)
+    /// done, or shown for --dry-run, 1: failed, not confirmed, or something is
+    /// left for you, 2: usage)
     Uninstall(UninstallArgs),
 }
 
@@ -75,7 +77,7 @@ struct UninstallArgs {
 
 #[derive(Args)]
 struct Consent {
-    /// Apply the plan without asking
+    /// Apply the plan without asking; needed without a terminal
     #[arg(long)]
     yes: bool,
     /// Only show the plan, also with --yes
@@ -90,7 +92,7 @@ impl Consent {
             (true, _) => Mode::Show,
             (false, true) => Mode::Apply,
             (false, false) if in_terminal => Mode::Ask,
-            (false, false) => Mode::Show,
+            (false, false) => Mode::Unasked,
         }
     }
 }
@@ -165,7 +167,7 @@ fn on_this_computer(
         }
     };
     let locked = match mode {
-        Mode::Show => Ok(None),
+        Mode::Show | Mode::Unasked => Ok(None),
         Mode::Ask | Mode::Apply => folder.lock("ade-install", LOCK_WAIT).map(Some),
     };
     let _lock = match locked {

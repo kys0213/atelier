@@ -354,6 +354,25 @@ fn nothing_changes_before_a_yes() {
     );
 }
 
+/// Without a terminal and without `--yes`.
+#[test]
+fn a_plan_that_nobody_could_confirm_is_no_success() {
+    let unasked = |world: &World| answering(world, Mode::Unasked, &[], &|| {});
+    let world = mixed();
+    let record = jobs(&world);
+    let parts = ["지움", "`--yes`", "아무것도 바꾸지 않았습니다"];
+    assert_says(&unasked(&world), 1, &parts);
+    assert_eq!((world.changes(), jobs(&world)), (vec![], record));
+
+    assert_says(&apply(&world), 0, &[]);
+    world.changes();
+    assert_says(&unasked(&world), 0, &["바꿀 것이 없습니다", "이미 꺼져"]);
+    world.automations.borrow_mut().push(copy("one", true));
+    world.automations.borrow_mut().push(copy("two", true));
+    assert_says(&unasked(&world), 1, &["할 일:", "one, two"]);
+    assert_eq!(world.changes(), [""; 0]);
+}
+
 #[test]
 fn an_automation_that_changes_while_the_question_waits_is_not_removed() {
     let world = whole();
@@ -417,7 +436,7 @@ fn nothing_is_planned_from_what_cannot_be_read() {
         ),
     ];
     for (spoil, told) in cases {
-        for mode in [Mode::Apply, Mode::Ask, Mode::Show] {
+        for mode in [Mode::Apply, Mode::Ask, Mode::Show, Mode::Unasked] {
             let world = whole();
             spoil(&world);
             let said = answering(&world, mode, &["y"], &|| {});

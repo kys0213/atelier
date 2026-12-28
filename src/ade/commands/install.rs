@@ -1,6 +1,7 @@
 pub use super::dialog::Mode;
 use super::dialog::{
-    again, code_of, confirm, only_shown, stopped, Declined, FAILED, OK, UNCHANGED, USAGE,
+    again, code_of, confirm, only_shown, stopped, unconfirmed, Declined, FAILED, OK, UNCHANGED,
+    USAGE,
 };
 use super::output::{Ask, Output};
 use super::render;
@@ -85,7 +86,7 @@ fn install(call: &Call, ask: &mut dyn Ask, output: &mut Output) -> Result<i32, D
         }
     };
     let mut answered = None;
-    if undecided && options.mode != Mode::Show {
+    if undecided && !matches!(options.mode, Mode::Show | Mode::Unasked) {
         let usable = bots.usable();
         if usable.is_empty() {
             let lines = [render::no_bots(&facts.bots)];
@@ -121,19 +122,24 @@ fn install(call: &Call, ask: &mut dyn Ask, output: &mut Output) -> Result<i32, D
     };
     output.print(&render::plan(&plan, installer.files));
 
-    if !plan.has_changes() || options.mode == Mode::Show {
-        let jobs = plan.standing();
-        if options.mode == Mode::Show {
-            output.print(&render::standing(&jobs));
+    let is_unsettled = options.mode == Mode::Unasked && undecided;
+    let answer = match options.mode {
+        Mode::Show => {
+            output.print(&render::standing(&plan.standing()));
             return Ok(only_shown(output));
         }
-        output.line("\n바꿀 것이 없습니다");
-        output.print(&render::reports(&jobs));
-        return Ok(finish(&jobs, call, output));
-    }
-    let answer = match options.mode {
+        _ if !plan.has_changes() && !is_unsettled => {
+            let jobs = plan.standing();
+            output.line("\n바꿀 것이 없습니다");
+            output.print(&render::reports(&jobs));
+            return Ok(finish(&jobs, call, output));
+        }
+        Mode::Unasked => {
+            output.print(&render::standing(&plan.standing()));
+            return Ok(unconfirmed(output));
+        }
         Mode::Apply => Answer::Yes,
-        Mode::Ask | Mode::Show => confirm(ask, output),
+        Mode::Ask => confirm(ask, output),
     };
     let repos = plan.settings().values(Key::Repos);
     let Some(approved) = Approved::by(answer, plan) else {
@@ -163,7 +169,8 @@ fn finish(jobs: &[JobReport], call: &Call, output: &mut Output) -> i32 {
     if jobs.iter().any(JobReport::is_to_repeat) {
         output.line(&again(&call.options.command_line()));
     }
-    if !output.lost {
+    let is_read = !output.lost && call.options.mode != Mode::Unasked;
+    if is_read {
         if let Err(error) = call.installer.told(jobs) {
             output.line(&render::untold(&error));
         }

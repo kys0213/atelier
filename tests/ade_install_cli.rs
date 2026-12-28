@@ -65,7 +65,9 @@ fn an_install_registers_and_a_second_one_changes_nothing() {
     }
 
     let before = ade.0.snapshot();
-    assert_ends(&install(&ade, &["--yes"]), 0, &["바꿀 것이 없습니다"]);
+    for args in [&["--yes"][..], &[]] {
+        assert_ends(&install(&ade, args), 0, &["바꿀 것이 없습니다"]);
+    }
     assert_eq!(ade.automations(), automations);
     let kept = |name: &str| ade.0.snapshot()[&ade.at(name)] == before[&ade.at(name)];
     assert!(kept(".atelier/config.json") && kept(".atelier/install.json"));
@@ -75,10 +77,18 @@ fn an_install_registers_and_a_second_one_changes_nothing() {
 fn a_run_that_only_shows_the_plan_leaves_no_trace() {
     let ade = Ade::new();
     fs::write(ade.at("bin/orca.bots"), "").unwrap();
-    for args in [&[][..], &["--dry-run"], &["--dry-run", "--yes"]] {
+    for (args, code) in [
+        (&[][..], 1),
+        (&["--dry-run"], 0),
+        (&["--dry-run", "--yes"], 0),
+    ] {
         let shown = install(&ade, &[&["--repo", APP], args].concat());
-        let parts = ["봇: 정하지 않았습니다", "아무것도 바꾸지 않았습니다"];
-        assert_ends(&shown, 0, &parts);
+        let parts = [
+            "봇: 정하지 않았습니다",
+            "아무것도 바꾸지 않았습니다",
+            "`--yes`",
+        ];
+        assert_ends(&shown, code, &parts);
         assert!(!ade.at(".atelier").exists());
     }
     let folders = fs::read_to_string(ade.at("bin/orca.folders")).unwrap();

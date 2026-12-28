@@ -171,6 +171,53 @@ fn nothing_changes_before_a_yes() {
     assert_says(&ask(&["y"]), 0, &["atelier/intake: 켜짐"]);
 }
 
+/// Without a terminal and without `--yes`.
+#[test]
+fn a_plan_that_nobody_could_confirm_is_no_success() {
+    let unasked =
+        |world: &World, repos: &[&str]| answering(world, options(Mode::Unasked, repos, None), &[]);
+    let left = ["`--yes`", "아무것도 바꾸지 않았습니다"];
+    let world = World::new();
+    assert_says(&unasked(&world, &[REPO]), 1, &left);
+    assert!(!world.path("").exists());
+
+    let world = ready();
+    let before = state(&world);
+    assert_says(&unasked(&world, &[]), 0, &["바꿀 것이 없습니다"]);
+    assert_says(&unasked(&world, &[OTHER]), 1, &left);
+    world.change(INTAKE, |a| a.enabled = false);
+    assert_says(&unasked(&world, &[]), 0, &["Orca에서 끈 것이라"]);
+    world.change(INTAKE, |a| a.enabled = true);
+    assert_eq!((world.changes(), state(&world)), (vec![], before));
+
+    // Nobody has read it, so it is told again.
+    let mut record = world.json("install.json");
+    let intake = record["jobs"]["intake"].as_object_mut().unwrap();
+    let at = intake.remove("armed_at").unwrap();
+    intake.insert("arming_at".to_string(), at);
+    world.write("install.json", record);
+    world.change(INTAKE, |a| a.enabled = false);
+    let before = state(&world);
+    for _ in 0..2 {
+        assert_says(&unasked(&world, &[]), 1, &["할 일:", "--enabled"]);
+    }
+    assert_eq!((world.changes(), state(&world)), (vec![], before));
+}
+
+#[test]
+fn a_bot_that_nobody_chose_is_left_to_do_without_a_question() {
+    let world = World::new();
+    world
+        .stores
+        .set(|a| a.bot.as_mut().unwrap().id = "far".to_string());
+    assert_eq!(apply(&world, &[REPO], None).code, 1);
+    *world.bots.borrow_mut() = vec![bot(2, "helper"), bot(3, "other")];
+    world.changes();
+    let said = answering(&world, options(Mode::Unasked, &[], None), &[]);
+    assert_says(&said, 1, &["봇: 정하지 않았습니다", "`--yes`"]);
+    assert_eq!(world.changes(), [""; 0]);
+}
+
 #[test]
 fn a_second_install_has_nothing_to_do_and_does_not_ask() {
     let world = ready();
@@ -294,7 +341,7 @@ fn a_name_that_does_not_lead_to_one_bot_is_a_wrong_argument() {
         ("nobody", "없습니다"),
         ("", "없습니다"),
     ] {
-        for mode in [Mode::Apply, Mode::Show, Mode::Ask] {
+        for mode in [Mode::Apply, Mode::Show, Mode::Unasked, Mode::Ask] {
             let said = answering(&world, options(mode, &[], Some(name)), &["y"]);
             let choices = "고를 수 있는 봇: twin (ID bot-1), twin (ID bot-2)\n";
             assert_says(&said, 2, &[why, choices]);
@@ -847,7 +894,7 @@ fn nothing_is_planned_from_what_cannot_be_read() {
         ),
     ];
     for (spoil, told) in cases {
-        for mode in [Mode::Apply, Mode::Ask, Mode::Show] {
+        for mode in [Mode::Apply, Mode::Ask, Mode::Show, Mode::Unasked] {
             let world = World::new();
             spoil(&world);
             let before = state(&world);

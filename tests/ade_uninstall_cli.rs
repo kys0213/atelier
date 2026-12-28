@@ -86,9 +86,14 @@ fn an_automation_that_the_user_changed_is_only_turned_off() {
 fn a_run_that_only_shows_the_plan_leaves_no_trace() {
     let ade = registered();
     let (before, automations) = (ade.0.snapshot(), ade.automations());
-    for args in [&[][..], &["--dry-run"], &["--dry-run", "--yes"]] {
+    for (args, code) in [
+        (&[][..], 1),
+        (&["--dry-run"], 0),
+        (&["--dry-run", "--yes"], 0),
+    ] {
         let shown = uninstall(&ade, args);
-        assert_ends(&shown, 0, &["지움", "아무것도 바꾸지 않았습니다"]);
+        let parts = ["지움", "아무것도 바꾸지 않았습니다", "`--yes`"];
+        assert_ends(&shown, code, &parts);
         assert_eq!(
             (&ade.0.snapshot(), &ade.automations()),
             (&before, &automations)
@@ -100,6 +105,7 @@ fn a_run_that_only_shows_the_plan_leaves_no_trace() {
         0,
         &["바꾸지 않았습니다"],
     );
+    assert_ends(&uninstall(&empty, &[]), 0, &["바꿀 것이 없습니다"]);
     assert!(!empty.at(".atelier").exists());
 }
 
