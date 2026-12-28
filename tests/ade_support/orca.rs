@@ -10,7 +10,7 @@ use atelier::sources::orca::{
     Automation, AutomationBot, Bot, ContentChange, NewAutomation, Orca, OrcaError, Precheck,
     Refusal, Run, Runtime,
 };
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::cell::{Cell, RefCell};
 use std::panic::{catch_unwind, panic_any, resume_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -123,6 +123,7 @@ pub fn bot(number: u32, name: &str) -> Bot {
         id: format!("bot-{number}"),
         name: name.to_string(),
         paused: false,
+        server: None,
     }
 }
 
@@ -240,7 +241,7 @@ impl Orca for World {
         self.calls.orca("read status".to_string(), || Runtime {
             app_running: self.running.get(),
             reachable: self.running.get(),
-            app_version: "1.4.323".to_string(),
+            app_version: Some("1.4.323".to_string()),
         })
     }
 
@@ -258,7 +259,7 @@ impl Orca for World {
         self.calls.orca(format!("create {}", new.name), || {
             self.made.set(self.made.get() + 1);
             let bots = self.bots.borrow();
-            let bot = bots.iter().find(|bot| bot.name == new.bot).unwrap();
+            let bot = bots.iter().find(|bot| bot.id == new.bot).unwrap();
             let mut automation = Automation {
                 id: format!("auto-{}", self.made.get()),
                 name: new.name.to_string(),
@@ -266,13 +267,16 @@ impl Orca for World {
                 precheck: Some(Precheck {
                     command: new.precheck.to_string(),
                     timeout_seconds: 60,
+                    others: Map::new(),
                 }),
                 rrule: Some(format!("RRULE {}", new.schedule)),
                 enabled: false,
                 bot: Some(AutomationBot {
                     id: bot.id.clone(),
                     agent_setup: None,
+                    others: super::others_of_bot(),
                 }),
+                others: super::others(),
             };
             self.stores.get()(&mut automation);
             self.automations.borrow_mut().push(automation);

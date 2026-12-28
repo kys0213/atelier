@@ -13,7 +13,7 @@ use atelier::ade::core::record::{Field, InstallRecord};
 use atelier::ade::core::texts::texts;
 use atelier::config::core::key::Job;
 use atelier::sources::gh::GhError;
-use atelier::sources::orca::Automation;
+use atelier::sources::orca::{Automation, Bot};
 use serde_json::{json, Value};
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -124,7 +124,7 @@ fn a_first_install_creates_tests_and_turns_on_in_that_order() {
             (&entry["id"], &entry["claimed_at"], &entry["armed_at"]),
             (&json!(id), &json!(AT), &json!(AT))
         );
-        assert_eq!(entry["written"].as_object().unwrap().len(), 6);
+        assert_eq!(entry["written"].as_object().unwrap().len(), 7);
     }
 }
 
@@ -224,13 +224,23 @@ fn the_bot_comes_from_the_argument_the_settings_the_only_one_or_an_answer() {
 
     let world = two();
     let said = apply(&world, &[REPO], None);
-    assert_says(&said, 2, &["--bot", "assistant, helper"]);
+    assert_says(
+        &said,
+        2,
+        &["--bot", "assistant (ID bot-1), helper (ID bot-2)"],
+    );
     assert!(!world.path("").exists());
     let said = shown(&world, &[REPO], None);
     assert_says(&said, 0, &["봇: 정하지 않았습니다"]);
 
     let world = two();
     assert_says(&apply(&world, &[REPO], Some("helper")), 0, &[]);
+    assert_eq!(bots(&world), ["bot-2", "bot-2"]);
+
+    // An ID comes before a name.
+    let world = two();
+    world.bots.borrow_mut()[0].name = "bot-2".to_string();
+    assert_says(&apply(&world, &[REPO], Some("bot-2")), 0, &[]);
     assert_eq!(bots(&world), ["bot-2", "bot-2"]);
 
     let world = two();
@@ -243,7 +253,7 @@ fn the_bot_comes_from_the_argument_the_settings_the_only_one_or_an_answer() {
     let world = two();
     let given = ["", "0", "3", "helper", "2", "y"];
     let said = answering(&world, options(Mode::Ask, &[REPO], None), &given);
-    assert_says(&said, 0, &["2) helper", "1부터 2까지"]);
+    assert_says(&said, 0, &["2) helper (ID bot-2)", "1부터 2까지"]);
     assert_eq!(bots(&world), ["bot-2", "bot-2"]);
 
     let world = two();
@@ -268,16 +278,54 @@ fn a_name_that_does_not_lead_to_one_bot_is_a_wrong_argument() {
     *world.bots.borrow_mut() = vec![
         bot(1, "twin"),
         bot(2, "twin"),
-        bot(3, "-dash"),
-        bot(4, "ok"),
+        Bot {
+            id: "-x".to_string(),
+            ..bot(3, "odd")
+        },
+        far(4, "far"),
     ];
-    for name in ["twin", "-dash", "nobody", ""] {
+    for (name, why) in [
+        ("twin", "ID를 적으세요"),
+        ("odd", "넘길 수 없습니다"),
+        ("far", "다른 컴퓨터"),
+        ("bot-4", "다른 컴퓨터"),
+        ("nobody", "없습니다"),
+        ("", "없습니다"),
+    ] {
         for mode in [Mode::Apply, Mode::Show, Mode::Ask] {
             let said = answering(&world, options(mode, &[], Some(name)), &["y"]);
-            assert_says(&said, 2, &["고를 수 있는 봇: ok"]);
+            let choices = "고를 수 있는 봇: twin (ID bot-1), twin (ID bot-2)\n";
+            assert_says(&said, 2, &[why, choices]);
         }
     }
     assert!(!world.path("").exists());
+    assert_says(&apply(&world, &[REPO], Some("bot-2")), 0, &[]);
+    let automations = world.automations.borrow();
+    assert_eq!(automations[0].bot.as_ref().unwrap().id, "bot-2");
+}
+
+/// A bot on another computer that Orca lists too.
+fn far(number: u32, name: &str) -> Bot {
+    Bot {
+        server: Some(json!("far")),
+        ..bot(number, name)
+    }
+}
+
+#[test]
+fn a_bot_of_another_computer_is_never_chosen() {
+    let world = World::new();
+    *world.bots.borrow_mut() = vec![far(1, "assistant"), bot(2, "assistant"), far(3, "x")];
+    assert_says(&apply(&world, &[REPO], None), 0, &[]);
+    let automations = world.automations.borrow();
+    assert_eq!(automations[0].bot.as_ref().unwrap().id, "bot-2");
+
+    let world = World::new();
+    *world.bots.borrow_mut() = vec![far(1, "assistant")];
+    let config = json!({"schema": 1, "jobs": {"intake": {"bot": "bot-1"}}});
+    world.write("config.json", config);
+    assert_says(&apply(&world, &[REPO], None), 1, &["할 일:", "이 컴퓨터"]);
+    assert_eq!(world.changes(), [""; 0]);
 }
 
 #[test]
@@ -291,7 +339,7 @@ fn text_of_a_bot_cannot_reach_the_terminal() {
 
 #[test]
 fn without_a_usable_bot_there_is_something_to_do_first() {
-    for bots in [vec![], vec![bot(1, "-dash")]] {
+    for bots in [vec![], vec![far(1, "far")]] {
         let world = World::new();
         *world.bots.borrow_mut() = bots;
         assert_says(&apply(&world, &[REPO], None), 1, &["할 일:", "다시 실행"]);
@@ -526,6 +574,18 @@ fn a_text_that_orca_distorted_stays_off_and_is_known_as_ours() {
 }
 
 #[test]
+fn a_new_text_that_orca_distorts_again_does_not_turn_the_automation_on() {
+    let world = World::new();
+    world.stores.set(|a| a.prompt.insert(0, 'x'));
+    for _ in 0..3 {
+        assert_eq!(apply(&world, &[REPO], None).code, 1);
+        assert_eq!(enabled(&world), on([false, false]));
+        let changes = world.changes();
+        assert!(!changes.iter().any(|call| call.starts_with("on ")));
+    }
+}
+
+#[test]
 fn an_automation_that_lost_its_mark_is_not_made_twice() {
     let world = World::new();
     world.stores.set(|a| a.prompt = "no mark".to_string());
@@ -591,6 +651,32 @@ fn an_older_text_is_replaced_and_what_the_user_changed_stays() {
     assert_eq!(automations[0].rrule.as_deref(), Some("theirs"));
     assert!(automations[1].prompt.starts_with('x'));
     assert_eq!(entry(&world, INTAKE)["written"]["schedule"], written);
+}
+
+#[test]
+fn a_value_that_the_user_changed_does_not_become_ours_with_a_new_text() {
+    fn theirs(automation: &mut Automation) {
+        let others = &mut automation.bot.as_mut().unwrap().others;
+        others.insert("resultsTo".to_string(), json!("channel"));
+    }
+    // Before the text is replaced, and while it is.
+    for before in [true, false] {
+        let world = ready();
+        outdate(&world);
+        let written = entry(&world, INTAKE)["written"]["others"].clone();
+        if before {
+            world.change(INTAKE, theirs);
+        } else {
+            world.stores.set(theirs);
+        }
+        assert_says(&apply(&world, &[], None), 0, &["새 글로 바꿨습니다"]);
+        assert_eq!(entry(&world, INTAKE)["written"]["others"], written);
+        let record = world.json("install.json").as_object().unwrap().clone();
+        let record = InstallRecord::from_document(record).unwrap();
+        let registration = record.entry(INTAKE).unwrap().registration().unwrap();
+        let stored = &world.automations.borrow()[0];
+        assert_eq!(registration.changed(stored), [Field::Others]);
+    }
 }
 
 #[test]
@@ -685,6 +771,7 @@ fn a_refused_automation_can_be_made_by_hand_and_is_then_taken_over() {
         "할 일:",
         "no: not now",
         "orca automations create --name 'atelier/intake'",
+        "--bot 'bot-1' ",
         "--disabled",
     ];
     assert_says(&said, 1, &command);
@@ -697,7 +784,11 @@ fn a_refused_automation_can_be_made_by_hand_and_is_then_taken_over() {
     };
     world.automations.borrow_mut().push(by_hand);
     assert_says(&apply(&world, &[REPO], None), 0, &["이어받음"]);
-    assert_eq!(entry(&world, INTAKE)["id"], "by-hand");
+    let entry = entry(&world, INTAKE);
+    assert_eq!(entry["id"], "by-hand");
+    // Nothing shows whether the user chose the rest.
+    let written = entry["written"].as_object().unwrap();
+    assert_eq!(written.keys().collect::<Vec<_>>(), ["prompt", "precheck"]);
 }
 
 #[test]
@@ -1159,15 +1250,18 @@ fn settings_that_change_stop_an_install_that_does_not_write_them() {
 }
 
 #[test]
-fn a_command_to_paste_never_holds_a_changed_name() {
+fn a_command_to_paste_never_holds_a_changed_id() {
     let world = World::new();
-    *world.bots.borrow_mut() = vec![bot(1, "a\u{1b}b")];
+    *world.bots.borrow_mut() = vec![Bot {
+        id: "a\u{202e}b".to_string(),
+        ..bot(1, "assistant")
+    }];
     world.fail_on("create atelier/intake", Fault::Refused);
-    let said = apply(&world, &[REPO], Some("a\u{1b}b"));
-    assert_says(&said, 1, &["할 일:", "a\\u{1b}b", "이름을 바꾸"]);
+    let said = apply(&world, &[REPO], Some("a\u{202e}b"));
+    assert_says(&said, 1, &["할 일:", "a\\u{202e}b", "다른 봇"]);
     assert!(!said.out.contains("automations create"), "{}", said.out);
     assert!(!said.out.contains("--bot"), "{}", said.out);
-    assert!(!said.out.contains('\u{1b}'));
+    assert!(!said.out.contains('\u{202e}'));
 }
 
 #[test]

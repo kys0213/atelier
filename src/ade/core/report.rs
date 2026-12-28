@@ -72,7 +72,8 @@ pub enum Event {
         name: String,
         enabled: bool,
     },
-    /// Orca did not create it, and the user can do it from a chat with `bot`.
+    /// Orca did not create it, and the user can do it from a chat with the bot
+    /// that has this ID.
     CreateRefused {
         reason: Option<Refusal>,
         bot: String,

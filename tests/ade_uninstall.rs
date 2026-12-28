@@ -122,6 +122,52 @@ fn what_is_unchanged_is_removed_and_the_rest_is_kept() {
 }
 
 #[test]
+fn a_value_without_a_name_here_is_the_users_own_once_it_is_changed() {
+    let of_bot = |name: &'static str, value: Value| (true, name, value);
+    for (is_of_bot, name, value) in [
+        of_bot("resultsTo", json!("channel")),
+        of_bot("runsIn", json!("same")),
+        of_bot("letBotReact", json!(true)),
+        (false, "timezone", json!("UTC")),
+        (false, "missedRunGraceMinutes", json!(5)),
+        (false, "on", json!({"event": "push"})),
+        (false, "x_future", json!(1)),
+    ] {
+        let world = whole();
+        world.change(HEALTH, |a| {
+            let others = if is_of_bot {
+                &mut a.bot.as_mut().unwrap().others
+            } else {
+                &mut a.others
+            };
+            others.insert(name.to_string(), value);
+        });
+        let said = apply(&world);
+        assert_says(&said, 0, &["직접 고친 값: 그 밖의 설정"]);
+        assert_eq!(world.changes(), ["remove auto-intake", "off auto-health"]);
+    }
+}
+
+#[test]
+fn an_automation_without_a_digest_is_only_turned_off() {
+    let full = saved(armed(INTAKE, &stored(INTAKE)));
+    let mut without = full.clone();
+    let written = &mut without["jobs"]["intake"]["written"];
+    written.as_object_mut().unwrap().shift_remove("others");
+    let mut taken_over = claimed(INTAKE);
+    let entry = taken_over.entry_mut(INTAKE).unwrap();
+    entry.adopt(&stored(INTAKE));
+    entry.registration_mut().unwrap().arm(1);
+    for record in [without, saved(taken_over)] {
+        let world = world(record, &[on(stored(INTAKE))]);
+        let said = apply(&world);
+        assert_says(&said, 0, &["고쳤는지 알 수 없어"]);
+        assert!(!said.out.contains("직접 고친 값"), "{}", said.out);
+        assert_eq!(world.changes(), ["off auto-intake"]);
+    }
+}
+
+#[test]
 fn what_the_user_changed_is_turned_off_and_told_apart() {
     let world = mixed();
     let said = apply(&world);

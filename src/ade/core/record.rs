@@ -200,8 +200,19 @@ impl Entry {
         self.registration.as_mut()
     }
 
-    /// `stored` is what the list shows, not what was sent.
+    /// `stored` is what the list shows right after this program created it, not
+    /// what was sent.
     pub fn register(&mut self, stored: &Automation) {
+        self.know(stored, &Field::ALL);
+    }
+
+    /// `stored` was found with the texts of this program after it may have been
+    /// changed, so nothing shows who chose the rest.
+    pub fn adopt(&mut self, stored: &Automation) {
+        self.know(stored, &[Field::Prompt, Field::Precheck]);
+    }
+
+    fn know(&mut self, stored: &Automation, written: &[Field]) {
         let mut registration = Registration {
             id: stored.id.clone(),
             written: Map::new(),
@@ -210,8 +221,8 @@ impl Entry {
             told_at: None,
             armed_at: None,
         };
-        for field in Field::ALL {
-            registration.record(field, stored);
+        for field in written {
+            registration.record(*field, stored);
         }
         self.registration = Some(registration);
     }
@@ -289,10 +300,20 @@ impl Registration {
         self.end_replacing(field);
     }
 
-    /// The fields that no longer hold what this program wrote.
+    /// Whether nothing but this program wrote what is stored.
+    pub fn is_untouched(&self, stored: &Automation) -> bool {
+        Field::ALL.iter().all(|field| self.holds(*field, stored))
+    }
+
+    /// The fields that no longer hold what this program wrote. One without a
+    /// digest is not among them, but keeps the automation from being untouched.
     pub fn changed(&self, stored: &Automation) -> Vec<Field> {
-        let fields = Field::ALL.into_iter();
-        fields.filter(|field| !self.holds(*field, stored)).collect()
+        let is_known = |field: &Field| {
+            let digest = self.written.get(field.name());
+            digest.is_some_and(Value::is_string)
+        };
+        let known = Field::ALL.into_iter().filter(is_known);
+        known.filter(|field| !self.holds(*field, stored)).collect()
     }
 
     pub fn holds(&self, field: Field, stored: &Automation) -> bool {
@@ -312,16 +333,19 @@ pub enum Field {
     Schedule,
     Bot,
     Model,
+    /// Every value that has no field of its own.
+    Others,
 }
 
 impl Field {
-    pub const ALL: [Field; 6] = [
+    pub const ALL: [Field; 7] = [
         Field::Name,
         Field::Prompt,
         Field::Precheck,
         Field::Schedule,
         Field::Bot,
         Field::Model,
+        Field::Others,
     ];
 
     pub fn name(self) -> &'static str {
@@ -332,6 +356,7 @@ impl Field {
             Field::Schedule => "schedule",
             Field::Bot => "bot",
             Field::Model => "model",
+            Field::Others => "others",
         }
     }
 
@@ -341,16 +366,22 @@ impl Field {
 
     fn digest(self, stored: &Automation) -> String {
         let bot = stored.bot.as_ref();
+        let precheck = stored.precheck.as_ref();
         let value = match self {
             Field::Name => json!(stored.name),
             Field::Prompt => json!(stored.prompt),
-            Field::Precheck => json!(stored.precheck.as_ref().map(|precheck| json!({
+            Field::Precheck => json!(precheck.map(|precheck| json!({
                 "command": precheck.command,
                 "timeoutSeconds": precheck.timeout_seconds,
             }))),
             Field::Schedule => json!(stored.rrule),
             Field::Bot => json!(bot.map(|bot| &bot.id)),
             Field::Model => json!(bot.and_then(|bot: &AutomationBot| bot.agent_setup.as_ref())),
+            Field::Others => json!({
+                "automation": stored.others,
+                "bot": bot.map(|bot| &bot.others).unwrap_or(&Map::new()),
+                "precheck": precheck.map(|it| &it.others).unwrap_or(&Map::new()),
+            }),
         };
         format!("{:x}", Sha256::digest(with_sorted_keys(value).to_string()))
     }

@@ -67,7 +67,7 @@ pub enum Install<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Continue<'a> {
     pub automation: &'a Automation,
-    /// It is not in the record yet, and every field has to be recorded.
+    /// It is not in the record yet.
     pub adopted: bool,
     pub prompt: TextStep,
     pub precheck: TextStep,
@@ -323,7 +323,7 @@ pub struct Kept {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Why {
-    /// Nothing shows what this program wrote.
+    /// The record does not show whether the user changed it.
     Unrecorded,
     Changed(Vec<Field>),
 }
@@ -346,10 +346,12 @@ pub fn uninstall(job: Job, record: &RecordFile, listed: &[Automation]) -> Uninst
     if let Some(registration) = registration {
         if let Some(automation) = with_id(listed, registration.id()) {
             let changed = registration.changed(automation);
-            steps.push(if changed.is_empty() {
+            steps.push(if registration.is_untouched(automation) {
                 UninstallStep::Remove {
                     id: automation.id.clone(),
                 }
+            } else if changed.is_empty() {
+                keep_off(automation, Why::Unrecorded)
             } else {
                 keep_off(automation, Why::Changed(changed))
             });

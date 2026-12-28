@@ -53,8 +53,9 @@ struct InstallArgs {
     /// Register them in Orca
     #[arg(long, required = true)]
     orca: bool,
-    /// The bot for new automations; it does not change registered ones
-    #[arg(long, value_name = "NAME")]
+    /// The bot for new automations, by ID or name; it does not change
+    /// registered ones
+    #[arg(long, value_name = "BOT")]
     bot: Option<String>,
     /// Add a repo to the ones watched for new issues; repeat it for more
     #[arg(long = "repo", value_name = "OWNER/REPO", value_parser = parse_repo)]

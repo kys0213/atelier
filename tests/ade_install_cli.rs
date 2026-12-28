@@ -84,8 +84,23 @@ fn a_run_that_only_shows_the_plan_leaves_no_trace() {
     let folders = fs::read_to_string(ade.at("bin/orca.folders")).unwrap();
     let home = fs::canonicalize(ade.at("")).unwrap();
     assert!(folders.lines().all(|folder| Path::new(folder) == home));
-    assert_ends(&install(&ade, &["--yes"]), 2, &["assistant, helper"]);
+    assert_ends(
+        &install(&ade, &["--yes"]),
+        2,
+        &["assistant (ID bot-1), helper (ID bot-2)"],
+    );
     assert_eq!(ade.automations(), [Value::Null; 0]);
+}
+
+#[test]
+fn an_orca_that_is_off_is_to_be_started_first() {
+    let ade = Ade::new();
+    fs::write(ade.at("bin/orca.off"), "").unwrap();
+    let ended = install(&ade, &["--repo", APP, "--yes"]);
+    assert_ends(&ended, 1, &["할 일:", "Orca 앱을 켜세요"]);
+    assert!(!ade.at(".atelier/config.json").exists());
+    fs::remove_file(ade.at("bin/orca.off")).unwrap();
+    assert_ends(&install(&ade, &["--repo", APP, "--yes"]), 0, &[]);
 }
 
 #[test]

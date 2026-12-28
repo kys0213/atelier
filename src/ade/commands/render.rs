@@ -1,4 +1,4 @@
-use crate::ade::core::bots::NotNamed;
+use crate::ade::core::bots::NotFound;
 use crate::ade::core::facts::{Facts, Files, Unready};
 use crate::ade::core::install::{Halted, JobPlan, Plan, Unplannable};
 use crate::ade::core::outside::{End, INSTALLED};
@@ -14,15 +14,20 @@ use crate::config::core::settings::Problem;
 use crate::shared::store::StoreError;
 use crate::shared::text::{escape_unprintable, is_unprintable, shell_quote};
 use crate::sources::gh::GhError;
-use crate::sources::orca::{Bot, OrcaError, Refusal, PRECHECK_TIMEOUT_SECONDS};
+use crate::sources::orca::{Bot, OrcaError, Refusal, Runtime, PRECHECK_TIMEOUT_SECONDS};
 
 pub fn bot(bot: &Bot) -> String {
     let paused = if bot.paused { " (멈춤)" } else { "" };
     format!("{}{paused}", escape_unprintable(&bot.name))
 }
 
+/// Names can be the same.
+pub fn bot_to_choose(found: &Bot) -> String {
+    format!("{} (ID {})", bot(found), escape_unprintable(&found.id))
+}
+
 pub fn bot_names(bots: &[&Bot]) -> String {
-    let names: Vec<_> = bots.iter().map(|found| bot(found)).collect();
+    let names: Vec<_> = bots.iter().map(|found| bot_to_choose(found)).collect();
     if names.is_empty() {
         "고를 수 있는 봇이 없습니다".to_string()
     } else {
@@ -30,24 +35,23 @@ pub fn bot_names(bots: &[&Bot]) -> String {
     }
 }
 
-pub fn not_named(name: &str, error: NotNamed) -> String {
+pub fn bot_not_found(given: &str, error: NotFound) -> String {
     let reason = match error {
-        NotNamed::Unknown => "Orca에 이 이름의 봇이 없습니다",
-        NotNamed::Ambiguous => "같은 이름의 봇이 둘 이상입니다. Orca에서 이름을 바꾸세요",
-        NotNamed::Unusable => {
-            "이 이름은 Orca의 명령에 넘길 수 없습니다. Orca에서 `-`로 시작하지 않는 이름으로 바꾸세요"
-        }
+        NotFound::Unknown => "Orca에 이 이름이나 ID의 봇이 없습니다",
+        NotFound::Ambiguous => "같은 이름의 봇이 둘 이상입니다. 이름 대신 ID를 적으세요",
+        NotFound::Elsewhere => "다른 컴퓨터의 봇입니다. 자동화는 이 컴퓨터의 봇만 맡을 수 있습니다",
+        NotFound::Unusable => "이 봇의 ID는 Orca의 명령에 넘길 수 없습니다",
     };
-    format!("오류: --bot {name:?}: {reason}")
+    format!("오류: --bot {given:?}: {reason}")
 }
 
 pub fn no_bots(bots: &[Bot]) -> String {
-    if bots.is_empty() {
-        "할 일: Orca에 봇이 없습니다. Orca 앱에서 봇을 만드세요".to_string()
+    let why = if bots.is_empty() {
+        "Orca에 봇이 없습니다"
     } else {
-        "할 일: 이름으로 고를 수 있는 봇이 없습니다. Orca에서 봇의 이름을 서로 다르고 `-`로 시작하지 않게 바꾸세요"
-            .to_string()
-    }
+        "이 컴퓨터의 Orca에 자동화를 맡길 수 있는 봇이 없습니다"
+    };
+    format!("할 일: {why}. Orca 앱에서 봇을 만드세요")
 }
 
 pub fn unready(unready: &Unready, files: &Files) -> Vec<String> {
@@ -110,13 +114,19 @@ pub fn halted(halted: &Halted) -> Vec<String> {
     }]
 }
 
+pub fn running(runtime: &Runtime) -> String {
+    match &runtime.app_version {
+        Some(version) => format!("Orca {} 실행 중", escape_unprintable(version)),
+        None => "Orca 실행 중".to_string(),
+    }
+}
+
 pub fn header(facts: &Facts) -> String {
-    let version = escape_unprintable(&facts.runtime.app_version);
     let github = match &facts.login {
         Ok(login) => format!("GitHub 로그인됨 ({login})"),
         Err(error) => format!("GitHub 계정을 확인하지 못함: {}", gh_error(error)),
     };
-    format!("Orca {version} 실행 중 · {github}\n")
+    format!("{} · {github}\n", running(&facts.runtime))
 }
 
 pub fn plan(plan: &Plan, files: &Files) -> String {
@@ -181,7 +191,7 @@ fn job_plan(plan: &JobPlan) -> String {
     let texts = texts(plan.job);
     let mut out = format!("  자동화 {}: {}\n", texts.name, job_steps(plan).join(", "));
     if plan.undecided {
-        out += "    봇: 정하지 않았습니다. `--bot <이름>`으로 고르세요\n";
+        out += "    봇: 정하지 않았습니다. `--bot <이름이나 ID>`로 고르세요\n";
     } else if let Some(chosen) = plan.bot {
         out += &format!("    봇: {}\n", bot(chosen));
     }
@@ -369,7 +379,7 @@ fn event(event: &Event, report: &JobReport) -> String {
         Event::CreateRefused { reason, bot } => {
             let next = if bot.contains(is_unprintable) {
                 format!(
-                    "봇 이름에 보이지 않는 글자가 있어 대신 실행할 명령을 만들 수 없습니다. Orca에서 이름을 바꾸세요: {}",
+                    "봇의 ID에 보이지 않는 글자가 있어 대신 실행할 명령을 만들 수 없습니다. 다른 봇을 고르세요: {}",
                     escape_unprintable(bot)
                 )
             } else {

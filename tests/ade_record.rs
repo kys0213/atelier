@@ -4,7 +4,7 @@ use ade_support::*;
 use atelier::ade::core::record::{Field, InstallRecord};
 use atelier::config::core::key::Job;
 use atelier::sources::orca::{Automation, AutomationBot, Precheck};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 const NAME: &str = "57054523224c76cf3df0dd744aca6242e3d9988250c4f8cc437c02cf538c32dc";
 const PROMPT: &str = "c7fe27034c61e7677af63effcd4b50dd918c41c76704a06c717500dbeb56be42";
@@ -12,6 +12,7 @@ const PRECHECK: &str = "0910debb9a53877f7610758304bf9af7b9358fe3727f6353d42f3714
 const SCHEDULE: &str = "c8a8595f3373c1bfb4f013d4b95547c794f3e0d91fcf13ae93fb19dc79fab351";
 const ON_BOT: &str = "5a2214cfdf7776f9a34e26c1fba3c540e7bbd59428ed2db8f632dda08399a248";
 const MODEL: &str = "62ddae2ecaeb99838c9dd8c976aed86cf5a6936c77d4ddeef2695bf4627c2292";
+const OTHERS: &str = "b225ed215975f0d214e0b23c876a2edc1a31882fd17db0bea90764f183c7d8c6";
 const NULL: &str = "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b";
 
 fn automation() -> Automation {
@@ -20,11 +21,14 @@ fn automation() -> Automation {
         precheck: Some(Precheck {
             command: "exit 1".to_string(),
             timeout_seconds: 60,
+            others: Map::new(),
         }),
         bot: Some(AutomationBot {
             id: BOT.to_string(),
             agent_setup: Some(json!({"launch": {"options": {}, "model": "m"}, "agent": "claude"})),
+            others: Map::new(),
         }),
+        others: Map::new(),
         ..stored(Job::Intake)
     }
 }
@@ -36,7 +40,7 @@ fn saved(record: InstallRecord) -> Value {
 #[test]
 fn a_registration_is_saved_in_the_documented_form() {
     let written = json!({"name": NAME, "prompt": PROMPT, "precheck": PRECHECK,
-                         "schedule": SCHEDULE, "bot": ON_BOT, "model": MODEL});
+                         "schedule": SCHEDULE, "bot": ON_BOT, "model": MODEL, "others": OTHERS});
     let entry = json!({"claimed_at": AT, "id": "auto-intake", "written": written,
                        "armed_at": AT + 50});
     let expected = json!({"schema": 1, "jobs": {"intake": entry}});
@@ -119,7 +123,7 @@ fn the_order_of_keys_does_not_change_a_digest() {
 
 type Change = fn(&mut Automation);
 
-const CHANGES: [(Field, Change); 8] = [
+const CHANGES: [(Field, Change); 9] = [
     (Field::Name, |a| a.name += "!"),
     (Field::Prompt, |a| a.prompt += "\n"),
     (Field::Precheck, |a| {
@@ -136,6 +140,10 @@ const CHANGES: [(Field, Change); 8] = [
         a.bot.as_mut().unwrap().agent_setup = Some(json!({"agent": "codex"}))
     }),
     (Field::Model, |a| a.bot.as_mut().unwrap().agent_setup = None),
+    (Field::Others, |a| {
+        let others = &mut a.bot.as_mut().unwrap().others;
+        others.insert("resultsTo".to_string(), json!("channel"));
+    }),
 ];
 
 #[test]
@@ -156,21 +164,94 @@ fn each_value_that_the_user_changes_is_found() {
     assert_eq!(registration.changed(&all), Field::ALL);
 }
 
+/// An automation as Orca lists it. The values are made up.
+fn listed() -> Value {
+    json!({
+        "id": "auto-1", "name": "atelier/intake", "prompt": "a\nb\n",
+        "precheck": {"command": "exit 1", "timeoutSeconds": 60, "x_future": 1},
+        "agentId": "claude", "createdAt": 1, "on": null, "timezone": "Asia/Seoul",
+        "bot": {"botId": "bot-1", "runsIn": "new", "resultsTo": "chat", "letBotReact": false,
+                "agentSetup": {"agent": "claude"}},
+        "rrule": "5 * * * *", "missedRunGraceMinutes": 720, "enabled": false,
+        "lastRunAt": null, "nextRunAt": null, "updatedAt": 2,
+    })
+}
+
+fn read(listed: &Value) -> Automation {
+    serde_json::from_value(listed.clone()).unwrap()
+}
+
 #[test]
-fn a_digest_that_is_missing_or_unreadable_counts_as_changed() {
+fn every_value_is_compared_but_those_that_orca_changes_by_itself() {
+    let mut record = registered(Job::Intake, &read(&listed()));
+    let entry = record.entry_mut(Job::Intake).unwrap();
+    let registration = entry.registration_mut().unwrap();
+    for (at, name, value) in [
+        ("/bot", "resultsTo", json!("channel")),
+        ("/bot", "runsIn", json!("same")),
+        ("/bot", "letBotReact", json!(true)),
+        ("", "timezone", json!("UTC")),
+        ("", "missedRunGraceMinutes", json!(5)),
+        ("", "on", json!({"event": "push"})),
+        ("", "x_future", json!(null)),
+        ("/bot", "x_future", json!(1)),
+        ("/bot", "enabled", json!(true)),
+        ("/precheck", "x_future", json!(2)),
+    ] {
+        let mut now = listed();
+        now.pointer_mut(at).unwrap()[name] = value;
+        assert_eq!(
+            registration.changed(&read(&now)),
+            [Field::Others],
+            "{at} {name}"
+        );
+    }
+    let mut now = listed();
+    for (name, value) in [
+        ("lastRunAt", json!(3)),
+        ("nextRunAt", json!(4)),
+        ("updatedAt", json!(5)),
+        ("enabled", json!(true)),
+    ] {
+        now[name] = value;
+        assert_eq!(registration.changed(&read(&now)), [], "{name}");
+    }
+    now.as_object_mut().unwrap().shift_remove("lastRunAt");
+    now.as_object_mut().unwrap().sort_keys();
+    now["bot"].as_object_mut().unwrap().sort_keys();
+    assert_eq!(registration.changed(&read(&now)), []);
+}
+
+#[test]
+fn a_registration_that_was_taken_over_knows_only_its_texts() {
+    let mut record = claimed(Job::Intake);
+    let entry = record.entry_mut(Job::Intake).unwrap();
+    entry.adopt(&automation());
+    let registration = entry.registration().unwrap();
+    assert_eq!(registration.changed(&automation()), []);
+    assert!(!registration.is_untouched(&automation()));
+    let written = json!({"prompt": PROMPT, "precheck": PRECHECK});
+    assert_eq!(saved(record)["jobs"]["intake"]["written"], written);
+}
+
+#[test]
+fn a_digest_that_is_missing_or_unreadable_is_never_our_own() {
     let full = saved(registered(Job::Intake, &automation()));
     for field in Field::ALL {
         for broken in [None, Some(Value::Null), Some(json!(3)), Some(json!("x"))] {
             let mut document = full.clone();
             let written = document["jobs"]["intake"]["written"].as_object_mut();
             let written = written.unwrap();
+            let is_text = matches!(broken, Some(Value::String(_)));
             match broken {
                 None => written.shift_remove(field.name()),
                 Some(value) => written.insert(field.name().to_string(), value),
             };
             let record = InstallRecord::from_document(map(document)).unwrap();
             let registration = record.entry(Job::Intake).unwrap().registration().unwrap();
-            assert_eq!(registration.changed(&automation()), [field]);
+            let told = if is_text { vec![field] } else { vec![] };
+            assert_eq!(registration.changed(&automation()), told);
+            assert!(!registration.is_untouched(&automation()));
         }
     }
     let mut document = full;
@@ -178,7 +259,8 @@ fn a_digest_that_is_missing_or_unreadable_counts_as_changed() {
     entry.shift_remove("written");
     let record = InstallRecord::from_document(map(document)).unwrap();
     let registration = record.entry(Job::Intake).unwrap().registration().unwrap();
-    assert_eq!(registration.changed(&automation()), Field::ALL);
+    assert_eq!(registration.changed(&automation()), []);
+    assert!(!registration.is_untouched(&automation()));
 }
 
 fn map(value: Value) -> serde_json::Map<String, Value> {
