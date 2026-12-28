@@ -113,13 +113,25 @@ fn to_json(automation: &Automation) -> Value {
     })
 }
 
+/// How the source of Orca 1.4.324 tidies what it is given. It trims texts, so
+/// one that is longer than what was sent stands for any other form.
+fn tidied(automation: &mut Automation) {
+    let name = automation.name.trim().to_string();
+    automation.name = name;
+    let command = &mut automation.precheck.as_mut().unwrap().command;
+    *command = format!("{}\n", command.trim());
+    automation.rrule = Some("RRULE:FREQ=HOURLY;INTERVAL=1".to_string());
+}
+
 /// The times are other ones in each answer, as if the automation ran.
-fn listed(automation: &Automation) -> Value {
+fn listed(automation: &Automation, agent: &str) -> Value {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let mut listed = to_json(automation);
     for name in ["lastRunAt", "nextRunAt", "updatedAt"] {
         listed[name] = json!(now.as_nanos() as u64);
     }
+    listed["agentId"] = json!(agent);
+    listed["launchSetup"] = json!({"agent": agent});
     listed
 }
 
@@ -135,6 +147,9 @@ pub fn answer() {
     let world = World::new();
     if beside("bots").exists() {
         world.bots.borrow_mut().push(bot(2, "helper"));
+    }
+    if beside("tidies").exists() {
+        world.stores.set(tidied);
     }
     let stored = fs::read(beside("stored")).unwrap_or_else(|_| b"[]".to_vec());
     let stored: Vec<Automation> = serde_json::from_slice(&stored).unwrap();
@@ -162,7 +177,10 @@ pub fn answer() {
         }
         ["automations", "list", "--json"] => {
             let automations = world.automations.borrow();
-            json!({"automations": automations.iter().map(listed).collect::<Vec<_>>()})
+            let agent = fs::read_to_string(beside("agent"));
+            let agent = agent.unwrap_or_else(|_| "claude".to_string());
+            let listed = automations.iter().map(|a| listed(a, &agent));
+            json!({"automations": listed.collect::<Vec<_>>()})
         }
         ["automations", "create", ..] => {
             assert!(args.contains(&"--disabled"));
