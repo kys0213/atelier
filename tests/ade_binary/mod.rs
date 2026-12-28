@@ -16,7 +16,7 @@ use std::os::unix::fs::symlink;
 use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Seconds after which a program under test is ended.
 const LIMIT: u32 = 120;
@@ -109,7 +109,18 @@ fn to_json(automation: &Automation) -> Value {
         "precheck": {"command": precheck.command, "timeoutSeconds": precheck.timeout_seconds},
         "rrule": automation.rrule, "enabled": automation.enabled,
         "bot": {"botId": automation.bot.as_ref().unwrap().id},
+        "timezone": automation.others.get("timezone"),
     })
+}
+
+/// The times are other ones in each answer, as if the automation ran.
+fn listed(automation: &Automation) -> Value {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let mut listed = to_json(automation);
+    for name in ["lastRunAt", "nextRunAt", "updatedAt"] {
+        listed[name] = json!(now.as_nanos() as u64);
+    }
+    listed
 }
 
 /// The body of the test `answer_as_orca`, which the fake `orca` runs to get its
@@ -134,6 +145,11 @@ pub fn answer() {
     let made = stored.len();
     *world.automations.borrow_mut() = stored;
     let result = match args[..] {
+        // As the source of Orca 1.4.324 answers for an app that is not running.
+        ["status", "--json"] if beside("off").exists() => json!({
+            "app": {"running": false, "pid": null},
+            "runtime": {"state": "not_running", "reachable": false, "runtimeId": null},
+        }),
         ["status", "--json"] => json!({
             "app": {"running": true},
             "runtime": {"reachable": true, "appVersion": "1.4.323"},
@@ -146,7 +162,7 @@ pub fn answer() {
         }
         ["automations", "list", "--json"] => {
             let automations = world.automations.borrow();
-            json!({"automations": automations.iter().map(to_json).collect::<Vec<_>>()})
+            json!({"automations": automations.iter().map(listed).collect::<Vec<_>>()})
         }
         ["automations", "create", ..] => {
             assert!(args.contains(&"--disabled"));

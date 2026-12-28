@@ -8,7 +8,7 @@ use atelier::sources::orca::{
 };
 use fake_command::add_command;
 use orca_inside::assert_inside;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -130,8 +130,14 @@ fn automation() -> Value {
         "agentId": "claude",
         "bot": {"botId": "bot-1", "runsIn": "new", "resultsTo": "chat",
                 "agentSetup": {"agent": "claude", "launch": {"model": "m", "options": {}}}},
-        "rrule": "FREQ=HOURLY", "enabled": false, "nextRunAt": null,
+        "rrule": "FREQ=HOURLY", "enabled": false,
+        "lastRunAt": 5, "nextRunAt": null, "updatedAt": 6,
+        "x_large": [1.5, 1e30, 18446744073709551615u64, -3],
     })
+}
+
+fn map(value: Value) -> Map<String, Value> {
+    value.as_object().unwrap().clone()
 }
 
 fn run() -> Value {
@@ -157,7 +163,7 @@ const NEW: NewAutomation = NewAutomation {
     name: "atelier/intake",
     schedule: "*/10 * * * *",
     prompt: "\"$HOME/x\" 한 줄\n`id` $(id)\n[atelier:intake]",
-    bot: "my bot",
+    bot: "bot-1",
     precheck: "\"$HOME/x\" run; exit 0",
 };
 
@@ -186,10 +192,26 @@ fn the_runtime_is_read() {
         let expected = Runtime {
             app_running: true,
             reachable: true,
-            app_version: "1.4.323".to_string(),
+            app_version: Some("1.4.323".to_string()),
         };
-        assert_eq!(fx.orca().runtime(), Ok(expected));
+        assert_eq!(fx.orca().runtime(), Ok(expected.clone()));
         assert_eq!(fx.args(), ["status", "--json"]);
+
+        let fx = Fixture::answering(without(status(), "/runtime/appVersion"));
+        let unversioned = Runtime {
+            app_version: None,
+            ..expected
+        };
+        assert_eq!(fx.orca().runtime(), Ok(unversioned.clone()));
+        let off = json!({"app": {"running": false, "pid": null},
+                         "runtime": {"state": "not_running", "reachable": false}});
+        let off_too = Runtime {
+            app_running: false,
+            reachable: false,
+            ..unversioned
+        };
+        let fx = Fixture::answering(off);
+        assert_eq!(fx.orca().runtime(), Ok(off_too));
     });
 }
 
@@ -201,9 +223,22 @@ fn the_bots_are_read() {
             id: "bot-1".to_string(),
             name: "assistant".to_string(),
             paused: false,
+            server: None,
         };
-        assert_eq!(fx.orca().bots(), Ok(vec![expected]));
+        assert_eq!(fx.orca().bots(), Ok(vec![expected.clone()]));
         assert_eq!(fx.args(), ["bot", "list", "--json"]);
+        for server in [json!("far"), json!({"id": "s-1", "name": "far"})] {
+            let mut far = bot();
+            far["server"] = server.clone();
+            let mut near = bot();
+            near["server"] = Value::Null;
+            let fx = Fixture::answering(json!({"bots": [far, near]}));
+            let elsewhere = Bot {
+                server: Some(server),
+                ..expected.clone()
+            };
+            assert_eq!(fx.orca().bots(), Ok(vec![elsewhere, expected.clone()]));
+        }
         let none = Fixture::answering(json!({"bots": []}));
         assert_eq!(none.orca().bots(), Ok(vec![]));
     });
@@ -220,13 +255,16 @@ fn the_automations_are_read_as_they_are_stored() {
             precheck: Some(Precheck {
                 command: "exit 1".to_string(),
                 timeout_seconds: 60,
+                others: Map::new(),
             }),
             rrule: Some("FREQ=HOURLY".to_string()),
             enabled: false,
             bot: Some(AutomationBot {
                 id: "bot-1".to_string(),
                 agent_setup: Some(automation()["bot"]["agentSetup"].clone()),
+                others: map(json!({"runsIn": "new", "resultsTo": "chat"})),
             }),
+            others: map(json!({"agentId": "claude", "x_large": automation()["x_large"]})),
         };
         assert_eq!(fx.orca().automations(), Ok(vec![full.clone()]));
         assert_eq!(fx.args(), ["automations", "list", "--json"]);
@@ -429,12 +467,8 @@ fn a_needed_field_is_never_filled_in() {
         let [runtime, bots, automations, runs] = READS;
         let automation_list = |automation| json!({"automations": [automation]});
         let mut cases: Vec<(Call, Value)> = Vec::new();
-        for field in [
-            "/app",
-            "/app/running",
-            "/runtime/reachable",
-            "/runtime/appVersion",
-        ] {
+        cases.push((runtime, with(status(), "/runtime/appVersion", json!(3))));
+        for field in ["/app", "/app/running", "/runtime/reachable"] {
             cases.push((runtime, without(status(), field)));
             cases.push((runtime, with(status(), field, json!(3))));
         }
@@ -529,7 +563,7 @@ fn the_settings_come_before_path_and_path_before_the_app() {
                 app: fx.text(app),
                 ..fx.orca()
             });
-            orca.runtime().map(|runtime| runtime.app_version)
+            orca.runtime().map(|runtime| runtime.app_version.unwrap())
         };
         let bin = fx.text("bin");
         let (found, bare) = (Some(bin.as_str()), Some("/usr/bin:/bin"));

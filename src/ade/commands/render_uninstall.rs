@@ -1,4 +1,4 @@
-use super::render::{because, edit_command, listed, orca_error, turn_on};
+use super::render::{because, edit_command, listed, orca_error, running, turn_on};
 use crate::ade::core::facts::Files;
 use crate::ade::core::plan::{Kept, UninstallStep, Why};
 use crate::ade::core::record::Field;
@@ -15,8 +15,7 @@ pub const REST: &str = "\
 ";
 
 pub fn plan(runtime: &Runtime, plan: &UninstallPlan) -> String {
-    let version = escape_unprintable(&runtime.app_version);
-    let mut out = format!("Orca {version} 실행 중\n\n계획\n");
+    let mut out = format!("{}\n\n계획\n", running(runtime));
     for (job, planned) in plan.jobs() {
         let name = texts(*job).name;
         for step in &planned.steps {
@@ -148,6 +147,7 @@ fn label(field: Field) -> &'static str {
         Field::Schedule => "주기",
         Field::Bot => "봇",
         Field::Model => "모델",
+        Field::Others => "그 밖의 설정",
     }
 }
 

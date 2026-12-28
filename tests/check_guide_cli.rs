@@ -23,17 +23,14 @@ fn guide(job: &str) -> String {
 /// The lines of the guide that call `program`.
 fn commands(guide: &str, program: &str) -> Vec<String> {
     let lines = guide.lines().map(str::trim);
-    let lines = lines.filter(|line| line.starts_with(&format!("{program} ")));
+    let lines = lines.filter(|line| line.contains(&format!("{program} ")));
     lines.map(str::to_string).collect()
 }
 
 fn the_command(guide: &str, start: &str) -> String {
     let found = commands(guide, ATELIER);
     let start = format!("{ATELIER} {start}");
-    let found: Vec<_> = found
-        .iter()
-        .filter(|line| line.starts_with(&start))
-        .collect();
+    let found: Vec<_> = found.iter().filter(|line| line.contains(&start)).collect();
     assert_eq!(found.len(), 1, "{start}: {found:?}");
     found[0].clone()
 }
@@ -280,8 +277,14 @@ fn failures_that_begin_together_wake_the_agent_once() {
         } else {
             vec![due(&home, &guide)]
         };
-        for answer in &answers {
+        let last = answers.iter().filter(|a| a["pending_remaining"] == 0);
+        for answer in last {
             assert_eq!(answer["errors"].as_array().unwrap().len(), 12);
+        }
+        let others = answers.iter().filter(|a| a["pending_remaining"] != 0);
+        for answer in others {
+            assert_eq!(answer["errors"], Value::Null);
+            assert_eq!(answer["skipped_checks"]["total"], 0);
         }
         let keys = keys_of(&answers);
         assert_eq!(keys.len(), handed_out);
@@ -292,13 +295,47 @@ fn failures_that_begin_together_wake_the_agent_once() {
 }
 
 #[test]
+fn leaving_out_the_errors_loses_no_item_and_no_exit_code() {
+    let guide = guide("health");
+    let line = the_command(&guide, "check due");
+    let repos: Vec<_> = (0..12).map(|n| format!("example-org/app-{n}")).collect();
+    let repos: Vec<_> = repos.iter().map(String::as_str).collect();
+    let home = Home::watching(&repos);
+    for repo in &repos {
+        home.fails(repo, "HTTP 401: Bad credentials");
+    }
+    home.code(&["run", "intake"]);
+    home.code(&["run", "health"]);
+    let ledger = home.at(".atelier/state/health.json");
+    let before = fs::read(&ledger).unwrap();
+    let whole = home.run(&["due", "health"]).stdout;
+    let mut whole: Value = serde_json::from_str(&whole).unwrap();
+    fs::write(&ledger, before).unwrap();
+    let mut shown = due(&home, &guide);
+    whole.as_object_mut().unwrap().shift_remove("errors");
+    for answer in [&mut whole, &mut shown] {
+        answer["generated_at"] = Value::Null;
+        for item in answer["items"].as_array_mut().unwrap() {
+            item["lease_expires_at"] = Value::Null;
+        }
+    }
+    assert_eq!(shown, whole);
+    assert_eq!(whole["items"].as_array().unwrap().len(), 10);
+
+    fs::write(&ledger, "{").unwrap();
+    let broken = follow(&home, &line);
+    assert_eq!((broken.code, broken.stdout.trim()), (4, ""));
+    assert!(broken.stderr.contains("health.json"), "{}", broken.stderr);
+}
+
+#[test]
 fn only_the_guide_of_health_takes_all_that_waits() {
     let first = the_step(&guide("health"), "1. ");
     for part in [
         "`pending_remaining`이 0이 될 때까지",
         "`items`가 비었는데 `pending_remaining`이 0이 아니면 더 부르지 마세요",
         "명령이 실패하거나 출력이 JSON이 아니면 더 부르지 마세요",
-        "마지막 답의 것만",
+        "마지막 답에만",
     ] {
         assert!(first.contains(part), "{part}\n{first}");
     }
@@ -589,8 +626,12 @@ fn an_item_of_another_kind_is_told_and_not_closed() {
         assert_eq!(item["attempt"], 1);
 
         let first = the_step(&guide, "1. ");
+        let other = format!("`rule`이 `{own}`가 아니면");
+        let mut lines = first.lines().skip_while(|line| !line.contains(&other));
+        let about = lines.next().unwrap();
+        let rest = lines.take_while(|line| line.starts_with("      - "));
+        let first = Vec::from_iter(std::iter::once(about).chain(rest)).join("\n");
         for part in [
-            &format!("`rule`이 `{own}`가 아니면"),
             "`ack`를 하지 마세요",
             "`attempt`",
             "이어지는 건",

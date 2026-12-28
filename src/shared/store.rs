@@ -1,7 +1,7 @@
 //! Files under `~/.atelier` with private permissions: JSON documents, replaced
 //! atomically with a lock held across each read-change-write, and stamps.
 
-use crate::shared::text::without_value;
+use crate::shared::text::{cut, without_value};
 use serde::de::{Deserialize, Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -338,6 +338,8 @@ fn prepare_folder(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
+const MAX_KEY_SHOWN: usize = 100;
+
 /// Any JSON in which no object has a key twice. `Map` keeps only the last one.
 struct UniqueKeys;
 
@@ -385,7 +387,8 @@ impl<'de> Visitor<'de> for UniqueKeys {
         while let Some(key) = entries.next_key::<String>()? {
             if keys.contains(&key) {
                 return Err(A::Error::custom(format_args!(
-                    "객체 하나에 같은 key가 두 번 이상 있습니다. 하나만 남기세요: {key:?}"
+                    "객체 하나에 같은 key가 두 번 이상 있습니다. 하나만 남기세요: {:?}",
+                    cut(&key, MAX_KEY_SHOWN).unwrap_or(&key)
                 )));
             }
             keys.insert(key);

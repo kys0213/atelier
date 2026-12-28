@@ -15,6 +15,18 @@ use serde_json::{json, Map, Value};
 pub const BOT: &str = "bot-1";
 pub const AT: u64 = 1_798_370_000;
 
+/// Values that Orca chose and the user can change.
+pub fn others() -> Map<String, Value> {
+    document(
+        json!({"agentId": "claude", "timezone": "Asia/Seoul", "on": null,
+                    "missedRunGraceMinutes": 720}),
+    )
+}
+
+pub fn others_of_bot() -> Map<String, Value> {
+    document(json!({"runsIn": "new", "resultsTo": "chat", "letBotReact": false}))
+}
+
 /// What Orca stores when it changes nothing.
 pub fn stored(job: Job) -> Automation {
     let texts = texts(job);
@@ -25,13 +37,16 @@ pub fn stored(job: Job) -> Automation {
         precheck: Some(Precheck {
             command: texts.precheck.to_string(),
             timeout_seconds: 60,
+            others: Map::new(),
         }),
         rrule: Some("FREQ=HOURLY".to_string()),
         enabled: false,
         bot: Some(AutomationBot {
             id: BOT.to_string(),
             agent_setup: None,
+            others: others_of_bot(),
         }),
+        others: others(),
     }
 }
 

@@ -5,43 +5,69 @@ use crate::sources::orca::Bot;
 #[derive(Clone, Copy)]
 pub struct Bots<'a>(pub &'a [Bot]);
 
-/// Why a name does not lead to a bot.
+/// Why the ID or the name that the user gave does not lead to a bot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NotNamed {
+pub enum NotFound {
     Unknown,
+    /// More than one has the name.
     Ambiguous,
+    /// It is on another computer, where Orca does not run these automations.
+    Elsewhere,
+    /// Its ID cannot be an argument or a value of the settings.
     Unusable,
 }
 
 impl<'a> Bots<'a> {
-    /// The bots that can be told to Orca by their names.
+    /// The bots that can get an automation.
     pub fn usable(self) -> Vec<&'a Bot> {
-        let bots = self.0.iter();
-        bots.filter(|bot| self.named(&bot.name).is_ok()).collect()
+        self.here().filter(|bot| is_usable(bot)).collect()
     }
 
-    pub fn named(self, name: &str) -> Result<&'a Bot, NotNamed> {
-        let mut found = self.0.iter().filter(|bot| bot.name == name);
-        match (found.next(), found.next()) {
-            (None, _) => Err(NotNamed::Unknown),
-            (Some(_), Some(_)) => Err(NotNamed::Ambiguous),
-            (Some(bot), None) if is_usable(bot) => Ok(bot),
-            (Some(_), None) => Err(NotNamed::Unusable),
+    fn here(self) -> impl Iterator<Item = &'a Bot> {
+        self.0.iter().filter(|bot| bot.server.is_none())
+    }
+
+    /// Looks for an ID first, as Orca does.
+    pub fn find(self, given: &str) -> Result<&'a Bot, NotFound> {
+        let mut named = self.here().filter(|bot| bot.name == given);
+        let bot = match self.here().find(|bot| bot.id == given) {
+            Some(bot) => bot,
+            None => match (named.next(), named.next()) {
+                (Some(bot), None) => bot,
+                (Some(_), Some(_)) => return Err(NotFound::Ambiguous),
+                (None, _) => return Err(self.why_missing(given)),
+            },
+        };
+        is_usable(bot).then_some(bot).ok_or(NotFound::Unusable)
+    }
+
+    fn why_missing(self, given: &str) -> NotFound {
+        let mut all = self.0.iter();
+        if all.any(|bot| bot.id == given || bot.name == given) {
+            NotFound::Elsewhere
+        } else {
+            NotFound::Unknown
         }
     }
 
     /// The bot that needs no question. One that is in the settings but not in
     /// the list is not replaced by another.
     pub fn settled(self, requested: Option<&'a Bot>, configured: Option<&str>) -> Option<&'a Bot> {
-        requested.or_else(|| match (configured, self.0) {
-            (Some(id), _) => self.usable().into_iter().find(|bot| bot.id == id),
-            (None, [only]) => Some(only).filter(|bot| is_usable(bot)),
-            (None, _) => None,
+        let only = || {
+            let mut here = self.here();
+            here.next().filter(|_| here.next().is_none())
+        };
+        requested.or_else(|| {
+            let bot = match configured {
+                Some(id) => self.here().find(|bot| bot.id == id),
+                None => only(),
+            };
+            bot.filter(|bot| is_usable(bot))
         })
     }
 }
 
 fn is_usable(bot: &Bot) -> bool {
     let id = std::slice::from_ref(&bot.id);
-    !bot.name.is_empty() && !bot.name.starts_with('-') && Key::Bot(Job::Intake).validate(id).is_ok()
+    Key::Bot(Job::Intake).validate(id).is_ok()
 }

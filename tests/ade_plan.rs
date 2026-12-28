@@ -415,7 +415,7 @@ fn a_stored_text_that_orca_tidied_is_not_replaced_again() {
 
 type Change = fn(&mut Automation);
 
-const CHANGES: [(Field, Change); 6] = [
+const CHANGES: [(Field, Change); 7] = [
     (Field::Name, |a| a.name += "!"),
     (Field::Prompt, |a| a.prompt.insert(0, 'x')),
     (Field::Precheck, |a| {
@@ -430,7 +430,27 @@ const CHANGES: [(Field, Change); 6] = [
     (Field::Model, |a| {
         a.bot.as_mut().unwrap().agent_setup = Some(json!({"agent": "codex"}))
     }),
+    (Field::Others, |a| {
+        a.others.insert("timezone".to_string(), json!("UTC"));
+    }),
 ];
+
+#[test]
+fn an_automation_that_was_taken_over_is_turned_off_instead_of_removed() {
+    for job in Job::ALL {
+        let mut record = claimed(job);
+        record.entry_mut(job).unwrap().adopt(&stored(job));
+        assert_installs(
+            job,
+            record.clone(),
+            &[stored(job)],
+            &keeps(&stored(job), Next::Arm),
+        );
+        let off = kept(&stored(job), Why::Unrecorded);
+        let off = step(UninstallStep::TurnOff(off), true, false);
+        deciding_uninstall(job, &file(record), &[on(stored(job))], &off);
+    }
+}
 
 #[test]
 fn an_automation_that_the_user_changed_is_turned_off_instead_of_removed() {
