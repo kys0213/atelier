@@ -128,8 +128,27 @@ pub struct Runs {
     /// Orca could not start the agent.
     pub failed: usize,
     pub skipped: usize,
-    /// Orca could not start the newest one. A paused bot is one of the reasons.
-    pub is_last_refused: bool,
+    /// `None` also when Orca gave no record.
+    pub last_unstarted: Option<Unstarted>,
+}
+
+/// How a round came to nothing in Orca.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unstarted {
+    /// Orca did not start the check. A paused bot is one of the reasons.
+    Round,
+    /// The check found work, and then the agent did not start.
+    Agent,
+}
+
+impl Unstarted {
+    fn of(run: &Run) -> Option<Self> {
+        match run.status.as_str() {
+            "skipped_unavailable" => Some(Unstarted::Round),
+            "dispatch_failed" => Some(Unstarted::Agent),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,17 +171,19 @@ impl Runs {
             started: runs.len() - failed - skipped,
             failed,
             skipped,
-            is_last_refused: last.is_some_and(|run| run.status == "skipped_unavailable"),
+            last_unstarted: last.and_then(Unstarted::of),
         }
     }
 }
 
 impl JobStatus {
-    /// Whether Orca could not start the last round. An automation that is off
-    /// has no further round that could show an end of it.
-    pub fn is_refused(&self) -> bool {
-        matches!(self.state, State::Found { enabled: true, .. })
-            && matches!(&self.runs, Some(Ok(runs)) if runs.is_last_refused)
+    /// How the last round came to nothing. `None` for an automation that is
+    /// off: it has no further round that could show an end of it.
+    pub fn unstarted(&self) -> Option<Unstarted> {
+        match (&self.state, &self.runs) {
+            (State::Found { enabled: true, .. }, Some(Ok(runs))) => runs.last_unstarted,
+            _ => None,
+        }
     }
 }
 

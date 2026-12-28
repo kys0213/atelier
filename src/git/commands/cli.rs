@@ -1,6 +1,6 @@
 use crate::git::commands;
 use crate::git::commands::guard::{GuardTargetKind, HookPayload};
-use crate::git::commands::hook::{create_hook_command, HookFs};
+use crate::git::commands::hook::{create_hook_command, HookAction, HookFs};
 use crate::git::commands::user_folders::UserFolders;
 use crate::git::core::git::{create_git_service, RealGitServiceFactory};
 use crate::git::core::github::create_github_service;
@@ -267,44 +267,46 @@ pub fn run(cli: Cli) -> i32 {
             on_failure,
             project_dir,
         } => {
+            let Some(action) = sub.as_deref().and_then(HookAction::parse) else {
+                eprintln!("Usage: atelier git hook <register|unregister|list> [args...]");
+                return 1;
+            };
+            if let Err(refusal) = action.refuse_extra(&args) {
+                return output::<()>(CmdResult::Err(refusal));
+            }
+            let handled = default_project_dir(project_dir.clone());
+            if let Some(warning) = user_folders().unread_settings_warning(&handled) {
+                eprintln!("경고: {warning}");
+            }
             let fs = RealHookFs;
             let hook = create_hook_command(&fs);
-            if let Some("register" | "unregister" | "list") = sub.as_deref() {
-                let handled = default_project_dir(project_dir.clone());
-                if let Some(warning) = user_folders().unread_settings_warning(&handled) {
-                    eprintln!("경고: {warning}");
-                }
-            }
-            match sub.as_deref() {
-                Some("register") => {
+            let mut args = args.into_iter();
+            match action {
+                HookAction::Register => {
                     let input = HookRegisterInput {
-                        hook_type: args.first().cloned().unwrap_or_default(),
-                        matcher: args.get(1).cloned().unwrap_or_default(),
-                        command: args.get(2).cloned().unwrap_or_default(),
+                        hook_type: args.next().unwrap_or_default(),
+                        matcher: args.next().unwrap_or_default(),
+                        command: args.next().unwrap_or_default(),
                         timeout,
                         on_failure,
                         project_dir,
                     };
                     output(hook.register(&input).unwrap_or_else(CmdResult::Err))
                 }
-                Some("unregister") => {
+                HookAction::Unregister => {
                     let input = HookUnregisterInput {
-                        hook_type: args.first().cloned().unwrap_or_default(),
-                        command: args.get(1).cloned().unwrap_or_default(),
+                        hook_type: args.next().unwrap_or_default(),
+                        command: args.next().unwrap_or_default(),
                         project_dir,
                     };
                     output(hook.unregister(&input).unwrap_or_else(CmdResult::Err))
                 }
-                Some("list") => {
+                HookAction::List => {
                     let input = HookListInput {
-                        hook_type: args.first().cloned().filter(|s| !s.is_empty()),
+                        hook_type: args.next(),
                         project_dir,
                     };
                     output(hook.list(&input).unwrap_or_else(CmdResult::Err))
-                }
-                _ => {
-                    eprintln!("Usage: atelier git hook <register|unregister|list> [args...]");
-                    1
                 }
             }
         }

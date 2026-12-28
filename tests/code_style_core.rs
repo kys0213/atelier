@@ -132,6 +132,34 @@ fn unknown_fields_do_not_stand_in_for_known_ones() {
 }
 
 #[test]
+fn a_key_written_twice_is_an_error_at_any_depth() {
+    for (json, key) in [
+        (
+            r#"{"x": 1, "x": 2, "langs": [], "apps": [], "rules": []}"#,
+            "x",
+        ),
+        (
+            r#"{"langs": [], "apps": [], "rules": [], "x": [{"y": {"z": 1, "z": 1}}]}"#,
+            "z",
+        ),
+        (
+            r#"{"langs": [], "langs": ["go"], "apps": [], "rules": []}"#,
+            "langs",
+        ),
+        (
+            r#"{"langs": [], "apps": [], "rules": [], "a": 1, "\u0061": 2}"#,
+            "a",
+        ),
+    ] {
+        let error = InstallRecord::parse(json).unwrap_err();
+        assert!(error.contains(&format!("\"{key}\"")), "{json}: {error}");
+    }
+    let same_key_in_two_objects =
+        r#"{"langs": [], "apps": [], "rules": [], "a": {"b": 1.5}, "b": [{"b": 1}, {"b": 1e400}]}"#;
+    InstallRecord::parse(same_key_in_two_objects).unwrap();
+}
+
+#[test]
 fn record_without_apps_is_an_error() {
     assert!(InstallRecord::parse("{\"langs\": [], \"rules\": []}").is_err());
 }

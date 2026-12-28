@@ -396,6 +396,139 @@ fn a_read_only_settings_file_is_kept() {
     assert_eq!(is_kept, !is_root);
 }
 
+const REGISTER_USAGE: &str = "atelier git hook register <종류> <matcher> <명령>";
+const UNREGISTER_USAGE: &str = "atelier git hook unregister <종류> <명령>";
+const LIST_USAGE: &str = "atelier git hook list [종류]";
+
+/// Every wrong `git hook` call, what is named as wrong, and the usage shown.
+const WRONG_HOOK_CALLS: [(&[&str], &str, &str); 24] = [
+    (&["register"], "종류와 명령이", REGISTER_USAGE),
+    (&["register", "PreToolUse"], "명령이", REGISTER_USAGE),
+    (
+        &["register", "PreToolUse", "Bash"],
+        "명령이",
+        REGISTER_USAGE,
+    ),
+    (&["register", "Stop", "", ""], "명령이", REGISTER_USAGE),
+    (
+        &["register", "Stop", "*", " \t\n"],
+        "명령이",
+        REGISTER_USAGE,
+    ),
+    (
+        &["register", "", "*", "bash hook.sh"],
+        "종류가",
+        REGISTER_USAGE,
+    ),
+    (
+        &["register", "  ", "*", "bash hook.sh"],
+        "종류가",
+        REGISTER_USAGE,
+    ),
+    (&["register", "", "", ""], "종류와 명령이", REGISTER_USAGE),
+    (&["register", " ", "Bash"], "종류와 명령이", REGISTER_USAGE),
+    (
+        &["register", "Stop", "*", "bash hook.sh", "extra"],
+        "\"extra\"",
+        REGISTER_USAGE,
+    ),
+    (
+        &["register", "Stop", "*", "bash hook.sh", ""],
+        "남는 인자",
+        REGISTER_USAGE,
+    ),
+    (&["unregister"], "종류와 명령이", UNREGISTER_USAGE),
+    (&["unregister", ""], "종류와 명령이", UNREGISTER_USAGE),
+    (&["unregister", "", ""], "종류와 명령이", UNREGISTER_USAGE),
+    (&["unregister", "Stop"], "명령이", UNREGISTER_USAGE),
+    (&["unregister", "Stop", ""], "명령이", UNREGISTER_USAGE),
+    (&["unregister", "Stop", " \t\n"], "명령이", UNREGISTER_USAGE),
+    (
+        &["unregister", "", "bash hook.sh"],
+        "종류가",
+        UNREGISTER_USAGE,
+    ),
+    (
+        &["unregister", " ", "bash hook.sh"],
+        "종류가",
+        UNREGISTER_USAGE,
+    ),
+    (
+        &["unregister", "Stop", "bash hook.sh", "extra"],
+        "\"extra\"",
+        UNREGISTER_USAGE,
+    ),
+    (&["list", ""], "종류가", LIST_USAGE),
+    (&["list", " \t"], "종류가", LIST_USAGE),
+    (&["list", "Stop", "extra"], "\"extra\"", LIST_USAGE),
+    (&["list", "Stop", ""], "남는 인자", LIST_USAGE),
+];
+
+fn hook(project: &std::path::Path, args: &[&str]) -> assert_cmd::assert::Assert {
+    atelier()
+        .args(["git", "hook"])
+        .args(args)
+        .arg("--project-dir")
+        .arg(project)
+        .assert()
+}
+
+fn assert_refused(project: &std::path::Path, args: &[&str], wrong: &str, usage: &str) {
+    hook(project, args)
+        .code(1)
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains(wrong))
+        .stderr(predicate::str::contains(usage));
+}
+
+#[test]
+fn a_wrong_hook_call_creates_nothing() {
+    let project = tempfile::TempDir::new().unwrap();
+    for (args, wrong, usage) in WRONG_HOOK_CALLS {
+        assert_refused(project.path(), args, wrong, usage);
+        assert!(!project.path().join(".claude").exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn a_wrong_hook_call_keeps_the_settings_file_even_when_it_has_blank_hooks() {
+    let project = tempfile::TempDir::new().unwrap();
+    std::fs::create_dir(project.path().join(".claude")).unwrap();
+    let settings = project.path().join(".claude/settings.json");
+    let blank = r#"{"matcher":"*","hooks":[{"type":"command","command":""},{"type":"command","command":" \t\n"},{"type":"command","command":"bash hook.sh"}]}"#;
+    let before = format!(r#"{{"hooks":{{"":[{blank}],  " ":[{blank}],"Stop":[{blank}]}}}}"#);
+    std::fs::write(&settings, &before).unwrap();
+    for (args, wrong, usage) in WRONG_HOOK_CALLS {
+        assert_refused(project.path(), args, wrong, usage);
+        let after = std::fs::read_to_string(&settings).unwrap();
+        assert_eq!(after, before, "{args:?}");
+    }
+}
+
+#[test]
+fn a_hook_that_is_not_registered_is_still_not_found() {
+    let project = tempfile::TempDir::new().unwrap();
+    hook(project.path(), &["unregister", "Stop", "bash hook.sh"])
+        .code(1)
+        .stdout(predicate::str::is_empty())
+        .stderr("Error: No hooks found for type: Stop\n");
+    hook(project.path(), &["register", "Stop", "", "bash a.sh"]).success();
+    hook(project.path(), &["unregister", "Stop", "bash hook.sh"])
+        .code(1)
+        .stdout(predicate::str::is_empty())
+        .stderr("Error: Hook not found: bash hook.sh\n");
+}
+
+#[test]
+fn register_accepts_an_empty_matcher() {
+    let project = tempfile::TempDir::new().unwrap();
+    hook(project.path(), &["register", "Stop", "", "bash hook.sh"])
+        .success()
+        .stdout(predicate::str::contains("created"));
+    let written = std::fs::read_to_string(project.path().join(".claude/settings.json")).unwrap();
+    assert!(written.contains("\"matcher\": \"\""), "{written}");
+}
+
 #[test]
 fn git_hook_register_then_list_roundtrip() {
     let tmp = tempfile::TempDir::new().unwrap();

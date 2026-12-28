@@ -8,7 +8,7 @@ script, hook, 자동화, 스킬이 `atelier` 를 불러요. 무엇이 고정이�
 
 ## 정책
 
-1. **계약의 범위** — 1.0 부터 종료 코드, 인자, JSON, 그리고 [script 가 읽는 출력](#script-가-읽는-출력) 셋만 계약이에요. 나머지 사람이 읽는 글은 문구, 순서, 줄 수가 바뀔 수 있어요. 그 글을 잘라 판단하지 말고 종료 코드나 JSON 을 쓰세요.
+1. **계약의 범위** — 1.0 부터 종료 코드, 인자, JSON, 그리고 [script 가 읽는 출력](#script-가-읽는-출력) 셋만 계약이에요. 나머지 사람이 읽는 글은 문구, 순서, 줄 수가 바뀔 수 있어요. 그 글을 잘라 판단하지 말고 종료 코드나 JSON 을 쓰세요. JSON 가운데 hook 과 플러그인만 읽는 것은 [내부 형식](#계약이-아닌-json)이라 계약이 아니에요.
 2. **종료 코드의 뜻은 명령마다 달라요** — 같은 숫자를 다른 명령의 뜻으로 읽지 않아요. 틀린 인자도 명령에 따라 달라요. 표는 아래 [종료 코드](#종료-코드)에 있어요.
 3. **JSON 의 표기** — 지금 있는 JSON 의 필드 이름은 그대로 두고, 새로 만드는 JSON 은 `snake_case` 로 써요. 있던 이름을 맞추면 읽는 쪽이 깨져요. 다른 프로그램이 정한 형식(Claude Code 의 hook 과 `settings.json`)은 그 프로그램의 이름을 써요.
 
@@ -16,6 +16,7 @@ script, hook, 자동화, 스킬이 `atelier` 를 불러요. 무엇이 고정이�
    |---|---|
    | `check due` 의 출력, `~/.atelier` 의 파일 | `snake_case` |
    | `git reviews`, `git setup guard` 의 출력 | `camelCase` |
+   | `git hook list` 의 출력 | Claude Code 의 `settings.json` 의 이름. 모양은 아래 [`git hook list`](#git-hook-list)에 있어요 |
 
 4. **읽는 쪽은 모르는 필드를 무시해요** — `atelier` 가 출력하는 모든 JSON 에 해당해요. 새 버전이 필드를 더할 수 있어요. 모르는 필드가 있다고 실패하면 업데이트한 것만으로 멈춰요. 모르는 **값**을 어떻게 다루는지는 그 JSON 의 spec 이 정해요. `check due` 는 [점검](check.md#due-의-json)에 있어요.
 5. **쓰는 쪽은 모르는 필드를 보존해요** — `atelier` 가 읽고 다시 쓰는 파일의 규칙이에요. `~/.atelier` 의 설정, 설치 기록, 처리 기록, `code-style` 의 `installed.json`, Claude Code 의 `settings.json` 에서 모르는 필드를 지우지 않아요. 더 새 버전이나 사용자가 쓴 것일 수 있어요.
@@ -24,7 +25,9 @@ script, hook, 자동화, 스킬이 `atelier` 를 불러요. 무엇이 고정이�
 
 ## 종료 코드
 
-`--help` 는 언제나 0 이에요. `--version` 은 `atelier` 와 표의 첫 단어(`atelier check --version`)에 있고 0 이에요. 그 아래 명령에 붙이면 모르는 옵션이에요. 모르는 명령은 `session` 과 `orchestrator` 를 빼고 2 예요.
+`--help` 는 출력했으면 0 이에요. `--version` 은 `atelier` 와 표의 첫 단어(`atelier check --version`)에 있고 0 이에요. 그 아래 명령에 붙이면 모르는 옵션이에요. 모르는 명령은 `session` 과 `orchestrator` 를 빼고 2 예요.
+
+UTF-8 이 아닌 인자는 명령에 닿기 전에 거절해서 모두 2 예요. `session`, `orchestrator`, `git guard`, `git pr-guard` 도 같아요. 아래의 표는 인자가 UTF-8 일 때의 코드예요.
 
 | 명령 | 0 | 1 | 2 | 그 밖 |
 |---|---|---|---|---|
@@ -35,12 +38,13 @@ script, hook, 자동화, 스킬이 `atelier` 를 불러요. 무엇이 고정이�
 | `drift check`, `code-style check` | 할 일이 없음 | 원본과 다르거나 새로 생긴 것이 있음 | 틀린 인자, 실행하지 못함 | |
 | `drift sync`, `code-style` 의 나머지 | 성공 | | 틀린 인자, 실행하지 못함 | |
 | `git guard`, `git pr-guard` | 허용하거나 사용자에게 물음 | 틀린 인자. 호출을 검사하지 않음 | 막음. git 의 답을 얻지 못해 막는 것도 2 | |
-| `git hook`, `git reviews`, `git setup guard` | 성공 | 실패. `git hook` 의 하위 명령이 없거나 틀린 것도 1 | 모르는 옵션, 틀린 값, 빠진 필수 인자 | |
-| `session`, `orchestrator` | 언제나 0. 틀린 인자도 0 | | | |
+| `git hook`, `git reviews`, `git setup guard` | 성공 | 실패. `git hook` 의 하위 명령이 없거나 틀린 것, 종류나 명령이 빠졌거나 빈 것, `git hook` 의 남는 인자도 1 | 모르는 옵션, 틀린 값, 빠진 필수 인자. `git reviews` 와 `git setup guard` 는 남는 인자도 2 | |
+| `session`, `orchestrator` | 출력하지 못한 때를 빼고 언제나 0. 틀린 인자도 0 | | | |
 
-- `git guard` 와 `git pr-guard` 의 2 는 Claude Code 가 도구 호출을 막는 신호라서 막을 때에만 써요. 없거나 틀린 대상, 모르는 옵션, 틀리거나 빠진 값, 남는 인자는 모두 1 이에요. 이때 무엇이 틀렸는지와 이번 호출을 검사하지 않았다는 것을 표준 오류에 적어요.
+- `git guard` 와 `git pr-guard` 의 2 는 Claude Code 가 도구 호출을 막는 신호라서, guard 는 막을 때에만 2 로 답해요. 없거나 틀린 대상, 모르는 옵션, 틀리거나 빠진 값, 남는 인자는 모두 1 이에요. 다만 `atelier git --x guard write` 처럼 `guard` 앞에 놓인 틀린 옵션과 UTF-8 이 아닌 인자는 guard 에 닿기 전에 거절해서 2 예요. 1 일 때 무엇이 틀렸는지와 이번 호출을 검사하지 않았다는 것을 표준 오류에 적어요.
 - 그 1 이 도구 호출을 막는지는 hook 에 적힌 명령이 정해요. 전체는 아래 [guard 를 부르는 hook](#guard-를-부르는-hook)에 있어요.
-- `session` 의 판정은 표준 출력의 JSON 으로 답해요. hook 이 0 이 아닌 코드로 세션이 끝나는 것을 막지 않게 하려는 거예요.
+- `session push-check` 의 판정은 표준 출력의 JSON 으로 답해요. hook 이 0 이 아닌 코드로 세션이 끝나는 것을 막지 않게 하려는 거예요.
+- 읽는 쪽이 닫힌 pipe 처럼 답을 출력하지 못했을 때, `drift`, `code-style`, `git`, `session`, `orchestrator` 의 코드는 정하지 않아요. 지금은 101 일 때가 많아요. `--help` 와 `--version` 을 빼면 `check`, `ade`, `status`, `config` 는 정한 코드로 답해요.
 - 하위 명령 없이 부르면 `drift`, `code-style`, `git`, `session`, `orchestrator` 는 도움말을 보여 주고 0 이에요. `check`, `ade`, `config` 와 `atelier` 만 부른 것은 2 예요.
 
 ### guard 를 부르는 hook
@@ -62,7 +66,7 @@ JSON 이 아니지만 형식을 고정한 표준 출력이에요. 표준 오류�
 
 | 명령 | 고정한 것 |
 |---|---|
-| `atelier --version` | 첫 줄은 `atelier <버전>` 이에요 |
+| `atelier --version` | 출력은 `atelier <버전>` 한 줄뿐이에요 |
 | `drift check` | 점검한 것마다 `<check>=<STATUS>` 로 시작하는 한 줄이 나와요 |
 | `config get <key>` | 값마다 한 줄이고, 다른 글은 나오지 않아요 |
 
@@ -94,6 +98,33 @@ JSON 이 아니지만 형식을 고정한 표준 출력이에요. 표준 오류�
 
 - 값 안에는 줄바꿈이 없어요. 줄바꿈 같은 제어 문자가 든 값은 틀린 값이라 3 으로 끝나요.
 - 점검 이름만은 이 버전이 모르는 이름도 받아서 제어 문자가 들어 있을 수 있어요. 그런 문자는 `\u{a}` 처럼 바꿔 보여 주므로 여전히 한 줄이에요.
+
+## `git hook list`
+
+`<project-dir>/.claude/settings.json` 의 `hooks` 를 그대로 보여 줘요. hook 의 종류가 key 이고 값은 `settings.json` 의 그 목록이에요. 이름은 모두 Claude Code 의 것이고, atelier 가 모르는 필드도 그대로 나와요.
+
+```json
+{ "Stop": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "bash hook.sh" }] }] }
+```
+
+| 경우 | 표준 출력 | 종료 코드 |
+|---|---|---|
+| 종류를 주지 않음 | 모든 종류 | 0 |
+| 종류를 줌 | 그 종류 하나만 | 0 |
+| 종류를 줬는데 등록된 것이 없음. 설정 파일이 없는 것도 같아요 | `{"<종류>": []}` | 0 |
+| 종류를 주지 않았고 설정 파일이나 `hooks` 가 없음 | `{}` | 0 |
+| 설정 파일이 깨졌거나 읽을 수 없음 | 아무것도 없음 | 1 |
+
+## 계약이 아닌 JSON
+
+아래는 hook 과 플러그인만 읽는 내부 형식이에요. 버전이 바뀌면 모양이 바뀔 수 있으니 script 에서 읽지 마세요. 종료 코드는 계약이에요.
+
+| 명령 | 읽는 쪽 |
+|---|---|
+| `git hook register`, `git hook unregister` | 플러그인의 설정 명령 |
+| `git guard` 가 사용자에게 물을 때 | Claude Code |
+| `session push-check` 가 세션의 종료를 막을 때 | Claude Code |
+| `orchestrator spawn-check`, `orchestrator compact-note` | 플러그인의 hook 모듈 |
 
 ## 제약 조건
 
