@@ -35,7 +35,7 @@ script, hook, 자동화, 스킬이 `atelier` 를 불러요. 무엇이 고정이�
 | `drift check`, `code-style check` | 할 일이 없음 | 원본과 다르거나 새로 생긴 것이 있음 | 틀린 인자, 실행하지 못함 | |
 | `drift sync`, `code-style` 의 나머지 | 성공 | | 틀린 인자, 실행하지 못함 | |
 | `git guard`, `git pr-guard` | 허용하거나 사용자에게 물음 | 틀린 인자. 호출을 검사하지 않음 | 막음. git 의 답을 얻지 못해 막는 것도 2 | |
-| `git hook`, `git reviews`, `git setup guard` | 성공 | 실패. `git hook` 의 하위 명령이 없거나 틀린 것도 1 | 모르는 옵션, 틀린 값, 빠진 필수 인자 | |
+| `git hook`, `git reviews`, `git setup guard` | 성공 | 실패. `git hook` 의 하위 명령이 없거나 틀린 것, `register` 와 `unregister` 의 종류나 명령이 빠진 것도 1 | 모르는 옵션, 틀린 값, 빠진 필수 인자 | |
 | `session`, `orchestrator` | 언제나 0. 틀린 인자도 0 | | | |
 
 - `git guard` 와 `git pr-guard` 의 2 는 Claude Code 가 도구 호출을 막는 신호라서 막을 때에만 써요. 없거나 틀린 대상, 모르는 옵션, 틀리거나 빠진 값, 남는 인자는 모두 1 이에요. 이때 무엇이 틀렸는지와 이번 호출을 검사하지 않았다는 것을 표준 오류에 적어요.
