@@ -47,6 +47,8 @@ pub enum Event {
     TextEdited,
     /// The user turned it off.
     LeftOff,
+    /// The same as `LeftCut` once the user has been told.
+    LeftTold,
     /// The user removed the automation with this ID.
     Gone(String),
 
@@ -125,6 +127,7 @@ impl Event {
             | Event::Tidied
             | Event::TextEdited
             | Event::LeftOff
+            | Event::LeftTold
             | Event::Gone(_)
             | Event::Copy { enabled: false, .. } => Kind::Notice,
             Event::Stopped(_)

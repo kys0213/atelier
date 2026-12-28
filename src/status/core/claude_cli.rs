@@ -1,13 +1,16 @@
 //! The edge to the `claude` executable.
 
 use crate::shared::executable::ResolvedCommand;
+use crate::status::core::process_group::{EndingSignalsBlocked, ProcessGroup};
 use std::io::{ErrorKind, Read};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::process::{ChildStdout, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 pub const LIST_TIMEOUT: Duration = Duration::from_secs(5);
+/// In bytes.
+pub const OUTPUT_LIMIT: usize = 2 * 1024 * 1024;
 const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +21,8 @@ pub enum ListError {
     /// `None` when a signal ended the process.
     Failed(Option<i32>),
     TimedOut(Duration),
+    /// stdout went over this many bytes.
+    TooMuchOutput(usize),
     Io(String),
 }
 
@@ -36,20 +41,8 @@ impl ClaudeCli {
         Self { command, timeout }
     }
 
-    fn collect(&self, child: &mut Child, deadline: Instant) -> Result<Vec<u8>, ListError> {
-        let mut stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| ListError::Io("stdout is not piped".to_string()))?;
-        let (sender, receiver) = mpsc::channel();
-        // Never joined: a process that `claude` leaves behind can hold the
-        // pipe open, and this read then lasts as long as that process does.
-        thread::spawn(move || {
-            let mut output = Vec::new();
-            let _ = sender.send(stdout.read_to_end(&mut output).map(|_| output));
-        });
-
-        let output = receiver
+    fn collect(&self, stdout: ChildStdout, deadline: Instant) -> Result<Vec<u8>, ListError> {
+        let output = read_on_another_thread(stdout)
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .map_err(|e| match e {
                 RecvTimeoutError::Timeout => ListError::TimedOut(self.timeout),
@@ -58,9 +51,40 @@ impl ClaudeCli {
                 }
             })?
             .map_err(io_error)?;
+        if output.len() > OUTPUT_LIMIT {
+            return Err(ListError::TooMuchOutput(OUTPUT_LIMIT));
+        }
+        Ok(output)
+    }
+}
+
+impl PluginList for ClaudeCli {
+    fn read(&self) -> Result<Vec<u8>, ListError> {
+        let mut group = ProcessGroup::new();
+        let deadline = Instant::now() + self.timeout;
+        let mut command = Command::new(&self.command.program);
+        command
+            .args(["plugin", "list", "--json"])
+            .env("PATH", &self.command.path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let stdout = group
+            .start(&mut command)
+            .map_err(|e| match e.kind() {
+                // Starting a script whose `#!` interpreter is missing gives the
+                // same error as starting a missing file.
+                ErrorKind::NotFound if self.command.program.exists() => {
+                    ListError::InterpreterNotFound
+                }
+                ErrorKind::NotFound => ListError::ClaudeNotFound,
+                _ => io_error(e),
+            })?
+            .ok_or_else(|| ListError::Io("stdout is not piped".to_string()))?;
+        let output = self.collect(stdout, deadline)?;
 
         loop {
-            match child.try_wait().map_err(io_error)? {
+            match group.exit_status().map_err(io_error)? {
                 Some(status) if status.success() => return Ok(output),
                 Some(status) => return Err(ListError::Failed(status.code())),
                 None if Instant::now() >= deadline => {
@@ -72,34 +96,93 @@ impl ClaudeCli {
     }
 }
 
-impl PluginList for ClaudeCli {
-    fn read(&self) -> Result<Vec<u8>, ListError> {
-        let deadline = Instant::now() + self.timeout;
-        let mut child = Command::new(&self.command.program)
-            .args(["plugin", "list", "--json"])
-            .env("PATH", &self.command.path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| match e.kind() {
-                // Starting a script whose `#!` interpreter is missing gives the
-                // same error as starting a missing file.
-                ErrorKind::NotFound if self.command.program.exists() => {
-                    ListError::InterpreterNotFound
-                }
-                ErrorKind::NotFound => ListError::ClaudeNotFound,
-                _ => io_error(e),
-            })?;
-        let result = self.collect(&mut child, deadline);
-        if result.is_err() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        result
-    }
+/// Reads one byte past the limit at most.
+fn read_on_another_thread(
+    source: impl Read + Send + 'static,
+) -> Receiver<std::io::Result<Vec<u8>>> {
+    let (sender, receiver) = mpsc::channel();
+    let _blocked = EndingSignalsBlocked::new();
+    // Never joined: a process that left the group can hold the pipe open,
+    // and this read then lasts as long as that process does.
+    thread::spawn(move || {
+        let mut output = Vec::new();
+        let mut start = source.take(OUTPUT_LIMIT as u64 + 1);
+        let _ = sender.send(start.read_to_end(&mut output).map(|_| output));
+    });
+    receiver
 }
 
 fn io_error(error: std::io::Error) -> ListError {
     ListError::Io(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ENDING_SIGNALS: [libc::c_int; 4] =
+        [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM];
+
+    /// Whether this thread blocks each of the signals.
+    fn blocked() -> Vec<u8> {
+        // SAFETY: zeroes are a valid `sigset_t`, and a null new mask only asks.
+        unsafe {
+            let mut mask: libc::sigset_t = std::mem::zeroed();
+            let asked = libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut mask);
+            assert_eq!(asked, 0);
+            ENDING_SIGNALS
+                .map(|signal| u8::from(libc::sigismember(&mask, signal) == 1))
+                .to_vec()
+        }
+    }
+
+    struct MaskOfTheReader(std::io::Cursor<Vec<u8>>);
+
+    impl Read for MaskOfTheReader {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.get_ref().is_empty() {
+                self.0 = std::io::Cursor::new(blocked());
+            }
+            self.0.read(buffer)
+        }
+    }
+
+    /// This thread blocks SIGTERM and nothing else for as long as this lives.
+    struct OnlySigtermBlocked {
+        before: libc::sigset_t,
+    }
+
+    impl OnlySigtermBlocked {
+        fn new() -> Self {
+            // SAFETY: zeroes are a valid `sigset_t`, and both pointers live
+            // through the calls.
+            unsafe {
+                let mut sigterm: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut sigterm);
+                libc::sigaddset(&mut sigterm, libc::SIGTERM);
+                let mut before: libc::sigset_t = std::mem::zeroed();
+                let set = libc::pthread_sigmask(libc::SIG_SETMASK, &sigterm, &mut before);
+                assert_eq!(set, 0);
+                Self { before }
+            }
+        }
+    }
+
+    impl Drop for OnlySigtermBlocked {
+        fn drop(&mut self) {
+            // SAFETY: `before` came from the system, and no old mask is asked for.
+            unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &self.before, std::ptr::null_mut()) };
+        }
+    }
+
+    #[test]
+    fn the_reading_thread_blocks_the_ending_signals_and_the_caller_keeps_its_mask() {
+        let _mask = OnlySigtermBlocked::new();
+        let source = MaskOfTheReader(std::io::Cursor::new(Vec::new()));
+        let output = read_on_another_thread(source)
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(output.unwrap(), [1; 4]);
+        assert_eq!(blocked(), [0, 0, 0, 1]);
+    }
 }

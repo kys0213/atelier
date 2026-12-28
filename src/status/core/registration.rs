@@ -403,7 +403,7 @@ fn notes(found: &Continue, mut changed: Vec<Field>) -> Vec<Note> {
     }
     let unrecorded = found.adopted || texts.contains(&TextStep::Record);
     match found.next {
-        Next::LeaveOff => notes.push(Note::TurnedOff),
+        Next::LeaveOff | Next::LeaveTold => notes.push(Note::TurnedOff),
         Next::LeaveCut => notes.push(Note::TurnOn),
         Next::Hold(_) if texts.contains(&TextStep::Edited) => notes.push(Note::TurnOn),
         Next::Arm | Next::Try | Next::Hold(_) => notes.push(Note::Unfinished),

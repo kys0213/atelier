@@ -22,6 +22,8 @@ const REPO: &str = "example-org/app";
 const OTHER: &str = "example-org/other";
 const INTAKE: Job = Job::Intake;
 const HEALTH: Job = Job::Health;
+const MARKS: &str = "지금 있는 이슈를 확인한 것으로 표시";
+const UNCLEAR: &str = "켜다가 멈췄거나 Orca에서 끈 것이라 켜지 않았습니다";
 
 fn act(world: &World, options: Options, answers: &mut dyn Ask) -> Said {
     let (outside, files) = (world.outside(), world.files());
@@ -756,7 +758,8 @@ fn what_the_user_turned_off_or_removed_is_left_as_it_is() {
     outdate(&world);
     world.change(INTAKE, |a| a.enabled = false);
     let said = apply(&world, &[], None);
-    assert_says(&said, 0, &["끈 것이라"]);
+    assert_says(&said, 0, &["Orca에서 끈 것이라"]);
+    assert!(!said.out.contains(UNCLEAR), "{}", said.out);
     assert_eq!(enabled(&world), on([false, true]));
     assert_eq!(world.automations.borrow()[0].prompt, texts(INTAKE).prompt);
 }
@@ -898,7 +901,7 @@ fn after_each(prepare: fn() -> World, repos: &[&str], fault: Fault) {
             assert_says(&said, 1, &["할 일:", "켜지 않았습니다", "--enabled"]);
         }
         if may_be_theirs {
-            assert_says(&apply(&world, repos, None), 0, &["끈 것이라"]);
+            assert_says(&apply(&world, repos, None), 0, &[UNCLEAR]);
             let mut automations = world.automations.borrow_mut();
             let off = automations.iter_mut().filter(|a| !a.enabled);
             let turned_on: Vec<_> = off.map(|a| a.enabled = true).collect();
@@ -1022,12 +1025,11 @@ fn a_repo_without_a_baseline_gets_it_from_a_later_install() {
         &["check baseline intake"],
     );
     assert_says(&apply(&world, &[], None), 1, &["check baseline intake"]);
-    let marks = "지금 있는 이슈를 확인한 것으로 표시";
-    assert_says(&shown(&world, &[], None), 0, &[marks]);
+    assert_says(&shown(&world, &[], None), 0, &[MARKS]);
 
     *world.ends.borrow_mut() = Box::new(|_, _| exited(0));
     world.changes();
-    assert_says(&apply(&world, &[], None), 0, &[marks]);
+    assert_says(&apply(&world, &[], None), 0, &[MARKS]);
     assert_eq!(world.changes(), ["baseline intake"]);
     assert!(world.automations.borrow()[0].prompt.starts_with('x'));
     assert_says(&apply(&world, &[], None), 0, &["바꿀 것이 없습니다"]);
@@ -1038,7 +1040,7 @@ fn a_repo_without_a_baseline_gets_it_from_a_later_install() {
         ledger["scopes"]["new.issue"][REPO]["memo"] = memo;
         world.write("state/intake.json", ledger);
         world.changes();
-        assert_says(&apply(&world, &[], None), 0, &[marks]);
+        assert_says(&apply(&world, &[], None), 0, &[MARKS]);
         assert_eq!(world.changes(), ["baseline intake"]);
     }
 }
@@ -1189,7 +1191,7 @@ fn what_was_turned_off_after_an_unrecorded_start_stays_off() {
     assert!(!world.changes().contains(&"on auto-1".to_string()));
     assert_says(&apply(&world, &[], None), 1, &told);
     for _ in 0..2 {
-        assert_says(&apply(&world, &[], None), 0, &["끈 것이라"]);
+        assert_says(&apply(&world, &[], None), 0, &[UNCLEAR]);
     }
     assert_eq!(world.changes(), [""; 0]);
 
@@ -1224,6 +1226,43 @@ fn a_refused_start_is_tried_again() {
     world.recover();
     assert_says(&apply(&world, &[], None), 0, &[]);
     assert_eq!(enabled(&world), on([true, true]));
+}
+
+#[test]
+fn issues_that_were_marked_before_are_not_told_as_marked_again() {
+    let world = World::new();
+    assert_says(&shown(&world, &[REPO], None), 0, &[MARKS]);
+    world.fail_on("on auto-1", Fault::Refused);
+    assert_says(&apply(&world, &[REPO], None), 1, &[MARKS]);
+    world.recover();
+    let plan = shown(&world, &[], None);
+    assert_says(&plan, 0, &["atelier/intake: 시험한 뒤에 켬"]);
+    assert_says(&shown(&world, &[OTHER], None), 0, &[MARKS]);
+    world.changes();
+    let said = apply(&world, &[], None);
+    assert_says(&said, 0, &["시험하고 켰습니다"]);
+    assert!(!said.out.contains(MARKS), "{}", said.out);
+    let changes = ["baseline intake", "run intake", "on auto-1"];
+    assert_eq!(world.changes(), changes);
+}
+
+#[test]
+fn a_text_that_is_stored_late_and_distorted_is_turned_off() {
+    let world = ready();
+    outdate(&world);
+    world.fail_on("edit auto-1 prompt+precheck", Fault::NotDone);
+    assert_says(&apply(&world, &[], None), 1, &["바꾸지 못", "제한 시간"]);
+    assert_eq!(enabled(&world), on([true, true]));
+    world.recover();
+    let late = format!("{};", texts(INTAKE).precheck);
+    world.change(INTAKE, |a| {
+        a.prompt = texts(INTAKE).prompt.to_string();
+        a.precheck.as_mut().unwrap().command = late.clone();
+    });
+    assert_says(&apply(&world, &[], None), 1, &["할 일:", "꺼 두었습니다"]);
+    assert_eq!(enabled(&world), on([false, true]));
+    let stored = world.automations.borrow()[0].precheck.clone();
+    assert_eq!(stored.unwrap().command, late);
 }
 
 #[test]
@@ -1329,7 +1368,7 @@ fn an_untried_automation_that_the_user_turns_off_stays_off() {
     *after.ends.borrow_mut() = Box::new(|_, _| exited(1));
     for world in [during, after] {
         assert_says(&apply(&world, &[], None), 1, &["할 일:", "--enabled"]);
-        assert_says(&apply(&world, &[], None), 0, &["끈 것이라"]);
+        assert_says(&apply(&world, &[], None), 0, &[UNCLEAR]);
         assert_eq!(enabled(&world), on([false, true]));
     }
 }
@@ -1343,7 +1382,7 @@ fn a_start_without_an_answer_tells_how_to_turn_it_on() {
     assert_says(&said, 1, &["실패:", "Orca에서 켜졌는지", command]);
     assert!(!said.out.contains("다시 실행하세요"), "{}", said.out);
     world.recover();
-    assert_says(&apply(&world, &[], None), 0, &["끈 것이라"]);
+    assert_says(&apply(&world, &[], None), 0, &[UNCLEAR]);
     assert_tested_once_on(&world);
 }
 

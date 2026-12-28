@@ -9,7 +9,7 @@ allowed-tools: ["Bash", "Read", "Write", "Edit", "AskUserQuestion"]
 흡수된 plugin(git-utils, coding-style 등)의 설정을 단일 진입점으로 통합합니다.
 모듈을 선택해 설치하고, 기존 frozen plugin 경로로 등록된 hook 을 atelier 로 마이그레이션합니다.
 
-> ⚠️ 기본적으로 모든 hook 은 user scope(`~/.claude/settings.json`)에 등록됩니다.
+> ⚠️ 기본적으로 모든 hook 은 user scope(`~/.claude/settings.json`)에 등록됩니다. `CLAUDE_CONFIG_DIR` 을 쓰면 `setup guard` 만 그 폴더의 `settings.json` 에 등록합니다 (§한계).
 > 등록은 LLM 이 settings.json 을 직접 편집하지 않고 **atelier CLI** 로 수행합니다.
 > - Default Branch Guard 2종 → `atelier git setup guard --scope <user|project>` (감지·마이그레이션·등록을 한 번에)
 > - 그 외 개별 hook → `atelier git hook register ... --project-dir "$HOME"`
@@ -70,6 +70,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/ensure-binary.sh"
    ```
    - `changes` 에 `before` 가 있는 항목이 있으면 이미 켠 guard 를 바꾸는 것입니다. `before` 와 `after` 를 보여 주고 AskUserQuestion 으로 동의를 받습니다. 동의하지 않거나 물을 수 없으면 등록하지 않습니다.
    - `--scope project` 로 등록할 때는 항상 먼저 묻습니다. `.claude/settings.json` 을 커밋하면 팀원에게도 적용되기 때문입니다. **`~/.local/bin/atelier` 가 없는 팀원은 경고만 보고 보호 없이 계속 작업합니다. atelier 를 다른 위치에 설치한 팀원도 같습니다. 설치한 CLI 가 고장 난 팀원은 편집과 Bash 가 막힙니다.** 이 내용을 함께 알립니다.
+   - `--scope project` 의 `--project-dir` 가 저장소의 하위 폴더면 아무것도 바꾸지 않고 exit 1 로 끝납니다. `--dry-run` 도 같습니다. 오류에 나온 저장소의 최상위와 함께 두 방법을 알리고 고르게 합니다: Claude Code 를 최상위에서 열면 최상위를 `--project-dir` 로 넘겨 다시 실행하고, 하위 폴더에서 열면 `--scope user` 로 등록합니다.
 
    그다음 `--dry-run` 을 빼고 실행합니다:
    ```bash
@@ -83,8 +84,9 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/ensure-binary.sh"
    결과에서 다음을 사용자에게 알립니다:
    - `changes[].before` 전체 — 되돌릴 때 씁니다 (§되돌리기)
    - `leftAsIs` — 직접 감싸거나 고친 등록이라 바꾸지 않은 명령. atelier 를 실행하지 못할 때 막지 않을 수 있습니다. 새 형식을 원하면 이 등록을 지우고(Step 5 의 비활성화) 다시 실행합니다
-   - `elsewhere` — 다른 설정 파일에 있는 guard. 바꾸지 않았고, 같은 도구 호출에서 함께 실행됩니다
-   - `invalidTimeouts` — `timeout` 이 0 이하이거나 숫자가 아닌 guard. **Claude Code 가 `settingsPath` 의 파일 전체를 적용하지 않아서 그 파일의 guard 가 모두 동작하지 않습니다**(2.1.358 에서 확인). 권한 규칙과 다른 hook 도 같습니다. 고치지 않았으므로, 사용자가 그 항목의 `timeout` 을 지우거나 0보다 큰 숫자로 바꾸도록 안내합니다
+   - `elsewhere` — 다른 설정 파일에 있는 guard. 바꾸지 않았고, 같은 도구 호출에서 함께 실행됩니다. 예외로 `CLAUDE_CONFIG_DIR` 이 다른 폴더를 가리킬 때의 `~/.claude/settings.json` 은 이 변수 없이 연 Claude Code 에서만 실행됩니다. 남아 있는 등록을 알리고, 더 쓰지 않으면 편집기로 지우도록 안내합니다. `error` 가 있으면 읽지 못한 파일입니다
+   - `invalidTimeouts` — `PreToolUse` 와 `PermissionRequest` 에서 `timeout` 이 0 이하이거나 숫자가 아닌 hook. guard 가 아닌 hook 도 넣습니다. **Claude Code 가 `settingsPath` 의 파일 전체를 적용하지 않아서 그 파일의 guard 가 모두 동작하지 않습니다**(2.1.358 에서 확인). 권한 규칙과 다른 hook 도 같습니다. `command` 가 `null` 이면 명령을 실행하지 않는 종류(`prompt`, `http` 등)의 hook 입니다. 고치지 않았으므로, 사용자가 그 항목의 `timeout` 을 지우거나 0보다 큰 숫자로 바꾸도록 안내합니다
+   - stderr 의 `경고:` — 종료 코드는 0 입니다. 바꾸지 않은 문제이므로 경고에 나온 고치는 방법을 그대로 알립니다. 두 가지입니다: `invalidTimeouts` 와 같은 내용(파일마다 한 줄, 한 번만 알립니다), 그리고 등록에 적힌 `--default-branch` 가 이 저장소에서 감지한 기본 브랜치와 달라서 그 등록이 지금 기본 브랜치를 보호하지 않는다는 것. 개인 설정의 `--default-branch` 는 감지한 이름과 같아도 언제나 나옵니다. 이름이 다른 저장소의 기본 브랜치를 보호하지 않기 때문입니다
    - atelier 를 실행하지 못할 때의 동작과 끄는 방법 (§Guard 가 실행되지 않을 때)
 
    > 서브커맨드의 수행 순서·플래그 의미(warm-up·감지·마이그레이션·등록, `--scope`, `--dry-run`, 멱등성)는
@@ -115,6 +117,8 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/ensure-binary.sh"
 
 ```
 1. atelier git hook list --project-dir "$HOME" 으로 현재 등록 현황 조회 (없으면 skip)
+   stderr 에 "경고:" 가 나오면 지금 쓰는 설정이 아니므로 바꾸지 않는다. 경고를 그대로 알리고
+   옛 경로의 항목은 편집기로 경고에 나온 파일에서 고치도록 안내한 뒤 이 Step 을 끝낸다
 2. 출력의 모든 command 문자열 순회, 다음 정규식에 매칭되는 entry 수집:
      .*/plugins/(github-autopilot|coding-style)/hooks/(<file>)\.sh
      .*/plugins/git-utils/scripts/(default-branch-guard.*)\.sh
@@ -185,6 +189,8 @@ alias git-utils='atelier git'
      - PR Guard → 등록이 있으면 `atelier git setup guard --project-dir "${CLAUDE_PROJECT_DIR:-.}" --scope <user|project> --existing-only` 로 새 형식으로 바꿉니다. 없으면 먼저 `atelier git hook register PreToolUse "Bash" 'atelier git guard pr' --timeout=10 [--project-dir "$HOME"]` 로 등록한 뒤 같은 명령을 실행합니다.
 5. **결과 출력**: 제거/갱신된 settings 경로와 항목을 안내하고, 재활성화는 모듈 설치(Step 1)로 가능함을 알립니다.
 
+> `CLAUDE_CONFIG_DIR` 을 쓰는 사용자의 개인 설정은 이 모드의 `hook` 명령으로 볼 수도 바꿀 수도 없습니다. `~/.claude/settings.json` 이 나와도 지금 쓰는 설정이 아닙니다. 이때 `hook` 명령은 stderr 에 `경고:` 로 다룬 파일과 Claude Code 가 읽는 파일을 알립니다. 경고가 나오면 그 결과로 활성 hook 을 판별하지 않고, 편집기로 그 폴더의 `settings.json` 의 `hooks.PreToolUse` 를 고치도록 안내합니다.
+
 > unregister 의 command 인자는 **list 에서 발견된 문자열 그대로** 사용합니다 (legacy `pr-guard` 설치분 포함 — 추측으로 새 형식을 만들지 않음).
 
 ## Guard 가 실행되지 않을 때
@@ -213,7 +219,7 @@ alias git-utils='atelier git'
 **CLI 문제로 막혔을 때 푸는 방법** — Claude 도 편집과 Bash 가 막혀 스스로 풀지 못합니다. Claude 밖에서 합니다:
 
 1. 터미널에서 CLI 를 다시 설치하고 `~/.local/bin/atelier --version` 이 버전을 출력하는지 봅니다.
-2. 바로 끄려면 편집기로 설정 파일의 `hooks.PreToolUse` 에서 `atelier git guard` 가 든 항목을 지웁니다. 파일은 개인 설정이면 `~/.claude/settings.json`, 프로젝트 설정이면 그 저장소의 `.claude/settings.json` 입니다.
+2. 바로 끄려면 편집기로 설정 파일의 `hooks.PreToolUse` 에서 `atelier git guard` 가 든 항목을 지웁니다. 파일은 개인 설정이면 `~/.claude/settings.json`(`CLAUDE_CONFIG_DIR` 을 쓰면 그 폴더의 `settings.json`), 프로젝트 설정이면 그 저장소의 `.claude/settings.json` 입니다.
 
 시간 초과로 막히면 Claude Code 의 메시지만 나오고 위 방법은 나오지 않습니다.
 
@@ -221,8 +227,11 @@ alias git-utils='atelier git'
 
 - **Claude Code 2.1.295 미만은 시간 초과를 막지 못합니다.** `onFailure` 설정을 모르기 때문입니다. 다른 실패는 막습니다.
 - **다른 프로젝트의 옛 등록은 그대로입니다.** 현재 프로젝트와 개인 설정만 봅니다. 프로젝트마다 `/atelier:update` 를 실행합니다.
+- **하위 폴더에서 Claude Code 를 여는 사용자는 프로젝트 설정에 새로 등록할 수 없습니다.** Claude Code 는 프로젝트 설정을 연 폴더의 `.claude/settings.json` 에서 읽으므로, 저장소의 최상위에 등록한 guard 는 하위 폴더에서 연 세션에 적용되지 않습니다. 개인 설정에 등록합니다.
+- **이미 등록한 `--default-branch` 는 바꾸지 않습니다.** 사용자가 정한 값과 atelier 가 넣은 값을 명령만 보고 구분할 수 없기 때문입니다. 저장소의 기본 브랜치 이름이 바뀌면 옛 값이 남아 새 기본 브랜치를 보호하지 않습니다. `setup guard` 와 `/atelier:update` 가 경고하고, 값은 편집기로 고칩니다. 개인 설정에 있는 값은 모든 저장소에 쓰이므로 언제나 알리고, 지우면 저장소마다 기본 브랜치를 찾습니다.
 - **`HOME` 이 다른 환경**(devcontainer, 클라우드 세션 등)에는 그 환경의 `~/.local/bin/atelier` 가 필요합니다. 없으면 프로젝트 설정은 경고하고 진행하고, 개인 설정을 그 환경에 복사했으면 막습니다.
-- **`CLAUDE_CONFIG_DIR` 을 쓰면** `--scope user` 등록이 적용되지 않습니다. setup 은 `~/.claude/settings.json` 에 쓰지만 Claude Code 는 그 폴더의 `settings.json` 을 읽습니다.
+- **`CLAUDE_CONFIG_DIR` 을 쓰면** `setup guard --scope user` 는 그 폴더의 `settings.json` 에 등록합니다. `~/.claude/settings.json` 에 남은 등록은 옮기거나 지우지 않고 `elsewhere` 로 알립니다.
+  - `hook register`·`hook unregister`·`hook list` 는 이 변수를 따르지 않습니다. `--project-dir "$HOME"` 을 넘기면 `~/.claude/settings.json` 만 봅니다. 그래서 개인 설정의 guard 끄기, PR Guard 등록, 되돌리기, Step 3 의 옛 경로 정리는 편집기로 그 폴더의 `settings.json` 을 고쳐야 합니다. PR Guard 를 직접 등록한 뒤 새 형식으로 바꾸는 `setup guard --scope user --existing-only` 는 이 변수를 따릅니다.
 
 ## 되돌리기
 
@@ -235,7 +244,7 @@ EOF
 )" --timeout <n> --on-failure <continue|block> --project-dir "$HOME"
 ```
 
-`if`·`statusMessage` 처럼 이 명령으로 줄 수 없는 값이 `before` 에 있으면, 편집기로 설정 파일의 항목을 `before` 로 바꾸도록 안내합니다.
+`if`·`statusMessage` 처럼 이 명령으로 줄 수 없는 값이 `before` 에 있거나 `CLAUDE_CONFIG_DIR` 을 쓰는 사용자의 개인 설정이면, 편집기로 설정 파일의 항목을 `before` 로 바꾸도록 안내합니다.
 
 ## 에러 처리
 
@@ -243,11 +252,18 @@ EOF
 - guard 를 등록하지 않고 exit 1 로 끝납니다. 등록하면 모든 편집이 막히기 때문입니다. Step 0 을 다시 실행하도록 안내합니다
 - 오류에 `HOME` 이 나오면 환경 변수 `HOME` 이 없거나 절대 경로가 아닌 것입니다. 아무것도 실행하지 않고 끝났습니다. `HOME` 을 바로잡고 다시 실행하도록 안내합니다
 
+**저장소의 하위 폴더에서 `--scope project` 로 실행한 경우** (`Error: ...` 에 "최상위 폴더가 아니라서" 가 나옴):
+- 아무것도 바꾸지 않고 exit 1 로 끝납니다. Step 2a 의 3번에 적은 두 방법을 알립니다. 사용자가 고르기 전에 다른 폴더나 범위로 등록하지 않습니다
+- 그 폴더에 이미 있는 등록은 같은 명령에 `--existing-only` 를 더해 고칩니다
+
+**`CLAUDE_CONFIG_DIR` 이 절대 경로가 아닌 경우** (`--scope user`, `Error: ...` 에 `CLAUDE_CONFIG_DIR` 이 나옴):
+- 아무것도 바꾸지 않고 exit 1 로 끝납니다. 절대 경로로 정하고 다시 실행하도록 안내합니다
+
 **ensure-binary 실패 (cargo 미설치 등):**
 - 이후 Step 을 중단하고 Rust toolchain 설치를 안내합니다 (`rustup`)
 
 **기본 브랜치 감지 실패 (remote 미설정):**
-- `atelier git setup guard` 가 `--default-branch` 없이 guard 를 등록하고 `"defaultBranch": null` 로 보고합니다. 프로젝트 설정에 이미 박힌 값은 유지합니다.
+- `atelier git setup guard` 가 `--default-branch` 없이 guard 를 등록하고 `"defaultBranch": null` 로 보고합니다. 이미 등록한 값은 그대로 두고, 감지하지 못했으므로 그 값이 맞는지는 알리지 않습니다.
   실패가 아니므로 setup 은 계속 진행합니다 — 비표준 기본 브랜치 repo 에서는 보호가 제한될 수 있음을 안내합니다
 
 **settings.json 이 깨진 JSON 인 경우:**
@@ -293,7 +309,8 @@ EOF
 ```
 
 - 새 명령은 길어서 줄였습니다. 실제 출력에는 전체가 나옵니다.
-- user scope 는 `"defaultBranch": null` 이고 `commands` 에 `--default-branch` 가 붙지 않습니다.
+- `defaultBranch` 는 새 등록에 넣는 감지값입니다. 이미 있던 등록의 값은 바꾸지 않아 `commands` 와 다를 수 있습니다.
+- user scope 는 `"defaultBranch": null` 이고 새 등록에 `--default-branch` 가 붙지 않습니다.
 - `before` 가 `null` 이면 새로 등록한 것이고, `after` 가 `null` 이면 겹치는 등록을 지운 것입니다. `changes` 가 비어 있으면 바뀐 것이 없습니다.
 
 **PR Guard 등 개별 hook 등록 (`hook register`):**

@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "atelier"
-version = "0.68.1"
+version = "1.0.0-rc.1"
 dependencies = [
  "assert_cmd",
  "clap",
