@@ -3,7 +3,7 @@ use super::hints::hint;
 use super::job::JobChecks;
 use super::output::{guarded, hide_panic_messages, Output};
 use super::round::{conclude, tell_round_error, tell_saved, tell_verdict, unfinished};
-use super::session::{code_of, Session};
+use super::session::{failure_of, Session};
 use super::wake::RunCall;
 use crate::check::core::engine::{AckResult, BaselineMark, Exit, MarkedUnit, Runner};
 use crate::check::core::rules::CheckRule;
@@ -21,7 +21,7 @@ use std::io;
     name = "check",
     version,
     about = "Find work without an AI agent (exit 0: work waits, 1: no change, 2 or more: failure)",
-    after_help = "Limits:\n  A GitHub repo with more than 1000 open issues is not supported in 1.0. It fails with too_many_issues, and the other repos are still checked.\n\nRemoving a repo from the settings:\n  Finish its waiting items first: the next run or baseline drops its records. After you add it back, `baseline` marks every open issue as seen, so look at those yourself.",
+    after_help = "Limits:\n  A GitHub repo with more than 1000 open issues is not supported in 1.0. It fails with too_many_issues, and the other repos are still checked.\n\nUnknown checks:\n  When the settings name a check that this version does not know, `run` skips it and ends with 3 where it would end with 1.\n\nRemoving a repo from the settings:\n  Finish its waiting items first: the next run or baseline drops its records. After you add it back, `baseline` marks every open issue as seen, so look at those yourself.",
     arg_required_else_help = true
 )]
 struct Cli {
@@ -36,7 +36,8 @@ enum Commands {
         /// intake or health
         job: String,
         /// On failure, exit 0 to wake the agent, at most once in 50 minutes
-        /// for the same exit code
+        /// for the same job and exit code. A later version may change the 50
+        /// minutes
         #[arg(long)]
         wake_on_failure: bool,
     },
@@ -132,7 +133,7 @@ where
         guarded(
             &mut io::stdout().lock(),
             &mut io::stderr().lock(),
-            |output| call.settle(exit, output),
+            |output| call.settle(exit, std::env::var_os("HOME"), &SystemClock, output),
         )
     });
     settled.unwrap_or(exit).code().into()
@@ -208,7 +209,8 @@ fn preview(session: &Session, output: &mut Output) -> Exit {
     let mut answer = String::new();
     for unit in session.units() {
         let pending = preview.pending_facts(&unit.scope);
-        let failed = code_of(failures, &unit).map(|code| format!(", 실패 {code}"));
+        let failed = failure_of(failures, &unit);
+        let failed = failed.map(|failure| format!(", 실패 {}", failure.code));
         answer += &format!(
             "{}: 대기 {}건{}\n",
             unit.label(),
@@ -235,9 +237,9 @@ fn describe(session: &Session, facts: &Map<String, Value>) -> Option<String> {
     }
     let (job, code) = (Job::parse(text("job")?)?, text("code")?);
     let unit = text("failed_unit");
-    let failed = match (text("rule"), unit) {
-        (Some(rule), Some(unit)) => format!("{rule} {unit}"),
-        (None, Some(check)) => format!("{} {}", job.name(), show_check(check)),
+    let failed = match (text("rule"), unit, text("check")) {
+        (Some(rule), Some(unit), _) => format!("{rule} {unit}"),
+        (None, _, Some(check)) => format!("{} {}", job.name(), show_check(check)),
         _ => job.name().to_string(),
     };
     let hint = match (text("rule"), unit) {
@@ -285,7 +287,8 @@ fn baseline(session: &Session, output: &mut Output) -> Exit {
                 continue;
             }
             Err(failure) => {
-                session.tell_failure(&unit, &failure.code, output);
+                let gh = failure.program.as_ref();
+                session.tell_failure(&unit, failure.code.name(), gh, output);
                 exit = Exit::FAILED;
                 continue;
             }

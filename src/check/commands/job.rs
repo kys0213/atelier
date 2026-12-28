@@ -1,3 +1,4 @@
+use super::hints::Lack;
 use crate::check::core::engine::ScopeId;
 use crate::check::core::rules::health_check::{HealthCheck, WatchedJob, WatchedUnit};
 use crate::check::core::rules::new_issue::NewIssue;
@@ -19,8 +20,8 @@ pub struct JobChecks {
     pub ledger: Document,
     pub rules: Vec<Box<dyn CheckRule>>,
     pub skipped_checks: SkippedChecks,
-    /// Jobs with known checks and nothing to look at.
-    pub jobs_without_units: Vec<Job>,
+    /// Jobs whose commands end before they open the ledger.
+    pub lacking: Vec<(Job, Lack)>,
     /// Entries of the settings that this version skips.
     pub warnings: Vec<String>,
 }
@@ -60,16 +61,20 @@ impl JobChecks {
                 Key::Checks(job).name()
             )));
         }
-        let without_units = |job: &Job| {
-            let rules = settings.rules(*job);
-            !rules.is_empty() && rules.iter().all(|rule| settings.units(*rule).is_empty())
-        };
+        let lacking = Job::ALL.into_iter().filter_map(|job| {
+            let rules = settings.rules(job);
+            if rules.is_empty() {
+                return Some((job, Lack::KnownCheck));
+            }
+            let nothing = rules.iter().all(|rule| settings.units(*rule).is_empty());
+            nothing.then_some((job, Lack::Repo))
+        });
         Ok(JobChecks {
             job,
             ledger: ledger(&home, job),
             rules,
             skipped_checks: settings.skipped_checks(job),
-            jobs_without_units: Job::ALL.into_iter().filter(without_units).collect(),
+            lacking: lacking.collect(),
             warnings: settings.warnings().to_vec(),
         })
     }

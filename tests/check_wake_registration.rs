@@ -84,6 +84,8 @@ fn in_each_shell(test: impl Fn(&'static str)) {
         if Path::new(shell).exists() {
             test(shell);
         } else {
+            let in_ci = std::env::var_os("CI").is_some_and(|value| !value.is_empty());
+            assert!(!in_ci, "no {shell}");
             // Unlike `eprintln!`, this is shown for a test that passes.
             let _ = writeln!(std::io::stderr(), "skipped: no {shell}");
         }

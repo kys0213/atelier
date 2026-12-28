@@ -1,4 +1,4 @@
-use atelier::shared::text::{cut, escape_json, escape_unprintable, is_unprintable};
+use atelier::shared::text::{cut, escape_json, escape_unprintable, is_unprintable, without_value};
 use regex::Regex;
 
 #[test]
@@ -33,4 +33,37 @@ fn text_is_cut_by_characters() {
     assert_eq!(cut("가나다", 2), Some("가나"));
     assert_eq!(cut("👩\u{200d}👧", 2), Some("👩\u{200d}"));
     assert_eq!(cut("", 0), None);
+}
+
+#[test]
+fn an_error_of_serde_loses_only_the_value_it_did_not_expect() {
+    let number_as_key = "invalid value: expected key to be a number in quotes";
+    for (message, kept) in [
+        (
+            r#"invalid type: string "a, expected b", expected a map at line 1 column 9"#,
+            "invalid type, expected a map at line 1 column 9",
+        ),
+        (
+            "invalid value: integer `-7`, expected u32",
+            "invalid value, expected u32",
+        ),
+        (
+            "`open`: unknown variant `x`, expected `a` or `b`",
+            "`open`: unknown variant, expected `a` or `b`",
+        ),
+        ("invalid type: a text without an end", "invalid type"),
+        (number_as_key, number_as_key),
+        (
+            &format!("invalid type: string \"{number_as_key}\", expected u64"),
+            "invalid type, expected u64",
+        ),
+        (&format!("{number_as_key} a text"), "invalid value"),
+        ("missing field `state`", "missing field `state`"),
+        (
+            "EOF while parsing a value at line 1 column 1",
+            "EOF while parsing a value at line 1 column 1",
+        ),
+    ] {
+        assert_eq!(without_value(message), kept);
+    }
 }

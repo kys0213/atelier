@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use atelier::check::core::engine::{
-    Class, Failure, Found, Ledger, Outcome, Scan, ScopeId, Ticket, Verdict,
+    Code, Failure, Found, Ledger, Outcome, Scan, ScopeId, Ticket, Verdict,
 };
 use atelier::config::core::checks::Rule;
 use serde_json::{json, Map, Value};
@@ -50,18 +50,12 @@ pub fn complete(keys: &[&str]) -> Outcome {
     })
 }
 
-pub fn failed(code: &str, class: Class) -> Outcome {
-    Outcome::Failed(Failure {
-        code: code.to_string(),
-        class,
-    })
+pub fn failed(code: &str) -> Outcome {
+    Outcome::Failed(Failure::new(Code::parse(code).unwrap()))
 }
 
 pub fn not_tried() -> Outcome {
-    Outcome::NotTried(Failure {
-        code: "budget_exhausted".to_string(),
-        class: Class::Transient,
-    })
+    Outcome::NotTried(Failure::new(Code::BudgetExhausted))
 }
 
 pub fn commit(ledger: &mut Ledger, ticket: &Ticket, outcome: Outcome, now: u64) -> Verdict {

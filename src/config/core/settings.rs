@@ -1,4 +1,4 @@
-use crate::config::core::checks::{is_unknown, rules_of, Rule, SkippedChecks};
+use crate::config::core::checks::{is_unknown, known_checks, rules_of, Rule, SkippedChecks};
 use crate::config::core::key::{Job, Key};
 use serde_json::{Map, Value};
 use std::fmt;
@@ -273,7 +273,10 @@ fn assign(document: &mut Map<String, Value>, key: Key, values: &[String]) -> Res
     key.validate(values).map_err(bad_value)?;
     if matches!(key, Key::Checks(_)) {
         if let Some(unknown) = values.iter().find(|check| is_unknown(check)) {
-            return Err(bad_value(format!("{unknown:?}: 모르는 점검입니다")));
+            return Err(bad_value(format!(
+                "{unknown:?}: 모르는 점검입니다. {}",
+                known_checks()
+            )));
         }
     }
     let value = match values {

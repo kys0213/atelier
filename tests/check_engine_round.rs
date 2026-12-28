@@ -3,7 +3,7 @@ mod check_engine_mocks;
 use atelier::check::commands::output::{guarded, Output};
 use atelier::check::commands::round::{conclude, tell_round_error};
 use atelier::check::core::engine::{
-    BaselineMark, Class, Exit, Failure, Ledger, Round, RoundError, Runner, Scan, Verdict,
+    BaselineMark, Code, Exit, Failure, Ledger, Round, RoundError, Runner, Scan, Verdict,
 };
 use atelier::check::core::rules::{CheckRule, ScanContext, Seen};
 use atelier::config::core::checks::Rule;
@@ -123,17 +123,11 @@ fn holds(keys: &[&str]) -> Result<Scan, Failure> {
 }
 
 fn broken() -> Result<Scan, Failure> {
-    Err(Failure {
-        code: "auth".to_string(),
-        class: Class::Fix,
-    })
+    Err(Failure::new(Code::Auth))
 }
 
 fn failure(code: &str) -> Failure {
-    Failure {
-        code: code.to_string(),
-        class: Class::Transient,
-    }
+    Failure::new(Code::parse(code).unwrap())
 }
 
 struct Fixture {
@@ -314,7 +308,7 @@ fn a_failure_is_recorded_with_the_class_of_its_code() {
         ("unknown", "fix"),
     ] {
         let fx = Fixture::new();
-        fx.run(&FakeRule::new(&[APP], |_, _| Err(Failure::new(code))));
+        fx.run(&FakeRule::new(&[APP], |_, _| Err(failure(code))));
         assert_eq!(at(&fx.json(), APP)["fail"]["class"], class, "{code}");
     }
 }
@@ -800,7 +794,7 @@ fn a_panic_in_a_baseline_fails_its_unit_and_marks_the_others() {
     });
     let marked = fx.runner(&[&rule]).baseline().result.unwrap();
     let failure = marked[0].result.as_ref().unwrap_err();
-    assert_eq!(failure.code, "internal_error");
+    assert_eq!(failure.code, Code::InternalError);
     assert!(marked[1].result.is_ok());
     let document = fx.json();
     assert_eq!(at(&document, APP)["baseline"], Value::Null);
@@ -929,7 +923,7 @@ fn a_baseline_is_not_locked_while_it_reads_and_stops_when_the_time_ends() {
         .iter()
         .map(|unit| match &unit.result {
             Ok((mark, _)) => format!("{mark:?}"),
-            Err(failure) => failure.code.clone(),
+            Err(failure) => failure.code.name().to_string(),
         })
         .collect();
     assert_eq!(results, ["Marked", "budget_exhausted"]);
@@ -982,10 +976,7 @@ fn a_baseline_whose_ledger_disappears_writes_nothing() {
         let ledger = fs::read(fx.ledger.path()).unwrap();
         let removing = marking(&[APP, OTHER], |_| {
             fs::remove_file(fx.ledger.path()).unwrap();
-            let failure = || Failure {
-                code: "auth".to_string(),
-                class: Class::Fix,
-            };
+            let failure = || Failure::new(Code::Auth);
             reads.then_some(None).ok_or_else(failure)
         });
         let error = fx.runner(&[&removing]).baseline().result.unwrap_err();

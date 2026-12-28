@@ -1,6 +1,7 @@
 //! Files under `~/.atelier` with private permissions: JSON documents, replaced
 //! atomically with a lock held across each read-change-write, and stamps.
 
+use crate::shared::text::without_value;
 use serde::de::{Deserialize, Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -272,7 +273,7 @@ impl Document {
         if content.is_empty() {
             return Err(Unusable::Empty);
         }
-        let corrupt = |e: serde_json::Error| Unusable::Corrupt(e.to_string());
+        let corrupt = |e: serde_json::Error| Unusable::Corrupt(without_value(&e.to_string()));
         let document: Map<String, Value> = serde_json::from_slice(content).map_err(corrupt)?;
         check_unique_keys(content)
             .map_err(|e| Unusable::Corrupt(format!("{e}. 하나만 남기세요")))?;

@@ -148,30 +148,30 @@ fn due_names_the_checks_that_its_job_skips() {
     let many: Vec<&str> = many.iter().map(String::as_str).collect();
     let (whole, longer) = ("가".repeat(100), "가".repeat(101));
     let cases: [(&[&str], Value); 7] = [
-        (&[], json!({"total": 0, "names": [], "truncated": false})),
+        (&[], json!({"total": 0, "names": [], "is_truncated": false})),
         (
             &[LATER, "b", LATER],
-            json!({"total": 2, "names": [LATER, "b"], "truncated": false}),
+            json!({"total": 2, "names": [LATER, "b"], "is_truncated": false}),
         ),
         (
             &many[..20],
-            json!({"total": 20, "names": &many[..20], "truncated": false}),
+            json!({"total": 20, "names": &many[..20], "is_truncated": false}),
         ),
         (
             &many,
-            json!({"total": 21, "names": &many[..20], "truncated": true}),
+            json!({"total": 21, "names": &many[..20], "is_truncated": true}),
         ),
         (
             &[&whole],
-            json!({"total": 1, "names": [whole], "truncated": false}),
+            json!({"total": 1, "names": [whole], "is_truncated": false}),
         ),
         (
             &[&longer],
-            json!({"total": 1, "names": [whole], "truncated": true}),
+            json!({"total": 1, "names": [whole], "is_truncated": true}),
         ),
         (
             &["a\u{3164}\n\u{1b}"],
-            json!({"total": 1, "names": ["a\u{3164}\n\u{1b}"], "truncated": false}),
+            json!({"total": 1, "names": ["a\u{3164}\n\u{1b}"], "is_truncated": false}),
         ),
     ];
     let home = Home::watching(&[APP]);
@@ -182,10 +182,10 @@ fn due_names_the_checks_that_its_job_skips() {
     let printed = home.run(&["due", "intake"]).stdout;
     assert!(printed.contains(r#""a\u3164\n\u001b""#), "{printed}");
 
-    let empty = json!({"total": 0, "names": [], "truncated": false});
+    let empty = json!({"total": 0, "names": [], "is_truncated": false});
     assert_eq!(due(&home, "health")["skipped_checks"], empty);
     home.configure(config("health", &["health", LATER]));
-    let own = json!({"total": 1, "names": [LATER], "truncated": false});
+    let own = json!({"total": 1, "names": [LATER], "is_truncated": false});
     assert_eq!(due(&home, "health")["skipped_checks"], own);
 }
 
@@ -249,7 +249,7 @@ fn health_hands_out_the_unknown_check_of_another_job() {
     assert!(since > PAST);
     assert_eq!(
         facts.to_string(),
-        json!({"job": "intake", "rule": null, "failed_unit": LATER, "code": "check_unknown",
+        json!({"job": "intake", "rule": null, "failed_unit": null, "check": LATER, "code": "check_unknown",
                "class": "fix", "since": since, "days": 0})
         .to_string()
     );
@@ -311,6 +311,33 @@ fn a_known_reason_does_not_hide_the_next_one() {
     assert_eq!(home.code(&WAKE), 3);
     home.configure("{");
     assert_eq!((home.code(&WAKE), home.code(&WAKE)), (0, 3));
+}
+
+#[test]
+fn a_known_reason_forgets_the_alarm_before_it() {
+    let many: Vec<String> = (0..21).map(|index| format!("later.{index}")).collect();
+    let mut checks = vec!["health"];
+    checks.extend(many.iter().map(String::as_str));
+    let home = with_checks("health", &checks);
+    assert_eq!(home.code(&WAKE), 0);
+    assert_eq!(close_all(&home, "health"), 20);
+    assert_eq!((home.code(&WAKE), home.code(&WAKE)), (0, 3));
+    home.configure(config("health", &checks[..21]));
+    assert_eq!(home.code(&WAKE), 3);
+    home.configure("{");
+    assert_eq!(home.code(&WAKE), 0);
+}
+
+#[test]
+fn a_misspelled_check_is_told_with_the_known_names() {
+    let home = with_checks("intake", &["New"]);
+    let known = "이 버전이 아는 점검: new, new.issue, health, health.check";
+    for args in [["run", "intake"], ["run", "health"], ["preview", "health"]] {
+        let told = home.run(&args);
+        let told = told.stdout + &told.stderr;
+        assert!(told.contains(known), "{told}");
+        assert!(told.contains("atelier를 업데이트하세요"), "{told}");
+    }
 }
 
 #[test]
