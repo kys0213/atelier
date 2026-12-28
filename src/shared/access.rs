@@ -7,6 +7,8 @@ use std::path::Path;
 pub enum Access {
     Exists,
     Read,
+    /// Writes to a file, or adds and removes what is in a folder.
+    Write,
     /// Runs a file, or reaches what is in a folder.
     Execute,
 }
@@ -16,6 +18,7 @@ pub fn check_access(path: &Path, access: Access) -> Result<()> {
     let mode = match access {
         Access::Exists => libc::F_OK,
         Access::Read => libc::R_OK,
+        Access::Write => libc::W_OK,
         Access::Execute => libc::X_OK,
     };
     let path = CString::new(path.as_os_str().as_bytes())?;

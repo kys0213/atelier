@@ -5,6 +5,7 @@
 
 use crate::code_style::core::obstacle::{Obstacle, Wanted};
 use crate::drift::core::artifact::{ArtifactFs, RealArtifactFs};
+use crate::shared::access::{check_access, Access};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -34,6 +35,9 @@ pub trait RuleTreeFs: ArtifactFs {
     fn link_target(&self, path: &str) -> Option<String>;
     /// `path` with every symbolic link on it followed.
     fn real_path(&self, path: &str) -> Result<PathBuf, String>;
+    /// Whether the file at `path` can be written, or for a folder whether
+    /// files can be added and removed there. Writes nothing to find out.
+    fn check_writable(&self, path: &str) -> std::io::Result<()>;
 }
 
 impl RuleTreeFs for RealArtifactFs {
@@ -113,5 +117,9 @@ impl RuleTreeFs for RealArtifactFs {
 
     fn real_path(&self, path: &str) -> Result<PathBuf, String> {
         std::fs::canonicalize(path).map_err(|e| format!("{path}: {e}"))
+    }
+
+    fn check_writable(&self, path: &str) -> std::io::Result<()> {
+        check_access(Path::new(path), Access::Write)
     }
 }

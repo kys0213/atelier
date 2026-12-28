@@ -1523,6 +1523,143 @@ fn a_rule_behind_a_link_is_updated_there_and_uninstalled_here() {
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), updated);
 }
 
+/// Takes the permission to write away until it is dropped.
+struct ReadOnly {
+    path: String,
+    usual: std::fs::Permissions,
+}
+
+impl ReadOnly {
+    fn new(path: String) -> Self {
+        let usual = std::fs::metadata(&path).unwrap().permissions();
+        let mut without = usual.clone();
+        without.set_readonly(true);
+        std::fs::set_permissions(&path, without).unwrap();
+        ReadOnly { path, usual }
+    }
+
+    fn stops_nobody(&self) -> bool {
+        let path = Path::new(&self.path);
+        let is_writable = if path.is_dir() {
+            std::fs::write(path.join("probe"), "").is_ok()
+        } else {
+            std::fs::OpenOptions::new().append(true).open(path).is_ok()
+        };
+        if is_writable {
+            eprintln!("skipped: permissions do not stop root");
+        }
+        is_writable
+    }
+}
+
+impl Drop for ReadOnly {
+    fn drop(&mut self) {
+        let _ = std::fs::set_permissions(&self.path, self.usual.clone());
+    }
+}
+
+fn link_the_record(fx: &Fixture) {
+    let record = record_of(fx);
+    std::fs::rename(&record, fx.at("outside/record.json")).unwrap();
+    link(&fx.at("outside/record.json"), &record);
+}
+
+const ONE: &[&str] = &["--lang", "go"];
+const APP: &[&str] = &["--app", "cli"];
+const LAST: &[&str] = &["--lang", "go", "--lang", "rust"];
+
+#[test]
+fn uninstall_changes_nothing_when_it_cannot_write_everything() {
+    let kept_out: Change = |fx| {
+        swap_for_link(fx, &go_folder(fx), &fx.at("outside/go"));
+        put_kept_at(fx, &fx.at("outside/go"));
+    };
+    let without_record: Change = |fx| std::fs::remove_file(record_of(fx)).unwrap();
+    let as_it_is: Change = |_| {};
+    let record = &format!("{INSTALL_DIR}/installed.json");
+    let folder = |group: &str| format!("{INSTALL_DIR}/{group}");
+    let mut wrong = Vec::new();
+    for (prepare, denied, named, calls) in [
+        (as_it_is, record.as_str(), record.as_str(), &[ONE, APP][..]),
+        (link_the_record, "outside/record.json", record, &[ONE, APP]),
+        (as_it_is, &folder("go"), &folder("go"), &[ONE, LAST]),
+        (as_it_is, &folder("rust"), &folder("rust"), &[LAST]),
+        (as_it_is, &folder("base"), &folder("base"), &[LAST]),
+        (as_it_is, &folder("cli"), &folder("cli"), &[APP, LAST]),
+        (as_it_is, INSTALL_DIR, INSTALL_DIR, &[LAST]),
+        (kept_out, INSTALL_DIR, INSTALL_DIR, &[ONE, LAST]),
+        (without_record, INSTALL_DIR, INSTALL_DIR, &[ONE, APP]),
+    ] {
+        for args in calls {
+            let fx = with_two_languages();
+            prepare(&fx);
+            let read_only = ReadOnly::new(fx.at(denied));
+            if read_only.stops_nobody() {
+                return;
+            }
+            let before = tree(fx.tmp.path());
+
+            let stopped = fx.cmd("uninstall", &[]).args(*args).output().unwrap();
+
+            let stderr = String::from_utf8(stopped.stderr.clone()).unwrap();
+            let expected = format!("Error: cannot write to {}", fx.at(named));
+            if stopped.status.code() != Some(2)
+                || !stopped.stdout.is_empty()
+                || !stderr.starts_with(&expected)
+                || !stderr.contains(&fx.at(denied))
+                || !stderr.contains(", so nothing was changed: ")
+                || stderr.lines().count() != 1
+                || tree(fx.tmp.path()) != before
+            {
+                wrong.push(format!("{denied} {args:?}: {stopped:?}"));
+                continue;
+            }
+            drop(read_only);
+            fx.cmd("uninstall", &[]).args(*args).assert().success();
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn uninstall_needs_no_permission_for_what_it_does_not_write() {
+    let kept_out: Change = |fx| {
+        swap_for_link(fx, &go_folder(fx), &fx.at("outside/go"));
+        put_kept_at(fx, &fx.at("outside/go"));
+    };
+    let without_record: Change = |fx| std::fs::remove_file(record_of(fx)).unwrap();
+    let without_rules: Change = |fx| {
+        for file in ["go-errors.md", "go-naming.md"] {
+            std::fs::remove_file(fx.copy("go", file)).unwrap();
+        }
+    };
+    let as_it_is: Change = |_| {};
+    let record = format!("{INSTALL_DIR}/installed.json");
+    let folder = |group: &str| format!("{INSTALL_DIR}/{group}");
+    for (prepare, denied, args) in [
+        (as_it_is, record.as_str(), LAST),
+        (link_the_record, "outside/record.json", LAST),
+        (as_it_is, INSTALL_DIR, ONE),
+        (as_it_is, INSTALL_DIR, APP),
+        (without_record, INSTALL_DIR, LAST),
+        (as_it_is, &folder("rust"), ONE),
+        (as_it_is, &folder("base"), ONE),
+        (as_it_is, &folder("go/go-errors.md"), ONE),
+        (kept_out, "outside/go", ONE),
+        (without_rules, &folder("go"), ONE),
+    ] {
+        let fx = with_two_languages();
+        prepare(&fx);
+        let read_only = ReadOnly::new(fx.at(denied));
+        if read_only.stops_nobody() {
+            return;
+        }
+        let output = fx.cmd("uninstall", &[]).args(args).output().unwrap();
+        let case = format!("{denied} {args:?}: {output:?}");
+        assert_eq!(output.status.code(), Some(0), "{case}");
+    }
+}
+
 #[test]
 fn apps_stay_apps_when_the_unreadable_record_is_removed() {
     for (sub, args) in [

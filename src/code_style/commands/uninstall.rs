@@ -58,13 +58,42 @@ pub fn run(
     for group in &removed {
         record.remove(group);
     }
-    let report = apply(deps, ws.removals(&removed)?)?;
+    let removals = ws.removals(&removed)?;
+    let mut written: BTreeSet<&str> = removals
+        .iter()
+        .filter_map(|removal| Some(removal.copy.rsplit_once('/')?.0))
+        .collect();
+    let (install_root, record_path) = (paths.install_root(), paths.record_path());
+    match (&ws.record, leaves_no_language) {
+        (Some(_), false) => written.insert(&record_path),
+        (Some(_), true) | (None, false) => written.insert(&install_root),
+        (None, true) => false,
+    };
+    for path in written {
+        require_writable(deps, path)?;
+    }
+    let report = apply(deps, removals)?;
     if leaves_no_language {
         ws.remove_record()?;
     } else {
         ws.save_record(&record)?;
     }
     Ok(report)
+}
+
+fn require_writable(deps: &CodeStyleDeps, path: &str) -> Result<(), String> {
+    let Err(error) = deps.fs.check_writable(path) else {
+        return Ok(());
+    };
+    let link = match deps.fs.link_target(path) {
+        Some(target) => format!(" (a symbolic link to {})", escape_unprintable(&target)),
+        None => String::new(),
+    };
+    Err(format!(
+        "cannot write to {}{link}, so nothing was changed: {error}. \
+         Make it writable, then re-run.",
+        escape_unprintable(path)
+    ))
 }
 
 /// The command that installs what is left of the install without `selection`.

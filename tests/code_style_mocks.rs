@@ -304,6 +304,10 @@ impl RuleTreeFs for MemFs {
     fn real_path(&self, path: &str) -> Result<PathBuf, String> {
         Ok(PathBuf::from(path))
     }
+
+    fn check_writable(&self, _path: &str) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 pub struct FixedClock;

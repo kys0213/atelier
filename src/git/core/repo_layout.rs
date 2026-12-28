@@ -310,6 +310,7 @@ fn denial(path: &Path, access: Access, user: u32) -> Denial {
     let owner_bit = match access {
         Access::Exists => 0,
         Access::Read => 0o400,
+        Access::Write => 0o200,
         Access::Execute => 0o100,
     };
     match std::fs::metadata(path) {
