@@ -69,7 +69,7 @@ macOS arm64 와 Linux x86_64 에서 `~/.local/bin/atelier` 에 설치해요. 브
    atelier ade plugin uninstall --orca
    ```
 
-   - **script 에서 실행할 때**: `--yes` 를 붙여요. 터미널이 아닌 곳에서 `--yes` 가 없으면 계획만 보여 주고, 아무것도 지우지 않은 채 0 으로 끝나요.
+   - **script 에서 실행할 때**: `--yes` 를 붙여요. 터미널이 아닌 곳에서 `--yes` 가 없으면 계획만 보여 주고, 아무것도 지우지 않은 채 1 로 끝나요. 지울 것이 없으면 0 이에요.
    - **Orca 를 이미 지웠을 때**: 이 명령은 `orca` 를 찾지 못해 1 로 끝나요. Orca 를 다시 쓰지 않으면 이 단계를 건너뛰어요. 다시 설치하면 이 자동화가 남아 있는지는 확인하지 못했으니, Orca 의 자동화 목록을 직접 보세요.
 
 2. guard 를 등록했으면 편집기로 `~/.claude/settings.json` 을 열어 `hooks.PreToolUse` 에서 `atelier git guard` 가 든 항목을 지워요. 프로젝트에 등록했으면 그 저장소의 `.claude/settings.json` 과 `.claude/settings.local.json` 에서도 지워요.
