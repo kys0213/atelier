@@ -331,12 +331,29 @@ fn rounds_that_die_after_a_recovery_are_a_new_failure() {
 #[test]
 fn a_failed_unit_is_told_when_waiting_does_not_help() {
     let half_hour = 30 * MINUTE;
+    let two_hours = 120 * MINUTE;
     let cases = [
         ("timeout", "transient", 1, DAY, None),
         ("timeout", "transient", 2, half_hour - 1, None),
         ("timeout", "transient", 2, half_hour, Some("transient")),
         ("network", "transient", 9, half_hour, Some("transient")),
-        ("budget_exhausted", "transient", 1, half_hour, None),
+        ("server_error", "transient", 2, half_hour, Some("transient")),
+        ("budget_exhausted", "transient", 1, DAY, None),
+        ("budget_exhausted", "transient", 12, two_hours - 1, None),
+        (
+            "budget_exhausted",
+            "transient",
+            12,
+            two_hours,
+            Some("transient"),
+        ),
+        (
+            "budget_exhausted",
+            "transient",
+            12,
+            two_hours + 1,
+            Some("transient"),
+        ),
         ("auth", "fix", 1, 0, Some("fix")),
         ("a_later_code", "transient", 1, DAY, None),
         ("a_later_code", "transient", 2, half_hour, Some("transient")),

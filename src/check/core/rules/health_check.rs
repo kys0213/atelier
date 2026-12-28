@@ -14,6 +14,8 @@ const MINUTE: u64 = 60;
 const DAY: u64 = 24 * 60 * MINUTE;
 const ROUND_LIMIT: u64 = 10 * MINUTE;
 const TRANSIENT_LIMIT: u64 = 30 * MINUTE;
+/// Repos that a round has no time for are read in the next ones.
+const OUT_OF_TIME_LIMIT: u64 = 120 * MINUTE;
 const TRANSIENT_ROUNDS: u64 = 2;
 const WAITING_LIMIT: u64 = 60 * MINUTE;
 const UNCLAIMED_ROUNDS: u64 = 3;
@@ -351,8 +353,11 @@ fn needs_help(unit: &FailingUnit, now: u64) -> bool {
     match unit.class {
         Class::Fix => true,
         Class::Transient => {
-            unit.consecutive >= TRANSIENT_ROUNDS
-                && now.saturating_sub(unit.since) >= TRANSIENT_LIMIT
+            let limit = match Code::parse(&unit.code) {
+                Some(Code::BudgetExhausted) => OUT_OF_TIME_LIMIT,
+                _ => TRANSIENT_LIMIT,
+            };
+            unit.consecutive >= TRANSIENT_ROUNDS && now.saturating_sub(unit.since) >= limit
         }
     }
 }
