@@ -1,4 +1,4 @@
-use crate::ade::commands::render::{copy, orca_error, stopped, turn_on, unready};
+use crate::ade::commands::render::{copy, make_again, orca_error, stopped, turn_on, unready};
 use crate::ade::commands::render_uninstall::changed;
 use crate::ade::core::facts::Files;
 use crate::ade::core::texts::texts;
@@ -81,7 +81,7 @@ fn job(found: &JobStatus, now: u64) -> Told {
     let state = match &found.state {
         State::Unknown => "켜짐을 확인하지 못함",
         State::NotRegistered => "등록되지 않음",
-        State::Gone(_) => "없음",
+        State::Gone(_) => "목록에 없음",
         State::Stopped(_) => "정하지 못함",
         State::Found { enabled: true, .. } => "켜짐",
         State::Found { enabled: false, .. } => "꺼짐",
@@ -146,8 +146,9 @@ fn job(found: &JobStatus, now: u64) -> Told {
         State::Unknown => {}
         State::NotRegistered => told.todo(format!("등록하세요: {INSTALL}")),
         State::Gone(id) => told.notice(format!(
-            "Orca에서 지운 자동화입니다 (ID {}). 다시 만들려면 `atelier ade plugin uninstall --orca` 뒤에 `{INSTALL}`를 실행하세요",
-            escape_unprintable(id)
+            "등록한 자동화가 Orca의 목록에 없습니다 (ID {}). {}",
+            escape_unprintable(id),
+            make_again()
         )),
         State::Stopped(stop) => told.todo(stopped(stop)),
         State::Found { id, notes, .. } => {

@@ -88,7 +88,7 @@ pub enum State {
     /// The settings, the record or Orca could not be read.
     Unknown,
     NotRegistered,
-    /// The user removed the one with this ID.
+    /// Orca does not list the registered one with this ID.
     Gone(String),
     Stopped(Stop),
     Found {

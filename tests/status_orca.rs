@@ -222,7 +222,12 @@ fn what_is_left_of_a_registration_has_a_next_step() {
             armed(INTAKE, &ours()),
             None,
             false,
-            vec!["Orca에서 지운", "uninstall --orca"],
+            vec![
+                "목록에 없음",
+                "Orca에서 지웠거나 Orca의 profile을 바꾼 것",
+                "등록한 profile에서 실행하세요",
+                "정말 지웠을 때만 `atelier ade plugin uninstall --orca`",
+            ],
         ),
     ];
     for (index, (record, automation, todo, parts)) in cases.into_iter().enumerate() {
@@ -573,7 +578,7 @@ fn work_that_waits_for_a_job_that_the_user_stopped_is_not_told() {
         .automations
         .borrow_mut()
         .retain(|automation| automation.id != "auto-intake");
-    let shown = assert_shows(&world, &["Orca에서 지운", "할 일 없음"]);
+    let shown = assert_shows(&world, &["목록에 없습니다", "할 일 없음"]);
     assert!(!shown.contains(UNCLAIMED), "{shown}");
 }
 
