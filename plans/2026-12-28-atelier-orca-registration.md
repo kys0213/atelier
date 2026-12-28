@@ -95,10 +95,10 @@ atelier ade plugin uninstall --orca [--yes] [--dry-run]
 "$HOME/.local/bin/atelier" check run intake
 ```
 
-`health` 의 사전 확인이에요. 프로그램이 없거나 죽어도 50분에 한 번 깨워요. 설계 문서의 명령이 아니라 엔진 plan 의 명령이에요. 미래 시각의 기록이 고장을 숨기지 않아요.
+`health` 의 사전 확인이에요. 프로그램이 없거나 죽어도 50분에 한 번 깨워요. 설계 문서의 명령이 아니라 엔진 plan 의 명령이에요. 미래 시각의 기록이 고장을 숨기지 않아요. 앞에 `set +e` 를 더해서 Orca 가 셸을 `-e` 로 불러도 결과가 같아요.
 
 ```sh
-A="$HOME/.local/bin/atelier"; "$A" check run health --wake-on-failure; c=$?; case $c in 0|1|3|4|5) exit $c;; esac; S="$HOME/.atelier/wake/cli"; mkdir -p "${S%/*}"; touch "$S.now"; [ -n "$(find "$S" -mmin -50 ! -newer "$S.now" 2>/dev/null)" ] && exit $c; touch "$S"; exit 0
+set +e; A="$HOME/.local/bin/atelier"; "$A" check run health --wake-on-failure; c=$?; case $c in 0|1|3|4|5) exit $c;; esac; S="$HOME/.atelier/wake/cli"; mkdir -p "${S%/*}"; touch "$S.now"; [ -n "$(find "$S" -mmin -50 ! -newer "$S.now" 2>/dev/null)" ] && exit $c; touch "$S"; exit 0
 ```
 
 `intake` 의 프롬프트예요.
@@ -418,6 +418,7 @@ Fable 어드바이저 둘에게 등록의 상태 전이와, Orca 경계·테스�
 | `--yes` 이면 첫 번째 봇을 고름 | 권한과 비용이 봇마다 달라요 |
 | 보낸 글의 digest 와 비교 | Orca 가 글을 다듬어 저장하면 업데이트가 영영 멈춰요 |
 | `intake` 의 셸도 2 를 0 으로 바꿔 깨움 | 옛 CLI 가 남아 있으면 `health` 가 이미 알려요. 같은 고장에 두 봇이 깨어나요 |
+| `health` 의 명령에서 실패마다 `\|\|` 로 받음 | macOS 의 `/bin/sh` 는 `-e` 이면 없는 명령에서 `\|\|` 왼쪽이어도 1 로 끝나요. CLI 가 없을 때 깨우지 못해요 |
 | 자동화를 지우고 다시 만들어 업데이트 | 주기, 모델, 실행 기록을 잃어요 |
 
 ## PR 나누기
@@ -437,6 +438,7 @@ Fable 어드바이저 둘에게 등록의 상태 전이와, Orca 경계·테스�
 
 - 전이 표와 digest 는 입력과 출력만으로 시험해요. 표의 모든 행이 사례예요.
 - **등록한 글의 목록**: 1.0.0 부터 등록한 사전 확인과 프롬프트를 시험에 그대로 적어요. 실제 바이너리가 2 로 거절하지 않는지 보고, 글을 바꾸면 옛 글을 남기고 새 글을 더해야 통과해요. `health` 의 셸은 2 를 0 으로 바꾸므로 `~/.atelier/wake/cli` 가 생기지 않는 것도 봐요.
+- **`-e` 로 부른 셸**: 사전 확인의 모든 사례를 `/bin/sh` 와 `dash` 에서 `-e` 없이, 그리고 `-e` 로 돌려요.
 - **시간 제한**: 사전 확인의 60초가, 조회 예산 45초와 잠금 대기 두 번(회차의 시작과 끝에 5초씩)을 더한 55초보다 긴지 상수로 봐요.
 - **인메모리 Orca**: n번째 호출을 실패시키고, 만들었는데 답을 잃게 할 수 있어요. 단계마다 끊고 다시 실행해 자동화가 작업마다 하나인지 봐요.
 - **글을 바꾸는 가짜**: 그대로, 끝의 공백 제거, CRLF, 글 중간 변경, 표시 줄 잃음, 사전 확인 변경.
@@ -468,7 +470,6 @@ Fable 어드바이저 둘에게 등록의 상태 전이와, Orca 경계·테스�
 - `automations runs` 의 시각 단위와, 시작하지 않은 실행의 `startedAt`.
 - 연결된 다른 서버의 봇이 `bot list` 와 자동화 목록에서 어떤 모양인지.
 - `gh` 에 계정이 여럿일 때 활성 계정을 읽는 명령과 답의 형식.
-- Orca 가 사전 확인의 셸을 `-e` 로 부르는지. 도움말에는 셸 명령이라고만 있어요. `-e` 이면 `health` 의 명령이 CLI 의 실패에서 바로 끝나서, 없는 CLI(127)나 옛 CLI(2)를 알리지 못해요.
 - 멈춘 봇(`paused`)에 등록한 자동화가 도는지.
 
 ## 용어 사전
