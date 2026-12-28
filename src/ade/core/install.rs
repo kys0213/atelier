@@ -351,6 +351,10 @@ impl<T> Approved<T> {
     pub fn by(answer: Answer, shown: T) -> Option<Self> {
         (answer == Answer::Yes).then_some(Approved(shown))
     }
+
+    pub(super) fn into_inner(self) -> T {
+        self.0
+    }
 }
 
 /// Why nothing was changed.
@@ -376,9 +380,9 @@ pub struct Installer<'a> {
 
 impl Installer<'_> {
     pub fn apply(&self, plan: Approved<Plan>) -> Result<Applied, Halted> {
-        let plan = plan.0;
+        let plan = plan.into_inner();
         let now = self.outside.orca.automations().map_err(Halted::Orca)?;
-        if sorted(&now) != sorted(&plan.facts.automations) {
+        if !same_automations(&now, &plan.facts.automations) {
             return Err(Halted::Changed);
         }
         let config = &self.files.config;
@@ -411,7 +415,7 @@ impl Installer<'_> {
         });
         let at = self.outside.clock.now();
         for report in left {
-            self.record(|record| {
+            InstallRecord::update(&self.files.record, LOCK_WAIT, |record| {
                 let entry = record.entry_mut(report.job);
                 if let Some(registration) = entry.and_then(|entry| entry.registration_mut()) {
                     registration.leave_to_user(at);
@@ -420,20 +424,11 @@ impl Installer<'_> {
         }
         Ok(())
     }
+}
 
-    fn record(&self, change: impl FnOnce(&mut InstallRecord)) -> Result<(), StoreError> {
-        let document = &self.files.record;
-        document.update(LOCK_WAIT, |fields| {
-            let read = InstallRecord::from_document(std::mem::take(fields));
-            let mut record = read.map_err(|_| StoreError::FileChanged {
-                path: document.path().to_path_buf(),
-            })?;
-            change(&mut record);
-            *fields = record.into_document();
-            Ok::<_, StoreError>(())
-        })?;
-        Ok(())
-    }
+/// Whether nothing was changed in between. The order does not matter.
+pub(super) fn same_automations(one: &[Automation], other: &[Automation]) -> bool {
+    sorted(one) == sorted(other)
 }
 
 /// What this program compares again before it changes an automation.
@@ -477,10 +472,8 @@ impl Work<'_> {
     }
 
     fn record(&mut self, change: impl FnOnce(&mut InstallRecord)) -> Result<(), Ended> {
-        match self.installer.record(change) {
-            Ok(()) => Ok(()),
-            Err(error) => self.end(Event::Unrecorded(error.to_string())),
-        }
+        let updated = InstallRecord::update(&self.installer.files.record, LOCK_WAIT, change);
+        updated.or_else(|error| self.end(Event::Unrecorded(error.to_string())))
     }
 
     fn registered(&mut self, change: impl FnOnce(&mut Registration)) -> Result<(), Ended> {

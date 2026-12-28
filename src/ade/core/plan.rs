@@ -43,6 +43,17 @@ pub enum Stop {
     NewerRecord,
 }
 
+impl Stop {
+    /// The automations that stand in the way.
+    pub fn into_ids(self) -> Vec<String> {
+        match self {
+            Stop::NotOurs(id) => vec![id],
+            Stop::Several(ids) | Stop::SameName(ids) => ids,
+            Stop::BrokenRecord | Stop::NewerRecord => Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Install<'a> {
     /// Claim it in the record first.
@@ -147,7 +158,7 @@ pub fn install<'a>(
     match Unregistered::find(job, listed) {
         Unregistered::Nowhere => Install::Create,
         Unregistered::SameName(ids) => Install::Stop(Stop::SameName(ids)),
-        Unregistered::Several(ids) => Install::Stop(Stop::Several(ids)),
+        Unregistered::Several(found) => Install::Stop(Stop::Several(ids(&found))),
         Unregistered::Marked(automation) => {
             if entry.is_none() || difference(job, automation) == Difference::Changed {
                 return Install::Stop(Stop::NotOurs(automation.id.clone()));
@@ -265,7 +276,7 @@ pub fn created<'a>(job: Job, listed: &'a [Automation], chosen: Option<&str>) -> 
     match Unregistered::find(job, listed) {
         Unregistered::Nowhere => Created::Missing,
         Unregistered::SameName(ids) => Created::MarkLost(ids),
-        Unregistered::Several(ids) => Created::Several(ids),
+        Unregistered::Several(found) => Created::Several(ids(&found)),
         Unregistered::Marked(automation) if automation.enabled => Created::AlreadyOn(automation),
         Unregistered::Marked(automation) => {
             let difference = difference(job, automation);
@@ -285,33 +296,34 @@ pub fn created<'a>(job: Job, listed: &'a [Automation], chosen: Option<&str>) -> 
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Uninstall {
-    pub step: UninstallStep,
-    /// The entry leaves the record after the step.
+    /// None when no automation is there.
+    pub steps: Vec<UninstallStep>,
+    /// The entry leaves the record after the steps.
     pub forgets: bool,
     pub needs_user: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UninstallStep {
-    Nothing,
     Remove {
         id: String,
     },
-    TurnOff {
-        id: String,
-        why: Why,
-    },
+    TurnOff(Kept),
     /// It is off already.
-    LeaveOff {
-        id: String,
-        why: Why,
-    },
+    LeaveOff(Kept),
     /// They have the name without the mark.
     LeaveSameName(Vec<String>),
     Stop(Stop),
 }
 
-/// Why an automation is not removed.
+/// An automation that is not removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kept {
+    pub id: String,
+    pub name: String,
+    pub why: Why,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Why {
     /// The record does not show whether the user changed it.
@@ -323,50 +335,65 @@ pub fn uninstall(job: Job, record: &RecordFile, listed: &[Automation]) -> Uninst
     let (record, broken) = match record {
         RecordFile::Read(record) => (Some(record), false),
         RecordFile::Broken => (None, true),
-        RecordFile::Newer => return Uninstall::stopped(Stop::NewerRecord),
+        RecordFile::Newer => {
+            return Uninstall {
+                steps: vec![UninstallStep::Stop(Stop::NewerRecord)],
+                forgets: false,
+                needs_user: true,
+            }
+        }
     };
     let entry = record.and_then(|record| record.entry(job));
-    let step = match entry.and_then(|entry| entry.registration()) {
-        Some(registration) => match with_id(listed, registration.id()) {
-            None => UninstallStep::Nothing,
-            Some(automation) if registration.is_untouched(automation) => UninstallStep::Remove {
-                id: automation.id.clone(),
-            },
-            Some(automation) => match registration.changed(automation) {
-                changed if changed.is_empty() => keep_off(automation, Why::Unrecorded),
-                changed => keep_off(automation, Why::Changed(changed)),
-            },
-        },
-        None => match Unregistered::find(job, listed) {
-            Unregistered::Nowhere => UninstallStep::Nothing,
-            Unregistered::SameName(ids) => UninstallStep::LeaveSameName(ids),
-            Unregistered::Several(ids) => return Uninstall::stopped(Stop::Several(ids)),
-            Unregistered::Marked(automation) => keep_off(automation, Why::Unrecorded),
-        },
-    };
-    Uninstall {
-        step,
-        forgets: entry.is_some(),
-        needs_user: broken,
-    }
-}
-
-impl Uninstall {
-    fn stopped(stop: Stop) -> Self {
-        Uninstall {
-            step: UninstallStep::Stop(stop),
-            forgets: false,
-            needs_user: true,
+    let registration = entry.and_then(|entry| entry.registration());
+    let mut steps = Vec::new();
+    if let Some(registration) = registration {
+        if let Some(automation) = with_id(listed, registration.id()) {
+            let changed = registration.changed(automation);
+            steps.push(if registration.is_untouched(automation) {
+                UninstallStep::Remove {
+                    id: automation.id.clone(),
+                }
+            } else if changed.is_empty() {
+                keep_off(automation, Why::Unrecorded)
+            } else {
+                keep_off(automation, Why::Changed(changed))
+            });
         }
+    }
+    let is_known = |found: &&Automation| registration.is_some_and(|own| own.id() == found.id);
+    let others = listed.iter().filter(|found| !is_known(found));
+    match Unregistered::find(job, others) {
+        Unregistered::Nowhere => {}
+        Unregistered::SameName(ids) => steps.push(UninstallStep::LeaveSameName(ids)),
+        Unregistered::Several(found) if found.iter().any(|found| found.enabled) => {
+            steps.push(UninstallStep::Stop(Stop::Several(ids(&found))));
+        }
+        Unregistered::Several(found) => {
+            let off = found.into_iter();
+            steps.extend(off.map(|found| keep_off(found, Why::Unrecorded)));
+        }
+        Unregistered::Marked(found) => steps.push(keep_off(found, Why::Unrecorded)),
+    }
+    let stops = steps
+        .iter()
+        .any(|step| matches!(step, UninstallStep::Stop(_)));
+    Uninstall {
+        steps,
+        forgets: entry.is_some() && !stops,
+        needs_user: broken || stops,
     }
 }
 
 fn keep_off(automation: &Automation, why: Why) -> UninstallStep {
-    let id = automation.id.clone();
+    let kept = Kept {
+        id: automation.id.clone(),
+        name: automation.name.clone(),
+        why,
+    };
     if automation.enabled {
-        UninstallStep::TurnOff { id, why }
+        UninstallStep::TurnOff(kept)
     } else {
-        UninstallStep::LeaveOff { id, why }
+        UninstallStep::LeaveOff(kept)
     }
 }
 
@@ -378,24 +405,28 @@ fn with_id<'a>(listed: &'a [Automation], id: &str) -> Option<&'a Automation> {
 enum Unregistered<'a> {
     Nowhere,
     Marked(&'a Automation),
-    Several(Vec<String>),
+    Several(Vec<&'a Automation>),
     SameName(Vec<String>),
 }
 
+fn ids(found: &[&Automation]) -> Vec<String> {
+    found.iter().map(|found| found.id.clone()).collect()
+}
+
 impl<'a> Unregistered<'a> {
-    fn find(job: Job, listed: &'a [Automation]) -> Self {
-        let ids = |found: &[&Automation]| found.iter().map(|found| found.id.clone()).collect();
+    fn find(job: Job, listed: impl IntoIterator<Item = &'a Automation> + Clone) -> Self {
         let marked: Vec<_> = listed
-            .iter()
+            .clone()
+            .into_iter()
             .filter(|automation| is_marked(&automation.prompt, job))
             .collect();
         match marked.as_slice() {
             [] => {}
             [one] => return Unregistered::Marked(one),
-            several => return Unregistered::Several(ids(several)),
+            several => return Unregistered::Several(several.to_vec()),
         }
         let named: Vec<_> = listed
-            .iter()
+            .into_iter()
             .filter(|automation| automation.name == texts(job).name)
             .collect();
         if named.is_empty() {

@@ -63,14 +63,20 @@ macOS arm64 와 Linux x86_64 에서 `~/.local/bin/atelier` 에 설치해요. 브
 
 > **guard 를 등록했으면 CLI 보다 등록을 먼저 지워요.** CLI 를 먼저 지우면 개인 설정에 등록한 guard 가 모든 편집과 Bash 를 막아요.
 
-1. 편집기로 `~/.claude/settings.json` 을 열어 `hooks.PreToolUse` 에서 `atelier git guard` 가 든 항목을 지워요. 프로젝트에 등록했으면 그 저장소의 `.claude/settings.json` 과 `.claude/settings.local.json` 에서도 지워요.
-2. CLI 를 지워요.
+1. Orca 자동화를 등록했으면 먼저 지워요. 등록하지 않았으면 건너뛰어요. CLI 를 먼저 지우면 자동화가 켜진 채로 남아 봇을 계속 깨워요. Orca 앱이 켜져 있어야 해요. 직접 고쳤거나 고쳤는지 알 수 없는 자동화는 지우지 않고 끄기만 해요.
+
+   ```bash
+   atelier ade plugin uninstall --orca
+   ```
+
+2. guard 를 등록했으면 편집기로 `~/.claude/settings.json` 을 열어 `hooks.PreToolUse` 에서 `atelier git guard` 가 든 항목을 지워요. 프로젝트에 등록했으면 그 저장소의 `.claude/settings.json` 과 `.claude/settings.local.json` 에서도 지워요.
+3. CLI 를 지워요.
 
    ```bash
    rm ~/.local/bin/atelier
    ```
 
-3. 0.68.x 로 돌아가려면 옛 플러그인에서 `/atelier:setup` 을 실행해요. CLI 를 다시 빌드하고, guard 를 고르면 옛 방식으로 등록해요.
+4. 0.68.x 로 돌아가려면 옛 플러그인에서 `/atelier:setup` 을 실행해요. CLI 를 다시 빌드하고, guard 를 고르면 옛 방식으로 등록해요.
 
 ## 빌드
 
@@ -126,7 +132,9 @@ python3 scripts/release/test_release.py
 4. 이 두 파일만 바꾼 PR 을 `chore(release): <버전>` 타이틀로 main 에 열어요. 브랜치, 타이틀, `Cargo.toml` 의 버전이 모두 같아야 해요.
 5. `version` 검사와 두 대상의 빌드가 통과했는지 보고 squash 로 병합한 뒤 브랜치를 지워요. 그 사이 main 이 바뀌었으면 아래 "최신 main 으로 맞추기"대로 맞추고 `Build` 를 다시 확인한 뒤 병합해요. 라이선스를 확인하지 못한 128비트 나눗셈 코드의 검사는 태그를 만든 뒤의 빌드에서도 돌아요. 거기서 처음 실패하면 태그만 남고 그 버전은 다시 쓸 수 없어요. 여러 커밋을 rebase 로 병합하면 실패한 배포를 직접 실행으로 이어 가지 못할 수 있어요.
 6. Release workflow 가 태그를 만들고, 빌드하고, 자산을 모두 검증한 뒤 공개해요. rc 는 prerelease 로 공개해요.
-7. 첫 정식 버전인 1.0.0 을 공개한 뒤에는 이 README 에서 정식 릴리즈가 없다는 말(영어 소개, "지금 상태", "설치")을 지우는 문서 PR 을 따로 열어요. 버전 PR 은 `Cargo.toml` 과 `Cargo.lock` 만 바꿀 수 있어요. 이 PR 이 병합되면 이 단계도 지워요.
+7. 때가 지난 글은 문서 PR 을 따로 열어 지워요. 버전 PR 은 `Cargo.toml` 과 `Cargo.lock` 만 바꿀 수 있어요. 아래를 모두 지우면 이 단계도 지워요.
+   - **첫 정식 버전인 1.0.0 을 공개한 뒤**: 이 README 에서 정식 릴리즈가 없다는 말(영어 소개, "지금 상태", "설치")과, "설치"의 "Orca 자동화 (선택)"에서 "1.0.0-rc.1 에는 이 명령이 없고 그다음 버전부터 있어요."를 지워요.
+   - **실제 Orca 에서 등록을 확인한 직후**: 1.0.0 을 기다리지 않아요. 같은 줄의 "실제 Orca 에서는 아직 확인하지 않았어요."와 `spec/concerns/orca-automation.md` 의 "제약 조건"에서 "실제 Orca 에서의 등록과 제거는 1.0.0-rc.1 까지 확인하지 않았어요."를 지워요. 제거를 아직 확인하지 않았으면 spec 에는 제거만 남겨요.
 
 ### 릴리즈 노트
 

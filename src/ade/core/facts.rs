@@ -7,7 +7,7 @@ use crate::config::core::key::{Job, Key};
 use crate::config::core::settings::{Problem, Settings, SCHEMA as CONFIG_SCHEMA};
 use crate::shared::store::{AtelierHome, Document, StoreError};
 use crate::sources::gh::GhError;
-use crate::sources::orca::{Automation, Bot, OrcaError, Runtime};
+use crate::sources::orca::{Automation, Bot, Orca, OrcaError, Runtime};
 
 const RECORD_SCHEMA: u64 = 1;
 
@@ -60,12 +60,8 @@ impl Facts {
         if !outside.program.is_installed() {
             return Err(Unready::NotInstalled);
         }
-        let runtime = outside.orca.runtime().map_err(Unready::Orca)?;
-        if !(runtime.app_running && runtime.reachable) {
-            return Err(Unready::OrcaOff);
-        }
         Ok(Facts {
-            runtime,
+            runtime: read_runtime(outside.orca)?,
             bots: outside.orca.bots().map_err(Unready::Orca)?,
             automations: outside.orca.automations().map_err(Unready::Orca)?,
             login: outside.accounts.login(),
@@ -86,6 +82,15 @@ impl Facts {
 fn read_ledger((job, document): &(Job, Document)) -> Option<(Job, Ledger)> {
     let read = document.read().ok()??;
     Some((*job, Ledger::from_document(read, u64::MAX).ok()?))
+}
+
+pub(super) fn read_runtime(orca: &dyn Orca) -> Result<Runtime, Unready> {
+    let runtime = orca.runtime().map_err(Unready::Orca)?;
+    if runtime.app_running && runtime.reachable {
+        Ok(runtime)
+    } else {
+        Err(Unready::OrcaOff)
+    }
 }
 
 fn read_record(document: &Document) -> Result<RecordFile, Unready> {

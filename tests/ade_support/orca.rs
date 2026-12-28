@@ -12,7 +12,7 @@ use atelier::sources::orca::{
 };
 use serde_json::{json, Map, Value};
 use std::cell::{Cell, RefCell};
-use std::panic::panic_any;
+use std::panic::{catch_unwind, panic_any, resume_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::time::Instant;
 use tempfile::TempDir;
@@ -29,8 +29,25 @@ pub enum Fault {
     KilledAfter,
 }
 
+pub const FAULTS: [Fault; 5] = [
+    Fault::Refused,
+    Fault::NotDone,
+    Fault::AnswerLost,
+    Fault::KilledBefore,
+    Fault::KilledAfter,
+];
+
 /// The payload of a panic that stands for the end of the process.
-pub struct Killed;
+struct Killed;
+
+/// `None` when the process was ended.
+pub fn until_killed<T>(command: impl FnOnce() -> T) -> Option<T> {
+    match catch_unwind(AssertUnwindSafe(command)) {
+        Ok(ended) => Some(ended),
+        Err(cause) if cause.is::<Killed>() => None,
+        Err(cause) => resume_unwind(cause),
+    }
+}
 
 /// Fails one call, counted over all programs.
 #[derive(Default)]
@@ -297,8 +314,12 @@ impl Orca for World {
     }
 
     fn remove(&self, id: &str) -> Result<(), OrcaError> {
-        let act = || self.automations.borrow_mut().retain(|a| a.id != id);
-        self.calls.orca(format!("remove {id}"), act)
+        let name = format!("remove {id}");
+        let act = || {
+            self.automations.borrow_mut().retain(|a| a.id != id);
+            self.end_of(&name);
+        };
+        self.calls.orca(name.clone(), act)
     }
 
     fn runs(&self, _: &str) -> Result<Vec<Run>, OrcaError> {
