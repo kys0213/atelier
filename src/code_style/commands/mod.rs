@@ -32,6 +32,14 @@ enum Fix {
     Install(String),
     Sync(String),
     Remove,
+    /// Takes away the link to a rule, with a backup of the rule.
+    UnlinkRule {
+        target: String,
+    },
+    /// Takes away the link to a folder of rules, whatever is in there.
+    UnlinkGroup {
+        target: String,
+    },
 }
 
 /// The plugin's sources and the project's install as one command sees them.
@@ -236,18 +244,28 @@ impl<'w> Workspace<'w> {
 
     fn removals(&self, groups: &BTreeSet<Group>) -> Result<Vec<JudgedRule>, String> {
         let mut judged = Vec::new();
+        let mut remove = |name: String, copy: String, fix: Fix| {
+            judged.push(JudgedRule {
+                finding: finding(name, RuleStatus::Orphaned, Some(copy.clone())),
+                copy,
+                fix,
+            });
+        };
         for group in groups {
+            let folder = self.paths.install_dir(group);
+            let target = self.deps.fs.link_target(&folder);
+            if let Some(target) = target.filter(|_| self.deps.fs.is_dir(&folder)) {
+                let name = group.name().to_string();
+                remove(name, folder, Fix::UnlinkGroup { target });
+                continue;
+            }
             for file in self.copies(group)? {
                 let copy = self.copy_path(group, &file);
-                judged.push(JudgedRule {
-                    finding: finding(
-                        rule_name(group, &file),
-                        RuleStatus::Orphaned,
-                        Some(copy.clone()),
-                    ),
-                    copy,
-                    fix: Fix::Remove,
-                });
+                let fix = match self.deps.fs.link_target(&copy) {
+                    Some(target) => Fix::UnlinkRule { target },
+                    None => Fix::Remove,
+                };
+                remove(rule_name(group, &file), copy, fix);
             }
         }
         Ok(judged)
@@ -385,6 +403,11 @@ enum Job {
         copy: String,
         current: String,
     },
+    Unlink {
+        copy: String,
+        target: String,
+        current: Option<String>,
+    },
 }
 
 /// Reads every file it needs before the first write, so a refusal (non-UTF-8
@@ -404,6 +427,16 @@ fn apply(deps: &CodeStyleDeps, judged: Vec<JudgedRule>) -> Result<ApplyReport, S
             }),
             Fix::Remove => jobs.push(Job::Remove {
                 current: read_copy(deps, &copy)?,
+                copy,
+            }),
+            Fix::UnlinkRule { target } => jobs.push(Job::Unlink {
+                current: Some(read_copy(deps, &copy)?),
+                target,
+                copy,
+            }),
+            Fix::UnlinkGroup { target } => jobs.push(Job::Unlink {
+                current: None,
+                target,
                 copy,
             }),
         }
@@ -437,6 +470,20 @@ fn apply(deps: &CodeStyleDeps, judged: Vec<JudgedRule>) -> Result<ApplyReport, S
                 AppliedChange {
                     path: copy,
                     action: ApplyAction::Removed { backup },
+                }
+            }
+            Job::Unlink {
+                copy,
+                target,
+                current,
+            } => {
+                let backup = current
+                    .map(|current| backup(deps, &copy, &current, &stamp))
+                    .transpose()?;
+                deps.fs.remove_file(&copy)?;
+                AppliedChange {
+                    path: copy,
+                    action: ApplyAction::Unlinked { target, backup },
                 }
             }
         };

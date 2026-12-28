@@ -207,8 +207,17 @@ impl From<InstalledError> for String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApplyAction {
     Installed,
-    Synced { backup: String },
-    Removed { backup: String },
+    Synced {
+        backup: String,
+    },
+    Removed {
+        backup: String,
+    },
+    /// Only the symbolic link at the path went, not what it leads to.
+    Unlinked {
+        target: String,
+        backup: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,6 +233,14 @@ impl AppliedChange {
             ApplyAction::Synced { backup } => format!("synced: {} (backup: {backup})", self.path),
             ApplyAction::Removed { backup } => {
                 format!("removed: {} (backup: {backup})", self.path)
+            }
+            ApplyAction::Unlinked { target, backup } => {
+                let target = escape_unprintable(target);
+                let backup = match backup {
+                    Some(backup) => format!(", backup: {backup}"),
+                    None => String::new(),
+                };
+                format!("removed: {} (only the link to {target}{backup})", self.path)
             }
         }
     }
@@ -253,7 +270,10 @@ impl ApplyReport {
             "→ {} installed, {} synced, {} removed, {} unchanged, {} excluded\n",
             self.count(|a| matches!(a, ApplyAction::Installed)),
             self.count(|a| matches!(a, ApplyAction::Synced { .. })),
-            self.count(|a| matches!(a, ApplyAction::Removed { .. })),
+            self.count(|a| matches!(
+                a,
+                ApplyAction::Removed { .. } | ApplyAction::Unlinked { .. }
+            )),
             self.unchanged,
             self.excluded
         ));
