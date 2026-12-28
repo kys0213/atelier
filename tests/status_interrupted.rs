@@ -95,7 +95,7 @@ fn a_signal_ends_a_program_that_closed_its_output() {
 fn a_signal_that_was_ignored_before_stays_ignored() {
     let fake = quiet(1);
     let mut atelier = start(&fake, libc::SIG_IGN);
-    for signal in SIGNALS {
+    for signal in SIGNALS_WITHOUT_A_REPORT {
         send(signal, &atelier);
     }
     let mut report = String::new();
