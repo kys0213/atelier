@@ -29,7 +29,7 @@ const HEALTH: Texts = Texts {
 다시 설치하는 명령을 함께 적으세요: curl -fsSL https://github.com/kys0213/atelier/releases/latest/download/install.sh | sh
 직접 설치하거나 설정을 고치지 마세요.
 [atelier:health]"#,
-    precheck: r#"A="$HOME/.local/bin/atelier"; "$A" check run health --wake-on-failure; c=$?; case $c in 0|1|3|4|5) exit $c;; esac; S="$HOME/.atelier/wake/cli"; mkdir -p "${S%/*}"; touch "$S.now"; [ -n "$(find "$S" -mmin -50 ! -newer "$S.now" 2>/dev/null)" ] && exit $c; touch "$S"; exit 0"#,
+    precheck: r#"set +e; A="$HOME/.local/bin/atelier"; "$A" check run health --wake-on-failure; c=$?; case $c in 0|1|3|4|5) exit $c;; esac; S="$HOME/.atelier/wake/cli"; mkdir -p "${S%/*}"; touch "$S.now"; [ -n "$(find "$S" -mmin -50 ! -newer "$S.now" 2>/dev/null)" ] && exit $c; touch "$S"; exit 0"#,
     mark: "[atelier:health]",
 };
 
