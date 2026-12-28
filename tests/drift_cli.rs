@@ -162,6 +162,54 @@ fn drift_check_drifted_is_a_finding_not_an_error() {
     ));
 }
 
+/// The checks and statuses a script reads: `<check>=<STATUS>`, then the end of
+/// the line or a space.
+fn statuses(stdout: &[u8]) -> Vec<(String, String)> {
+    std::str::from_utf8(stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(check, rest)| {
+            let status = rest.split(' ').next().unwrap();
+            (check.to_string(), status.to_string())
+        })
+        .collect()
+}
+
+#[test]
+fn drift_check_prints_one_line_with_the_status_of_each_check() {
+    let expected = |block: &str, rules: &[&str]| -> Vec<(String, String)> {
+        let rules = POLICY_RULES.iter().zip(rules);
+        std::iter::once((
+            "claude-md-coding-style-block".to_string(),
+            block.to_string(),
+        ))
+        .chain(rules.map(|(name, status)| (format!("user-rules/{name}"), status.to_string())))
+        .collect()
+    };
+    let every = |status| vec![status; POLICY_RULES.len()];
+    let rule = |fx: &Fixture, at: usize| format!("{}/{}", fx.user_rules_dir(), POLICY_RULES[at]);
+
+    let fx = Fixture::new("body");
+    let absent = fx.check().output().unwrap();
+    assert_eq!(
+        statuses(&absent.stdout),
+        expected("NOT_INSTALLED", &every("NOT_INSTALLED"))
+    );
+
+    fx.install("body");
+    let intact = fx.check().output().unwrap();
+    assert_eq!(statuses(&intact.stdout), expected("OK", &every("OK")));
+
+    fx.install("old body");
+    write(&rule(&fx, 0), "changed");
+    std::fs::remove_file(rule(&fx, 1)).unwrap();
+    let mut rules = every("OK");
+    rules[..2].copy_from_slice(&["DRIFTED", "NEW"]);
+    let changed = fx.check().output().unwrap();
+    assert_eq!(statuses(&changed.stdout), expected("DRIFTED", &rules));
+}
+
 #[test]
 fn drift_sync_then_check_roundtrip_leaves_backup() {
     let fx = Fixture::new("new body");

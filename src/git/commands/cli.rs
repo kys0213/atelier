@@ -1,6 +1,6 @@
 use crate::git::commands;
 use crate::git::commands::guard::{GuardTargetKind, HookPayload};
-use crate::git::commands::hook::{create_hook_command, HookFs};
+use crate::git::commands::hook::{create_hook_command, HookAction, HookFs};
 use crate::git::commands::user_folders::UserFolders;
 use crate::git::core::git::{create_git_service, RealGitServiceFactory};
 use crate::git::core::github::create_github_service;
@@ -15,8 +15,9 @@ use crate::shared::process::{default_project_dir, read_stdin_raw};
 use crate::shared::replace::replace_file;
 use clap::{Parser, Subcommand};
 use serde::Serialize;
+use std::ffi::OsString;
 use std::fs::OpenOptions;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind, Write as _};
 use std::path::Path;
 
 #[derive(Parser)]
@@ -155,10 +156,32 @@ fn output<T: Serialize>(result: CmdResult<T>) -> i32 {
 pub fn run_from<I, T>(argv: I) -> i32
 where
     I: IntoIterator<Item = T>,
-    T: Into<std::ffi::OsString> + Clone,
+    T: Into<OsString> + Clone,
 {
-    let cli = Cli::parse_from(argv);
-    run(cli)
+    let argv: Vec<OsString> = argv.into_iter().map(Into::into).collect();
+    match Cli::try_parse_from(&argv) {
+        Ok(cli) => run(cli),
+        Err(error) if error.use_stderr() && calls_a_guard(&argv) => {
+            let _ = error.print();
+            not_checked()
+        }
+        Err(error) => error.exit(),
+    }
+}
+
+fn calls_a_guard(argv: &[OsString]) -> bool {
+    argv.get(1)
+        .is_some_and(|command| command == "guard" || command == "pr-guard")
+}
+
+/// Claude Code reads exit 2 of a hook as a decision to block, so a call that a
+/// guard could not start on ends with another code.
+fn not_checked() -> i32 {
+    let _ = writeln!(
+        io::stderr(),
+        "[atelier guard] 인자가 틀려서 이번 호출을 검사하지 않았습니다."
+    );
+    1
 }
 
 pub fn run(cli: Cli) -> i32 {
@@ -192,8 +215,12 @@ pub fn run(cli: Cli) -> i32 {
             let kind = match target.as_deref().and_then(GuardTargetKind::parse) {
                 Some(kind) => kind,
                 None => {
-                    eprintln!("Usage: atelier git guard <write|commit|pr> --project-dir=<p> --create-branch-script=<s>");
-                    return 1;
+                    let found = match target {
+                        Some(name) => format!("모르는 대상입니다: {name:?}"),
+                        None => "대상이 없습니다".to_string(),
+                    };
+                    let _ = writeln!(io::stderr(), "error: {found}\n\nUsage: atelier git guard <write|commit|pr> --project-dir=<p> --create-branch-script=<s>\n");
+                    return not_checked();
                 }
             };
             let target = kind.into_target(HookPayload::parse(&read_stdin_raw()));
@@ -240,44 +267,46 @@ pub fn run(cli: Cli) -> i32 {
             on_failure,
             project_dir,
         } => {
+            let Some(action) = sub.as_deref().and_then(HookAction::parse) else {
+                eprintln!("Usage: atelier git hook <register|unregister|list> [args...]");
+                return 1;
+            };
+            if let Err(refusal) = action.refuse_extra(&args) {
+                return output::<()>(CmdResult::Err(refusal));
+            }
+            let handled = default_project_dir(project_dir.clone());
+            if let Some(warning) = user_folders().unread_settings_warning(&handled) {
+                eprintln!("경고: {warning}");
+            }
             let fs = RealHookFs;
             let hook = create_hook_command(&fs);
-            if let Some("register" | "unregister" | "list") = sub.as_deref() {
-                let handled = default_project_dir(project_dir.clone());
-                if let Some(warning) = user_folders().unread_settings_warning(&handled) {
-                    eprintln!("경고: {warning}");
-                }
-            }
-            match sub.as_deref() {
-                Some("register") => {
+            let mut args = args.into_iter();
+            match action {
+                HookAction::Register => {
                     let input = HookRegisterInput {
-                        hook_type: args.first().cloned().unwrap_or_default(),
-                        matcher: args.get(1).cloned().unwrap_or_default(),
-                        command: args.get(2).cloned().unwrap_or_default(),
+                        hook_type: args.next().unwrap_or_default(),
+                        matcher: args.next().unwrap_or_default(),
+                        command: args.next().unwrap_or_default(),
                         timeout,
                         on_failure,
                         project_dir,
                     };
                     output(hook.register(&input).unwrap_or_else(CmdResult::Err))
                 }
-                Some("unregister") => {
+                HookAction::Unregister => {
                     let input = HookUnregisterInput {
-                        hook_type: args.first().cloned().unwrap_or_default(),
-                        command: args.get(1).cloned().unwrap_or_default(),
+                        hook_type: args.next().unwrap_or_default(),
+                        command: args.next().unwrap_or_default(),
                         project_dir,
                     };
                     output(hook.unregister(&input).unwrap_or_else(CmdResult::Err))
                 }
-                Some("list") => {
+                HookAction::List => {
                     let input = HookListInput {
-                        hook_type: args.first().cloned().filter(|s| !s.is_empty()),
+                        hook_type: args.next(),
                         project_dir,
                     };
                     output(hook.list(&input).unwrap_or_else(CmdResult::Err))
-                }
-                _ => {
-                    eprintln!("Usage: atelier git hook <register|unregister|list> [args...]");
-                    1
                 }
             }
         }

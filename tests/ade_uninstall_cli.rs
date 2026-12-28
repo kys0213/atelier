@@ -110,6 +110,15 @@ fn a_run_that_only_shows_the_plan_leaves_no_trace() {
 }
 
 #[test]
+fn a_dry_run_that_shows_a_plan_ends_with_0_also_for_a_broken_record() {
+    let ade = registered();
+    fs::write(ade.at(".atelier/install.json"), "{").unwrap();
+    for (args, code) in [(&["--dry-run"][..], 0), (&[], 1), (&["--yes"], 1)] {
+        assert_ends(&uninstall(&ade, args), code, &["install.json"]);
+    }
+}
+
+#[test]
 fn a_missing_or_wrong_argument_ends_with_2() {
     let ade = registered();
     let usage = |args: &[&str], told: &str| {

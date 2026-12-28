@@ -328,3 +328,37 @@ fn record_fields_this_version_does_not_know_survive_every_rewrite() {
     rewrite("update", &[]);
     rewrite("uninstall", &["--lang", "rust"]);
 }
+
+#[test]
+fn a_record_with_a_key_twice_is_refused_and_kept() {
+    let fx = Fixture::new();
+    fx.cmd("install", &["go", "rust"]).assert().success();
+    let path = fx.at("project/.claude/rules/atelier/code-style/installed.json");
+    let written = std::fs::read_to_string(&path).unwrap();
+    let copy = fx.copy("go", "go-naming.md");
+    std::fs::write(&copy, "changed\n").unwrap();
+    for repeated in [r#""x": 1, "x": 2,"#, r#""x": {"y": [{"z": 1, "z": 2}]},"#] {
+        let record = written.replacen('{', &format!("{{{repeated}"), 1);
+        write(&path, &record);
+        for (sub, args) in [
+            ("check", &[][..]),
+            ("restore", &["--rule", "go/go-naming.md"]),
+            ("update", &[]),
+            ("install", &["--lang", "go"]),
+            ("uninstall", &["--lang", "rust"]),
+        ] {
+            fx.cmd(sub, &[])
+                .args(args)
+                .assert()
+                .code(2)
+                .stdout(predicate::str::is_empty())
+                .stderr(predicate::str::contains("installed.json"));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), record, "{sub}");
+            assert_eq!(
+                std::fs::read_to_string(&copy).unwrap(),
+                "changed\n",
+                "{sub}"
+            );
+        }
+    }
+}

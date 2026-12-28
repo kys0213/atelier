@@ -103,6 +103,16 @@ fn a_run_that_only_shows_the_plan_leaves_no_trace() {
 }
 
 #[test]
+fn a_dry_run_that_cannot_make_a_plan_ends_with_1() {
+    let ade = Ade::new();
+    assert_ends(&install(&ade, &["--repo", APP, "--yes"]), 0, &[]);
+    fs::write(ade.at(".atelier/install.json"), "{").unwrap();
+    for args in [&["--dry-run"][..], &["--yes"]] {
+        assert_ends(&install(&ade, args), 1, &["install.json"]);
+    }
+}
+
+#[test]
 fn an_orca_that_is_off_is_to_be_started_first() {
     let ade = Ade::new();
     fs::write(ade.at("bin/orca.off"), "").unwrap();

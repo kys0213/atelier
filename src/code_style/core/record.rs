@@ -1,4 +1,5 @@
 use crate::code_style::core::types::Group;
+use crate::shared::store::check_unique_keys;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
@@ -17,7 +18,9 @@ pub struct InstallRecord {
 
 impl InstallRecord {
     pub fn parse(json: &str) -> Result<InstallRecord, String> {
-        serde_json::from_str(json).map_err(|e| e.to_string())
+        check_unique_keys(json.as_bytes())
+            .and_then(|()| serde_json::from_str(json))
+            .map_err(|e| e.to_string())
     }
 
     pub fn render(&self) -> String {
