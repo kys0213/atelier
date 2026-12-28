@@ -247,24 +247,25 @@ impl AppliedChange {
 }
 
 /// Why an orphaned rule that is really at `real` stays.
-pub fn outside_note(real: &str) -> String {
-    format!("outside the project, so not removed — if no one needs it, delete {real} yourself")
+pub fn outside_note(real: &str, is_shipped: bool) -> String {
+    let advice = if is_shipped {
+        "the plugin has this rule too, so do not delete it".to_string()
+    } else {
+        format!("if no one needs it, delete {real} yourself")
+    };
+    format!("outside the project, so not removed — {advice}")
 }
 
-/// An orphaned rule left at `path`, which is really at `real`.
+/// An orphaned rule left at `path`; `note` says why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeptRule {
     pub path: String,
-    pub real: String,
+    pub note: String,
 }
 
 impl KeptRule {
     fn render(&self) -> String {
-        escape_unprintable(&format!(
-            "kept: {} ({})",
-            self.path,
-            outside_note(&self.real)
-        ))
+        escape_unprintable(&format!("kept: {} ({})", self.path, self.note))
     }
 }
 

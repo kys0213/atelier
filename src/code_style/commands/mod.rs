@@ -14,7 +14,7 @@ use crate::code_style::core::types::{
 use crate::drift::core::artifact::BackupClock;
 use crate::drift::core::types::ArtifactContent;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub struct CodeStyleDeps<'a> {
     pub fs: &'a dyn RuleTreeFs,
@@ -33,9 +33,9 @@ enum Fix {
     Install(String),
     Sync(String),
     Remove,
-    /// Leaves an orphaned rule that is really at `real`, outside the project.
+    /// Leaves an orphaned rule outside the project; `note` says why.
     LeaveOutside {
-        real: String,
+        note: String,
     },
     /// Takes away the link to a rule, with a backup of the rule.
     UnlinkRule {
@@ -177,6 +177,20 @@ impl<'w> Workspace<'w> {
         outside_project(self.deps, self.paths, &self.paths.install_dir(group))
     }
 
+    /// The rules the plugin has for any group that installs into `folder`.
+    fn shipped_into(&self, folder: &Path) -> Result<BTreeSet<String>, String> {
+        let langs = self.langs.iter().cloned().map(Group::Lang);
+        let apps = self.apps.iter().cloned().map(Group::App);
+        let mut shipped = BTreeSet::new();
+        for group in langs.chain(apps).chain([Group::Base]) {
+            let real = self.deps.fs.real_path(&self.paths.install_dir(&group));
+            if real.is_ok_and(|real| real == folder) {
+                shipped.extend(self.sources(&group)?);
+            }
+        }
+        Ok(shipped)
+    }
+
     fn copy_path(&self, group: &Group, file: &str) -> String {
         format!("{}/{file}", self.paths.install_dir(group))
     }
@@ -204,6 +218,10 @@ impl<'w> Workspace<'w> {
             } else {
                 self.folder_outside(group)?
             };
+            let shipped = match &outside {
+                Some(folder) => self.shipped_into(folder)?,
+                None => BTreeSet::new(),
+            };
             for file in sources.union(&copies) {
                 let name = rule_name(group, file);
                 let copy = self.copy_path(group, file);
@@ -211,8 +229,8 @@ impl<'w> Workspace<'w> {
                     let (detail, fix) = match &outside {
                         Some(folder) => {
                             let real = folder.join(file).to_string_lossy().into_owned();
-                            let detail = format!("{copy} — {}", outside_note(&real));
-                            (detail, Fix::LeaveOutside { real })
+                            let note = outside_note(&real, shipped.contains(file));
+                            (format!("{copy} — {note}"), Fix::LeaveOutside { note })
                         }
                         None => (copy.clone(), Fix::Remove),
                     };
@@ -446,7 +464,7 @@ fn apply(deps: &CodeStyleDeps, judged: Vec<JudgedRule>) -> Result<ApplyReport, S
                 current: read_copy(deps, &copy)?,
                 copy,
             }),
-            Fix::LeaveOutside { real } => report.kept.push(KeptRule { path: copy, real }),
+            Fix::LeaveOutside { note } => report.kept.push(KeptRule { path: copy, note }),
             Fix::UnlinkRule { target } => jobs.push(Job::Unlink {
                 current: Some(read_copy(deps, &copy)?),
                 target,

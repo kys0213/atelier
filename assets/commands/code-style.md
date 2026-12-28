@@ -51,8 +51,8 @@ atelier code-style check --plugin-root "${CLAUDE_PLUGIN_ROOT}" --project-dir "${
 
 - exit 2 이고 stdout 에 `code-style=NOT_INSTALLED` 로 시작하는 줄이 있으면 설치된 언어가 없는 것입니다. `install` 로 진행합니다.
 - 그 밖의 exit 2 는 점검하지 못한 것입니다. 아래 에러 처리를 따릅니다.
-- `ORPHANED` 줄에 `outside the project, so not removed` 가 있으면 프로젝트 바깥에 있는 룰입니다. update 는 이 룰을 지우지 않습니다. 줄마다 원문의 안내와 실제 경로를 사용자에게 전합니다. 다른 프로젝트가 함께 쓰는 룰일 수 있으므로 직접 지우지 않습니다.
-- 그 밖의 `DRIFTED`·`NEW`·`ORPHANED` 가 있으면 `update` 로 진행합니다. 바깥이라 남는 `ORPHANED` 만 있으면 갱신을 묻지 않고, `update` 도 실행하지 않고 끝냅니다. exit 1 은 사용자가 그 룰을 지울 때까지 그대로입니다.
+- `ORPHANED` 줄에 `outside the project, so not removed` 가 있으면 프로젝트 바깥에 있는 룰입니다. update 는 이 룰을 지우지 않습니다. 줄마다 원문의 안내를 그대로 사용자에게 전합니다. 다른 프로젝트가 함께 쓰는 룰일 수 있으므로 직접 지우지 않습니다.
+- 그 밖의 `DRIFTED`·`NEW`·`ORPHANED` 가 있으면 `update` 로 진행합니다. 바깥이라 남는 `ORPHANED` 만 있으면 갱신을 묻지 않고, `update` 도 실행하지 않고 끝냅니다. exit 1 은 이런 줄이 있는 동안 그대로입니다.
 - 모두 `OK`·`EXCLUDED` 면 최신 상태임을 알리고 끝냅니다. `EXCLUDED` 가 있으면 그 룰 이름을 함께 보여 줍니다. 다른 언어·앱 성격을 추가하고 싶은지 AskUserQuestion 으로 묻고, 원하면 `install` 로 진행합니다.
 
 ## Step 2a — install
