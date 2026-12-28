@@ -12,6 +12,9 @@ use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// How long a command waits for another one to let go of a document.
+pub const LOCK_WAIT: Duration = Duration::from_secs(5);
+
 const LOCK_POLL: Duration = Duration::from_millis(20);
 
 #[derive(Debug)]
@@ -80,6 +83,18 @@ impl fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
+impl StoreError {
+    /// The line for the user. Scripts look for the names in brackets to tell
+    /// that trying again is enough.
+    pub fn line(&self) -> String {
+        match self {
+            StoreError::LockBusy { .. } => format!("오류[lock_busy]: {self}"),
+            StoreError::FileChanged { .. } => format!("오류[file_changed]: {self}"),
+            _ => format!("오류: {self}"),
+        }
+    }
+}
+
 impl fmt::Display for Unusable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -117,7 +132,8 @@ impl AtelierHome {
         })
     }
 
-    /// `schema` is the highest version this binary understands.
+    /// `name` is a path of at most one folder. `schema` is the highest version
+    /// this binary understands.
     pub fn document(&self, name: &str, schema: u64) -> Document {
         Document {
             folder: self.folder.clone(),
@@ -169,7 +185,7 @@ impl Document {
         wait: Duration,
         change: impl FnOnce(&mut Map<String, Value>) -> Result<T, E>,
     ) -> Result<Updated<T>, E> {
-        self.prepare_folder().map_err(io_error(&self.folder))?;
+        self.prepare_folders()?;
         let (target, _lock) = lock_target(|| self.target(), wait)?;
         self.update_target(&target, change)
     }
@@ -226,19 +242,14 @@ impl Document {
         }
     }
 
-    fn prepare_folder(&self) -> io::Result<()> {
-        match DirBuilder::new().mode(0o700).create(&self.folder) {
-            Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
-            _ => {}
+    fn prepare_folders(&self) -> Result<(), StoreError> {
+        prepare_folder(&self.folder).map_err(io_error(&self.folder))?;
+        match self.path.parent() {
+            Some(folder) if folder != self.folder => {
+                prepare_folder(folder).map_err(io_error(folder))
+            }
+            _ => Ok(()),
         }
-        let metadata = fs::metadata(&self.folder)?;
-        if !metadata.is_dir() {
-            return Err(ErrorKind::NotADirectory.into());
-        }
-        if metadata.permissions().mode() & 0o777 != 0o700 {
-            fs::set_permissions(&self.folder, Permissions::from_mode(0o700))?;
-        }
-        Ok(())
     }
 
     fn target(&self) -> Result<Target, StoreError> {
@@ -255,6 +266,21 @@ impl Document {
             content => Ok(content),
         }
     }
+}
+
+fn prepare_folder(folder: &Path) -> io::Result<()> {
+    match DirBuilder::new().mode(0o700).create(folder) {
+        Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    let metadata = fs::metadata(folder)?;
+    if !metadata.is_dir() {
+        return Err(ErrorKind::NotADirectory.into());
+    }
+    if metadata.permissions().mode() & 0o777 != 0o700 {
+        fs::set_permissions(folder, Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 /// Any JSON in which no object has a key twice. `Map` keeps only the last one.
@@ -538,6 +564,16 @@ fn new_file(path: &Path, mode: u32) -> io::Result<File> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_failures_worth_another_try_are_named() {
+        let path = PathBuf::from("/x");
+        let busy = StoreError::LockBusy { path: path.clone() };
+        assert!(busy.line().starts_with("오류[lock_busy]: "));
+        let changed = StoreError::FileChanged { path }.line();
+        assert!(changed.starts_with("오류[file_changed]: ") && changed.contains("다시 실행"));
+        assert!(StoreError::Home.line().starts_with("오류: "));
+    }
+
     struct Fixture {
         _home: tempfile::TempDir,
         document: Document,
@@ -549,7 +585,7 @@ mod tests {
             let document = AtelierHome::new(Some(home.path().into()))
                 .unwrap()
                 .document("config.json", 1);
-            document.prepare_folder().unwrap();
+            document.prepare_folders().unwrap();
             Fixture {
                 _home: home,
                 document,

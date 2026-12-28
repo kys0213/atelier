@@ -1,3 +1,4 @@
+use super::exit::{AllRead, Exit};
 use super::ledger::{
     Baseline, Content, DoneRun, Fail, Item, Ledger, OpenRun, RecordedClass, Scope, ScopeId, State,
 };
@@ -93,21 +94,11 @@ pub enum BaselineMark {
     Removed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
     Pending,
-    Quiet,
+    Quiet(AllRead),
     Failed,
-}
-
-impl Verdict {
-    fn recorded_exit(self) -> u8 {
-        match self {
-            Verdict::Pending => 0,
-            Verdict::Quiet => 1,
-            Verdict::Failed => 5,
-        }
-    }
 }
 
 /// The ledger has no record of the round: its file was removed or replaced
@@ -164,6 +155,7 @@ impl Ledger {
         now: u64,
     ) -> Result<CommitReport, UnknownRound> {
         self.expect_open(ticket)?;
+        let all_read = AllRead::prove(&ticket.scopes, &outcomes);
         let (mut added, mut failed) = (0, 0);
         for before in &ticket.scopes {
             let outcome = outcomes.remove(&before.id);
@@ -184,16 +176,14 @@ impl Ledger {
         }
 
         let pending = self.count(|state| *state == State::Pending);
-        let verdict = if pending > 0 {
-            Verdict::Pending
-        } else if failed > 0 || ticket.scopes.is_empty() {
-            Verdict::Failed
-        } else {
-            Verdict::Quiet
+        let verdict = match all_read.filter(|_| failed == 0) {
+            _ if pending > 0 => Verdict::Pending,
+            Some(proof) => Verdict::Quiet(proof),
+            None => Verdict::Failed,
         };
         self.runs.unclaimed = match verdict {
             Verdict::Pending => self.runs.unclaimed.saturating_add(1),
-            Verdict::Quiet | Verdict::Failed => 0,
+            Verdict::Quiet(_) | Verdict::Failed => 0,
         };
         self.runs.open.remove(&ticket.gen);
         let done = self.runs.done.get_or_insert_with(DoneRun::default);
@@ -201,7 +191,7 @@ impl Ledger {
             done.gen = ticket.gen;
             done.at = ticket.at;
             done.end = now;
-            done.exit = verdict.recorded_exit();
+            done.exit = Exit::of_round(&verdict).code();
         }
         Ok(CommitReport {
             verdict,

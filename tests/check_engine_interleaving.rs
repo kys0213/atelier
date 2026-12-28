@@ -127,14 +127,14 @@ impl World {
         let mut ledger = load(self.document.clone(), self.now);
         let report = ledger.commit(&started.ticket, outcomes, self.now).unwrap();
         self.document = json_of(&ledger);
-        self.quiet += usize::from(report.verdict == Verdict::Quiet);
+        self.quiet += usize::from(matches!(report.verdict, Verdict::Quiet(_)));
 
         for ((name, unit), read) in UNITS.iter().zip(&mut self.units).zip(&started.reads) {
             let scope = at(&self.document, name);
             let items = scope["items"].as_object().unwrap().keys();
             unit.recorded
                 .extend(items.map(|key| key.parse::<u64>().unwrap()));
-            if report.verdict == Verdict::Quiet {
+            if matches!(report.verdict, Verdict::Quiet(_)) {
                 assert_eq!(scope["fail"], Value::Null, "quiet next to a failure");
             }
             if started.number > unit.applied {

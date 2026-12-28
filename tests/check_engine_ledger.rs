@@ -1,6 +1,6 @@
 mod check_engine_mocks;
 
-use atelier::check::core::engine::{BaselineMark, Class, Ledger, Outcome, Scan, Verdict};
+use atelier::check::core::engine::{BaselineMark, Class, Exit, Ledger, Outcome, Scan, Verdict};
 use check_engine_mocks::*;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -72,11 +72,8 @@ fn an_issue_only_a_dropped_round_saw_is_left_for_the_next_round() {
             memo: Some(json!({"cursor": cursor})),
         })
     };
-    let newer_rounds = [
-        (read(&[], 4), Verdict::Quiet),
-        (failed("network", Class::Transient), Verdict::Failed),
-    ];
-    for (outcome, verdict) in newer_rounds {
+    let newer_rounds = [(read(&[], 4), 1), (failed("network", Class::Transient), 5)];
+    for (outcome, exit) in newer_rounds {
         let mut ledger = with_items(json!({}));
         round(&mut ledger, read(&[], 4), NOW);
         let older = ledger.begin(&[scope(APP)], NOW);
@@ -85,7 +82,7 @@ fn an_issue_only_a_dropped_round_saw_is_left_for_the_next_round() {
         let applied = at(&json_of(&ledger), APP).clone();
 
         let dropped = commit(&mut ledger, &older, read(&["issue-5"], 5), NOW);
-        assert_eq!(dropped, verdict);
+        assert_eq!(Exit::of_round(&dropped).code(), exit);
         let document = json_of(&ledger);
         assert_eq!(at(&document, APP), &applied);
         assert_eq!(
@@ -178,29 +175,19 @@ fn a_failure_keeps_items_and_counts_until_a_success() {
 fn only_a_fully_read_round_without_pending_items_is_quiet() {
     let both = [scope(APP), scope("example-org/other")];
     let cases = [
-        (vec![complete(&[]), complete(&[])], Verdict::Quiet, 1),
-        (vec![complete(&[]), complete(&["k"])], Verdict::Pending, 0),
-        (
-            vec![failed("auth", Class::Fix), complete(&["k"])],
-            Verdict::Pending,
-            0,
-        ),
-        (
-            vec![complete(&[]), failed("auth", Class::Fix)],
-            Verdict::Failed,
-            5,
-        ),
-        (vec![complete(&[])], Verdict::Failed, 5),
-        (vec![], Verdict::Failed, 5),
+        (vec![complete(&[]), complete(&[])], 1),
+        (vec![complete(&[]), complete(&["k"])], 0),
+        (vec![failed("auth", Class::Fix), complete(&["k"])], 0),
+        (vec![complete(&[]), failed("auth", Class::Fix)], 5),
+        (vec![complete(&[])], 5),
+        (vec![], 5),
     ];
-    for (outcomes, verdict, exit) in cases {
+    for (outcomes, exit) in cases {
         let mut ledger = load(json!({"schema": 1}), NOW);
         let ticket = ledger.begin(&both, NOW);
         let outcomes = both.iter().cloned().zip(outcomes).collect();
-        assert_eq!(
-            ledger.commit(&ticket, outcomes, NOW + 3).unwrap().verdict,
-            verdict
-        );
+        let report = ledger.commit(&ticket, outcomes, NOW + 3).unwrap();
+        assert_eq!(Exit::of_round(&report.verdict).code(), exit);
         let runs = &json_of(&ledger)["runs"];
         let expected = json!({"gen": 1, "at": NOW, "end": NOW + 3, "exit": exit});
         assert_eq!((&runs["done"], &runs["open"]), (&expected, &json!({})));
