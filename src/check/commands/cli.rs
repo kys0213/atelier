@@ -4,6 +4,7 @@ use super::job::JobChecks;
 use super::output::{guarded, hide_panic_messages, Output};
 use super::round::{conclude, tell_round_error, tell_saved};
 use super::session::{code_of, Session};
+use super::wake::RunCall;
 use crate::check::core::engine::{AckResult, BaselineMark, Exit, MarkedUnit, Runner};
 use crate::check::core::rules::CheckRule;
 use crate::config::core::key::Job;
@@ -33,6 +34,10 @@ enum Commands {
     Run {
         /// intake or health
         job: String,
+        /// On failure, exit 0 to wake the agent, at most once in 50 minutes
+        /// for the same exit code
+        #[arg(long)]
+        wake_on_failure: bool,
     },
     /// Mark what is there now as seen, in units that have no baseline yet
     Baseline {
@@ -62,6 +67,21 @@ enum Commands {
     },
 }
 
+impl Commands {
+    fn run_call(&self) -> Option<RunCall> {
+        match self {
+            Commands::Run {
+                job,
+                wake_on_failure,
+            } => Some(RunCall {
+                job: job.clone(),
+                wake_on_failure: *wake_on_failure,
+            }),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 enum GivenResult {
     /// Something was done
@@ -86,11 +106,15 @@ where
     T: Into<std::ffi::OsString> + Clone,
 {
     hide_panic_messages();
+    let mut call = None;
     let exit = guarded(
         &mut io::stdout().lock(),
         &mut io::stderr().lock(),
         |output| match Cli::try_parse_from(argv) {
-            Ok(cli) => execute(cli.command, output),
+            Ok(cli) => {
+                call = cli.command.run_call();
+                execute(cli.command, output)
+            }
             Err(error) => {
                 let text = error.render().to_string();
                 if error.use_stderr() {
@@ -103,13 +127,20 @@ where
             }
         },
     );
-    exit.code().into()
+    let settled = call.map(|call| {
+        guarded(
+            &mut io::stdout().lock(),
+            &mut io::stderr().lock(),
+            |output| call.settle(exit, output),
+        )
+    });
+    settled.unwrap_or(exit).code().into()
 }
 
 fn execute(command: Commands, output: &mut Output) -> Exit {
     type Act = Box<dyn FnOnce(&Session, &mut Output) -> Exit>;
     let (job, act): (_, Act) = match command {
-        Commands::Run { job } => (job, Box::new(run)),
+        Commands::Run { job, .. } => (job, Box::new(run)),
         Commands::Baseline { job } => (job, Box::new(baseline)),
         Commands::Preview { job } => (job, Box::new(preview)),
         Commands::Due { job } => (job, Box::new(due)),

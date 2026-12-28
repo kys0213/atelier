@@ -1,5 +1,5 @@
-//! JSON documents under `~/.atelier`: private permissions, atomic replacement
-//! and a lock held across each read-change-write.
+//! Files under `~/.atelier` with private permissions: JSON documents, replaced
+//! atomically with a lock held across each read-change-write, and stamps.
 
 use serde::de::{Deserialize, Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
@@ -10,7 +10,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, ErrorKind, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// How long a command waits for another one to let go of a document.
 pub const LOCK_WAIT: Duration = Duration::from_secs(5);
@@ -145,6 +145,42 @@ impl AtelierHome {
             schema,
         }
     }
+
+    pub fn stamp(&self, folder: &str, name: &str) -> Stamp {
+        Stamp {
+            folder: self.folder.clone(),
+            path: self.folder.join(folder).join(name),
+        }
+    }
+}
+
+/// An empty file that records a time as its modification time.
+pub struct Stamp {
+    folder: PathBuf,
+    path: PathBuf,
+}
+
+impl Stamp {
+    /// Seconds since the epoch. `None` without a file that can be read as a stamp.
+    pub fn read(&self) -> Option<u64> {
+        let metadata = fs::symlink_metadata(&self.path).ok()?;
+        let modified = metadata.is_file().then(|| metadata.modified().ok())??;
+        let since_epoch = modified.duration_since(UNIX_EPOCH).ok()?;
+        Some(since_epoch.as_secs())
+    }
+
+    /// Replaces what is there.
+    pub fn write(&self, at: u64) -> Result<(), StoreError> {
+        prepare_folders(&self.folder, &self.path)?;
+        self.remove()?;
+        let file = new_file(&self.path, 0o600).map_err(io_error(&self.path))?;
+        let time = UNIX_EPOCH + Duration::from_secs(at);
+        file.set_modified(time).map_err(io_error(&self.path))
+    }
+
+    pub fn remove(&self) -> Result<(), StoreError> {
+        remove_if_present(&self.path).map_err(io_error(&self.path))
+    }
 }
 
 /// `unsynced` tells why the new content, already in place, may not outlast a
@@ -189,7 +225,7 @@ impl Document {
         wait: Duration,
         change: impl FnOnce(&mut Map<String, Value>) -> Result<T, E>,
     ) -> Result<Updated<T>, E> {
-        self.prepare_folders()?;
+        prepare_folders(&self.folder, &self.path)?;
         let (target, _lock) = lock_target(|| self.target(), wait)?;
         self.update_target(&target, change)
     }
@@ -246,16 +282,6 @@ impl Document {
         }
     }
 
-    fn prepare_folders(&self) -> Result<(), StoreError> {
-        prepare_folder(&self.folder).map_err(io_error(&self.folder))?;
-        match self.path.parent() {
-            Some(folder) if folder != self.folder => {
-                prepare_folder(folder).map_err(io_error(folder))
-            }
-            _ => Ok(()),
-        }
-    }
-
     fn target(&self) -> Result<Target, StoreError> {
         let linked = self.path.is_symlink();
         let path = resolve(&self.path).map_err(|e| self.unusable(Unusable::Unreadable(e)))?;
@@ -269,6 +295,15 @@ impl Document {
             }
             content => Ok(content),
         }
+    }
+}
+
+/// `path` is at most one folder below `folder`.
+fn prepare_folders(folder: &Path, path: &Path) -> Result<(), StoreError> {
+    prepare_folder(folder).map_err(io_error(folder))?;
+    match path.parent() {
+        Some(parent) if parent != folder => prepare_folder(parent).map_err(io_error(parent)),
+        _ => Ok(()),
     }
 }
 
@@ -589,7 +624,7 @@ mod tests {
             let document = AtelierHome::new(Some(home.path().into()))
                 .unwrap()
                 .document("config.json", 1);
-            document.prepare_folders().unwrap();
+            prepare_folders(&document.folder, &document.path).unwrap();
             Fixture {
                 _home: home,
                 document,
