@@ -79,9 +79,11 @@ impl Drop for ProcessGroup {
 }
 
 /// Blocks the ending signals on this thread for as long as this value lives.
-/// Threads and programs that it starts meanwhile keep them blocked. A handler that runs on another thread does not
-/// stop the one that waits for the program. The id of the program could then
-/// belong to another process before the handler sends its signal.
+/// Threads and programs that it starts meanwhile keep them blocked.
+///
+/// A handler that runs on another thread does not stop the one that waits for
+/// the program. The id of the program could then belong to another process
+/// before the handler sends its signal.
 pub struct EndingSignalsBlocked {
     before: libc::sigset_t,
 }
