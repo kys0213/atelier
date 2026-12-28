@@ -121,15 +121,16 @@ atelier code-style restore --plugin-root "${CLAUDE_PLUGIN_ROOT}" --project-dir "
 ## 에러 처리
 
 - **ensure-binary 실패** → Rust 툴체인 설치(https://rustup.rs/)를 안내하고 끝냅니다.
-- **exit 2** → stderr 원문을 보여 줍니다. 파일을 직접 고치지 않습니다.
-  - `unknown language: <X> — expected one of: …` · `unknown app: <X> — expected one of: …` → 고를 수 있는 것을 다시 안내합니다.
-  - `at least one --lang is required` → install 에는 언어가 하나 이상 필요합니다.
+- **exit 2** → stderr 원문을 보여 줍니다. 파일을 직접 고치지 않습니다. 원문을 읽고 아래에서 맞는 원인을 찾아 안내를 덧붙입니다. 맞는 것이 없으면 원문만 전합니다.
+  - 고를 수 없는 언어나 앱 성격 → 고를 수 있는 것을 다시 안내합니다. 원문에 목록이 있습니다.
+  - install 에 언어를 주지 않음 → 언어를 하나 이상 고르게 합니다.
+  - restore 에 룰을, uninstall 에 언어나 앱 성격을 주지 않음 → 되살리거나 뺄 것을 고르게 합니다.
   - `no code-style language installed in <경로>` → 설치된 언어가 없습니다 (Step 1 참고).
-  - `language not installed: <X> (installed: …)` · `app not installed: <X> (installed: …)` → uninstall 할 수 있는 것을 안내합니다.
-  - `<룰>: <그룹> is not installed` · `unknown rule: <룰>` · `invalid rule: <룰>` → `check` 출력의 룰 이름으로 다시 고르게 안내합니다.
-  - `plugin source directory not found: <경로>` · `<이름> is both a language and an app in the plugin sources` → 플러그인 설치가 깨졌습니다. 플러그인 재설치를 안내합니다.
-  - `<경로>/installed.json: …` → 설치 기록이 깨졌습니다. 손으로 고쳤다면 되돌리거나, 지운 뒤 `update` 로 다시 만들도록 안내합니다 (지우면 뺀 룰 기록도 사라집니다).
-  - `<파일> is not valid UTF-8` → 그 사본의 인코딩을 고치거나 지운 뒤 다시 실행하도록 안내합니다.
+  - 설치하지 않은 언어나 앱 성격을 uninstall 함 → 뺄 수 있는 것을 안내합니다. 원문에 설치된 것의 목록이 있습니다.
+  - restore 의 룰 이름이 틀림 (설치하지 않은 그룹, 원본에 없는 룰, `<그룹>/<파일>.md` 가 아닌 모양) → `check` 출력의 룰 이름으로 다시 고르게 안내합니다.
+  - 플러그인 안의 룰 원본 폴더가 없거나, 원본에서 한 이름이 언어이면서 앱 성격임 → 플러그인 설치가 깨졌습니다. 플러그인 재설치를 안내합니다.
+  - `installed.json` 을 읽지 못함 → 설치 기록이 깨졌습니다. 같은 key 가 두 번 있으면 편집기로 하나만 남기도록 안내합니다. 원문에 key 와 줄 번호가 있습니다. 그 밖에는 손으로 고쳤다면 되돌리거나, 지운 뒤 `update` 로 다시 만들도록 안내합니다 (지우면 뺀 룰 기록도 사라집니다).
+  - 프로젝트의 룰 사본이 UTF-8 이 아님 → 그 사본의 인코딩을 고치거나 지운 뒤 다시 실행하도록 안내합니다.
 
 ## Output Examples
 
