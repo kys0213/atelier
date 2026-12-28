@@ -230,6 +230,10 @@ impl ArtifactFs for MemFs {
 }
 
 impl RuleTreeFs for MemFs {
+    fn has_file(&self, path: &str) -> Result<bool, String> {
+        Ok(self.files.borrow().contains_key(path))
+    }
+
     fn is_dir(&self, path: &str) -> bool {
         let prefix = format!("{path}/");
         self.files.borrow().keys().any(|k| k.starts_with(&prefix))

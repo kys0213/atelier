@@ -533,3 +533,222 @@ fn a_record_with_a_key_twice_is_refused_and_kept() {
         }
     }
 }
+
+const INSTALL_DIR: &str = "project/.claude/rules/atelier/code-style";
+
+/// Every path under `dir` with the content or the target it has.
+fn tree(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let kind = std::fs::symlink_metadata(&path).unwrap().file_type();
+        let content = if kind.is_symlink() {
+            let target = std::fs::read_link(&path).unwrap();
+            target.to_str().unwrap().as_bytes().to_vec()
+        } else if kind.is_dir() {
+            found.extend(tree(&path));
+            Vec::new()
+        } else {
+            std::fs::read(&path).unwrap()
+        };
+        found.push((path, content));
+    }
+    found.sort();
+    found
+}
+
+/// A project with `go` installed, `comments.md` left out, and no record.
+fn without_a_record() -> Fixture {
+    let fx = Fixture::new();
+    fx.cmd("install", &["go"]).assert().success();
+    std::fs::remove_file(fx.copy("base", "comments.md")).unwrap();
+    std::fs::remove_file(fx.at(&format!("{INSTALL_DIR}/installed.json"))).unwrap();
+    fx
+}
+
+fn link(target: &str, path: &str) {
+    std::fs::create_dir_all(Path::new(path).parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(target, path).unwrap();
+}
+
+/// Runs every command, and names those that did not stop with 2, said that
+/// nothing is installed, gave no `reason`, or changed the project.
+fn commands_that_went_on(
+    fx: &Fixture,
+    reason: &str,
+    around: impl Fn(&mut dyn FnMut()),
+) -> Vec<String> {
+    let project = fx.project_dir();
+    let mut wrong = Vec::new();
+    for (sub, args) in [
+        ("check", &[][..]),
+        ("check", &["--lang", "go"]),
+        ("install", &["--lang", "rust"]),
+        ("update", &[]),
+        ("restore", &["--rule", "base/comments.md"]),
+        ("uninstall", &["--lang", "go"]),
+    ] {
+        let before = tree(Path::new(&project));
+        let mut output = None;
+        around(&mut || output = Some(fx.cmd(sub, &[]).args(args).output().unwrap()));
+        let output = output.unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let has_stopped = output.status.code() == Some(2)
+            && output.stdout.is_empty()
+            && stderr.starts_with("Error: ")
+            && stderr.contains(reason)
+            && !stderr.contains("not installed")
+            && !stderr.contains("no code-style language installed");
+        if !has_stopped || tree(Path::new(&project)) != before {
+            wrong.push(format!("{sub} {args:?}: {:?} {stderr}", output.status));
+        }
+    }
+    wrong
+}
+
+#[test]
+fn a_record_that_is_there_but_not_a_readable_file_stops_every_command() {
+    let record = format!("{INSTALL_DIR}/installed.json");
+    let mut wrong = Vec::new();
+    for (state, copies, reason) in [
+        (
+            "link to a missing folder",
+            "no copies",
+            "broken symbolic link",
+        ),
+        (
+            "link to a missing folder",
+            "every copy",
+            "broken symbolic link",
+        ),
+        (
+            "link to a missing folder",
+            "a rule left out",
+            "broken symbolic link",
+        ),
+        (
+            "link to a missing file",
+            "a rule left out",
+            "broken symbolic link",
+        ),
+        ("link to itself", "a rule left out", "installed.json: "),
+        ("folder", "no copies", "not a regular file"),
+        ("folder", "a rule left out", "not a regular file"),
+        ("device", "a rule left out", "not a regular file"),
+    ] {
+        let fx = match copies {
+            "no copies" => Fixture::new(),
+            "every copy" => {
+                let fx = without_a_record();
+                write(&fx.copy("base", "comments.md"), "# base/comments.md\n");
+                fx
+            }
+            _ => without_a_record(),
+        };
+        let path = fx.at(&record);
+        match state {
+            "link to a missing folder" => link("gone/record", &path),
+            "link to a missing file" => link("gone", &path),
+            "link to itself" => link("installed.json", &path),
+            "folder" => std::fs::create_dir_all(&path).unwrap(),
+            "device" => link("/dev/null", &path),
+            _ => panic!("no way to make {state}"),
+        }
+        for call in commands_that_went_on(&fx, reason, |run| run()) {
+            wrong.push(format!("{state}, {copies}: {call}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn an_install_folder_that_cannot_be_looked_into_stops_every_command() {
+    let mut wrong = Vec::new();
+    for (path, is_link, reason) in [
+        (INSTALL_DIR, false, "Not a directory"),
+        ("project/.claude", false, "Not a directory"),
+        (INSTALL_DIR, true, "broken symbolic link"),
+        ("project/.claude", true, "broken symbolic link"),
+    ] {
+        let fx = Fixture::new();
+        if is_link {
+            link("gone", &fx.at(path));
+        } else {
+            write(&fx.at(path), "");
+        }
+        for call in commands_that_went_on(&fx, reason, |run| run()) {
+            wrong.push(format!("{path} (link: {is_link}): {call}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_folder_without_permission_stops_every_command() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let set_mode = |path: &str, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    let mut wrong = Vec::new();
+    for (folder, mode) in [
+        (INSTALL_DIR, 0o600),
+        (INSTALL_DIR, 0o000),
+        ("project/.claude/rules", 0o000),
+    ] {
+        let fx = Fixture::new();
+        fx.cmd("install", &["go"]).assert().success();
+        std::fs::remove_file(fx.copy("base", "comments.md")).unwrap();
+        let folder = fx.at(folder);
+        let record = fx.at(&format!("{INSTALL_DIR}/installed.json"));
+        set_mode(&folder, mode);
+        let is_root = std::fs::symlink_metadata(&record).is_ok();
+        set_mode(&folder, 0o755);
+        if is_root {
+            return;
+        }
+        let without_permission = |run: &mut dyn FnMut()| {
+            set_mode(&folder, mode);
+            run();
+            set_mode(&folder, 0o755);
+        };
+        for call in commands_that_went_on(&fx, "Permission denied", without_permission) {
+            wrong.push(format!("{folder} {mode:o}: {call}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_record_behind_a_link_is_read_and_written() {
+    let fx = Fixture::new();
+    fx.cmd("install", &["go"]).assert().success();
+    std::fs::remove_file(fx.copy("base", "comments.md")).unwrap();
+    let record = fx.at(&format!("{INSTALL_DIR}/installed.json"));
+    let shared = fx.at("shared.json");
+    std::fs::rename(&record, &shared).unwrap();
+    link(&shared, &record);
+
+    fx.cmd("check", &[])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("base/comments.md=EXCLUDED"));
+    fx.cmd("install", &["rust"]).assert().success();
+    assert!(std::fs::read_to_string(&shared).unwrap().contains("rust"));
+    assert_eq!(std::fs::read_link(&record).unwrap(), Path::new(&shared));
+}
+
+#[test]
+fn an_install_without_a_record_is_still_read_from_its_folders() {
+    let fx = without_a_record();
+    fx.cmd("check", &[])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("code-style/go/go-naming.md=OK"))
+        .stdout(predicate::str::contains("code-style/base/comments.md=NEW"));
+    fx.cmd("uninstall", &["go"]).assert().success();
+    assert!(!Path::new(&fx.copy("go", "go-naming.md")).exists());
+    fx.cmd("check", &[])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("NEW"));
+}

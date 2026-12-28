@@ -274,11 +274,10 @@ impl<'w> Workspace<'w> {
     }
 
     fn remove_record(&self) -> Result<(), String> {
-        let path = self.paths.record_path();
-        if self.deps.fs.exists(&path) {
-            self.deps.fs.remove_file(&path)?;
+        if self.record.is_none() {
+            return Ok(());
         }
-        Ok(())
+        self.deps.fs.remove_file(&self.paths.record_path())
     }
 }
 
@@ -326,7 +325,7 @@ fn load_record(
     paths: &CodeStylePaths,
 ) -> Result<Option<InstallRecord>, String> {
     let path = paths.record_path();
-    if !deps.fs.exists(&path) {
+    if !deps.fs.has_file(&path)? {
         return Ok(None);
     }
     let content = read_copy(deps, &path)?;

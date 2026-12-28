@@ -4,6 +4,8 @@
 //! verbatim-copy judgement drift already owns is reused unchanged.
 
 use crate::drift::core::artifact::{ArtifactFs, RealArtifactFs};
+use std::io::ErrorKind;
+use std::path::Path;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DirEntries {
@@ -14,6 +16,9 @@ pub struct DirEntries {
 }
 
 pub trait RuleTreeFs: ArtifactFs {
+    /// `false` only when nothing is at `path`. What is there but cannot be
+    /// read as a file is an error.
+    fn has_file(&self, path: &str) -> Result<bool, String>;
     fn is_dir(&self, path: &str) -> bool;
     fn list_dir(&self, path: &str) -> Result<DirEntries, String>;
     /// Writes `content`, creating any missing parent directories first.
@@ -22,8 +27,33 @@ pub trait RuleTreeFs: ArtifactFs {
 }
 
 impl RuleTreeFs for RealArtifactFs {
+    fn has_file(&self, path: &str) -> Result<bool, String> {
+        let file = Path::new(path);
+        // A path through a broken link is NotFound too, so the nearest entry
+        // that is there tells whether the path is missing or cut off.
+        for entry in file.ancestors() {
+            match std::fs::symlink_metadata(entry) {
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("{path}: {e}")),
+                Ok(_) => {}
+            }
+            let found = std::fs::metadata(entry).map_err(|e| match e.kind() {
+                ErrorKind::NotFound => format!("{}: broken symbolic link", entry.display()),
+                _ => format!("{}: {e}", entry.display()),
+            })?;
+            if entry != file {
+                return Ok(false);
+            }
+            if !found.is_file() {
+                return Err(format!("{path}: not a regular file"));
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     fn is_dir(&self, path: &str) -> bool {
-        std::path::Path::new(path).is_dir()
+        Path::new(path).is_dir()
     }
 
     fn list_dir(&self, path: &str) -> Result<DirEntries, String> {
@@ -44,7 +74,7 @@ impl RuleTreeFs for RealArtifactFs {
     }
 
     fn write_creating_parents(&self, path: &str, content: &str) -> Result<(), String> {
-        if let Some(parent) = std::path::Path::new(path).parent() {
+        if let Some(parent) = Path::new(path).parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
         self.write(path, content)
