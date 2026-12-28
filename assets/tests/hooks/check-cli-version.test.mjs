@@ -242,7 +242,7 @@ describe('check-cli-version.sh with a CLI that leaves processes behind', () => {
       stdio: ['ignore', 'ignore', 'ignore'],
     })
     const ended = once(hook, 'exit')
-    for (let tries = 0; tries < 200 && recordedPids().length < 2; tries += 1) await sleep(20)
+    for (let tries = 0; tries < 300 && recordedPids().length < 2; tries += 1) await sleep(20)
 
     hook.kill('SIGTERM')
 

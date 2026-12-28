@@ -59,9 +59,13 @@ end_cli() {
     kill -9 "$pid" 2>/dev/null || true
   fi
 }
-trap '[[ -n "$pid" ]] || read -r -t 1 pid || true; end_cli; exit 0' HUP INT TERM
+# macOS bash 3.2 는 read 가 줄을 읽는 도중에도 trap 을 실행하고, 그때까지 읽은 글자는 trap 에서 보이지 않는다.
+cut=""
+trap 'cut=1' HUP INT TERM
 {
   read -r pid || true
+  trap 'end_cli; exit 0' HUP INT TERM
+  if [[ -n "$cut" ]]; then end_cli; exit 0; fi
   status=0
   # macOS bash 3.2 의 read -t 는 정수만 받고 시간 초과에 1 을, bash 4 이상은 128 보다 큰 값을 돌려준다.
   # bash 4.4 이상은 시간 초과에도 그때까지 읽은 조각을 변수에 남긴다.
