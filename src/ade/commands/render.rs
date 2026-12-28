@@ -112,7 +112,7 @@ pub fn header(facts: &Facts) -> String {
     let version = escape_unprintable(&facts.runtime.app_version);
     let github = match &facts.login {
         Ok(login) => format!("GitHub 로그인됨 ({login})"),
-        Err(error) => format!("GitHub 계정을 확인하지 못함: {}", gh_error(*error)),
+        Err(error) => format!("GitHub 계정을 확인하지 못함: {}", gh_error(error)),
     };
     format!("Orca {version} 실행 중 · {github}\n")
 }
@@ -343,7 +343,7 @@ fn event(event: &Event, report: &JobReport) -> String {
         }
         Event::Blocked(Blocked::GitHub(error)) => format!(
             "GitHub 계정을 확인하지 못해서 켜지 않았습니다. {}",
-            gh_error(*error)
+            gh_error(error)
         ),
         Event::HeldForText => {
             "프롬프트나 사전 확인을 직접 고친 자동화라 켜지 않았습니다. 내용을 확인하고 Orca에서 직접 켜세요"
@@ -550,10 +550,10 @@ fn orca_error(error: &OrcaError) -> String {
     }
 }
 
-fn gh_error(error: GhError) -> &'static str {
+fn gh_error(error: &GhError) -> &'static str {
     match error {
         GhError::Auth => "`gh auth login`으로 로그인하세요",
-        GhError::NotFound => {
+        GhError::NotFound | GhError::CannotRun(_) => {
             "`gh`를 찾을 수 없거나 실행할 수 없습니다. 설치했으면 `atelier config set paths.gh <절대 경로>`로 정하세요"
         }
         GhError::PathUnusable => "PATH에 `/usr/bin` 같은 절대 경로를 넣으세요",

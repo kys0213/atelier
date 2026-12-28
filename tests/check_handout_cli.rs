@@ -115,7 +115,7 @@ fn due_prints_exactly_the_documented_form() {
   "skipped_checks": {{
     "total": 0,
     "names": [],
-    "truncated": false
+    "is_truncated": false
   }}
 }}
 "#,
@@ -131,7 +131,7 @@ fn due_without_items_is_a_success_with_empty_lists() {
     let mut due = due(&home);
     assert!(due["generated_at"].as_u64().unwrap() > PAST);
     due.as_object_mut().unwrap().shift_remove("generated_at");
-    let empty = r#"{"schema":1,"job":"intake","items":[],"in_progress":0,"lease_expired":0,"pending_remaining":0,"errors":[],"skipped_checks":{"total":0,"names":[],"truncated":false}}"#;
+    let empty = r#"{"schema":1,"job":"intake","items":[],"in_progress":0,"lease_expired":0,"pending_remaining":0,"errors":[],"skipped_checks":{"total":0,"names":[],"is_truncated":false}}"#;
     assert_eq!(due.to_string(), empty);
 }
 
@@ -492,6 +492,96 @@ fn settings_without_repos_leave_the_ledger_alone() {
         assert_eq!(home.code(command), 3, "{command:?}");
     }
     assert_eq!(fs::read(home.ledger_path()).unwrap(), before);
+}
+
+/// How a program that reads the answer can judge a code it may not know.
+fn may_pass_by_itself(failure: &Value) -> bool {
+    failure["class"] == "transient"
+}
+
+#[test]
+fn a_reader_judges_a_code_it_does_not_know_by_its_class() {
+    let home = Home::watching(&[APP, OTHER]);
+    let mut ledger = home.ledger();
+    for (repo, code, class) in [
+        (APP, "gh_not_found_in_two_folders", "fix"),
+        (OTHER, "network_of_the_future", "transient"),
+    ] {
+        ledger["scopes"]["new.issue"][repo]["fail"] =
+            json!({"code": code, "class": class, "since": PAST, "count": 3});
+    }
+    home.write_ledger(&ledger);
+    let judged = |failures: Vec<&Value>| {
+        let mut judged: Vec<_> = failures
+            .into_iter()
+            .map(|it| {
+                (
+                    it["code"].as_str().unwrap().to_string(),
+                    may_pass_by_itself(it),
+                )
+            })
+            .collect();
+        judged.sort();
+        judged
+    };
+    let expected = [
+        ("gh_not_found_in_two_folders".to_string(), false),
+        ("network_of_the_future".to_string(), true),
+    ];
+    let intake = due(&home);
+    assert_eq!(
+        judged(intake["errors"].as_array().unwrap().iter().collect()),
+        expected
+    );
+
+    assert_eq!(home.code(&["run", "health"]), 0);
+    let health = home.run(&["due", "health"]).stdout;
+    let health: Value = serde_json::from_str(&health).unwrap();
+    let items = health["items"].as_array().unwrap().iter();
+    assert_eq!(judged(items.map(|item| &item["facts"]).collect()), expected);
+    assert_eq!(
+        judged(health["errors"].as_array().unwrap().iter().collect()),
+        expected
+    );
+}
+
+fn assert_codes_have_classes(json: &Value, seen: &mut usize) {
+    match json {
+        Value::Object(fields) => {
+            if fields.contains_key("code") {
+                assert!(fields.get("class").is_some_and(Value::is_string), "{json}");
+                *seen += 1;
+            }
+            fields
+                .values()
+                .for_each(|it| assert_codes_have_classes(it, seen));
+        }
+        Value::Array(items) => items
+            .iter()
+            .for_each(|it| assert_codes_have_classes(it, seen)),
+        _ => {}
+    }
+}
+
+#[test]
+fn a_code_in_json_always_has_its_class() {
+    let home = Home::watching(&[APP]);
+    home.fails(APP, "HTTP 401");
+    home.configure(json!({"schema": 1, "repos": [APP],
+                          "jobs": {"intake": {"checks": ["new", "new.discord"]}}}));
+    assert_eq!(home.code(&["run", "intake"]), 5);
+    assert_eq!(home.code(&["run", "health"]), 0);
+    let read = |name: &str| fs::read_to_string(home.at(name)).unwrap();
+    let mut documents = vec![
+        read(".atelier/state/intake.json"),
+        read(".atelier/state/health.json"),
+    ];
+    documents.extend(["intake", "health"].map(|job| home.run(&["due", job]).stdout));
+    for (document, codes) in documents.iter().zip([1, 2, 1, 3]) {
+        let mut seen = 0;
+        assert_codes_have_classes(&serde_json::from_str(document).unwrap(), &mut seen);
+        assert_eq!(seen, codes, "{document}");
+    }
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 mod check_engine_mocks;
 
-use atelier::check::core::engine::{Class, Outcome, Scan, ScopeId, Ticket, Verdict};
+use atelier::check::core::engine::{Outcome, Scan, ScopeId, Ticket, Verdict};
 use check_engine_mocks::*;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -121,7 +121,7 @@ impl World {
                     tells_skipped_checks: false,
                 })
             }
-            Read::Failed => failed("network", Class::Transient),
+            Read::Failed => failed("network"),
             Read::NotTried => not_tried(),
         });
         let outcomes: BTreeMap<_, _> = ids().into_iter().zip(outcomes).collect();

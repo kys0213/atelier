@@ -1,8 +1,9 @@
-use super::transitions::Class;
+use super::code::Class;
 use crate::check::core::rules;
 use crate::config::core::checks::Rule;
 use crate::config::core::key::Job;
 use crate::shared::store::{AtelierHome, Document};
+use crate::shared::text::without_value;
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -16,7 +17,7 @@ const SCHEMA: u64 = 1;
 pub struct Ledger {
     #[serde(default)]
     pub(super) gen: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_runs")]
     pub(super) runs: Runs,
     #[serde(default)]
     pub(super) scopes: Scopes,
@@ -320,7 +321,7 @@ impl From<Scopes> for Map<String, Value> {
 ///
 /// serde_json ends its message with the position in the text it read. That text
 /// is not the file, so the position is left out.
-fn from_json<T: DeserializeOwned>(value: &Value) -> Result<T, String> {
+fn parse<T: DeserializeOwned>(value: &Value) -> Result<T, String> {
     serde_json::from_str(&value.to_string()).map_err(|error| {
         let position = format!(" at line {} column {}", error.line(), error.column());
         let message = error.to_string();
@@ -328,24 +329,38 @@ fn from_json<T: DeserializeOwned>(value: &Value) -> Result<T, String> {
     })
 }
 
-/// serde puts the value it did not expect between the kind of the error and
-/// what it expected. That value can hold text that other people wrote.
-fn without_value(message: &str) -> String {
-    let kinds = [
-        ("invalid type", ": "),
-        ("invalid value", ": "),
-        ("unknown variant", " `"),
-    ];
-    let ends = kinds.iter().filter_map(|(kind, before_value)| {
-        let start = message.find(&format!("{kind}{before_value}"))?;
-        Some(start + kind.len())
+/// How serde begins an error that does not name the field.
+const PLACELESS: [&str; 4] = [
+    "invalid type",
+    "invalid value",
+    "unknown variant",
+    "data did not match any variant",
+];
+
+/// Reads a record. The error names the field that is wrong, but not its value.
+fn from_json<T: DeserializeOwned>(value: &Value) -> Result<T, String> {
+    parse(value).map_err(|error| {
+        let says_no_place = PLACELESS.iter().any(|start| error.starts_with(start));
+        let field = value.as_object().filter(|_| says_no_place);
+        let field = field.and_then(|fields| wrong_field::<T>(fields, &error));
+        match field {
+            Some(name) => format!("`{name}`: {error}"),
+            None => error,
+        }
+    })
+}
+
+/// The field that alone gives the same error as the whole record.
+fn wrong_field<'a, T: DeserializeOwned>(
+    fields: &'a Map<String, Value>,
+    error: &str,
+) -> Option<&'a str> {
+    let mut fields = fields.iter();
+    let wrong = fields.find(|(name, value)| {
+        let alone = Map::from_iter([(name.to_string(), (*value).clone())]);
+        parse::<T>(&Value::Object(alone)).is_err_and(|alone| alone == error)
     });
-    let Some(end) = ends.min() else {
-        return message.to_string();
-    };
-    let (kept, rest) = message.split_at(end);
-    let expected = rest.rfind(", expected ").map_or("", |at| &rest[at..]);
-    format!("{kept}{expected}")
+    wrong.map(|(name, _)| name.as_str())
 }
 
 /// An error starts with the name of the record.
@@ -357,6 +372,11 @@ fn read_records<T: DeserializeOwned>(
         Ok((name, record))
     });
     records.collect()
+}
+
+fn read_runs<'de, D: Deserializer<'de>>(runs: D) -> Result<Runs, D::Error> {
+    let runs = from_json(&Value::deserialize(runs)?);
+    runs.map_err(|error| D::Error::custom(format_args!("`runs`: {error}")))
 }
 
 fn read_items<'de, D: Deserializer<'de>>(items: D) -> Result<BTreeMap<String, Item>, D::Error> {

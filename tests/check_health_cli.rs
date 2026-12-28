@@ -53,6 +53,7 @@ fn a_failure_of_another_job_is_handed_out_and_closed() {
             "job",
             "rule",
             "failed_unit",
+            "check",
             "code",
             "class",
             "since",
@@ -60,6 +61,7 @@ fn a_failure_of_another_job_is_handed_out_and_closed() {
         ]
     );
     assert_eq!(facts["failed_unit"], "Example-Org/App");
+    assert_eq!(facts["check"], Value::Null);
     assert_eq!(
         (&item["untrusted"], &item["truncated"]),
         (&json!({}), &json!([]))
@@ -184,10 +186,11 @@ fn dead_round() -> Value {
 
 #[test]
 fn a_failure_of_a_whole_job_is_told_after_its_item_is_closed() {
-    for (code, ledger) in [
-        ("round_unfinished", dead_round().to_string()),
-        ("items_unclaimed", waiting(3).to_string()),
-        ("ledger_unreadable", "{".to_string()),
+    let past = "2023-11-14 22:13 UTC부터 ";
+    for (code, ledger, since) in [
+        ("round_unfinished", dead_round().to_string(), past),
+        ("items_unclaimed", waiting(3).to_string(), past),
+        ("ledger_unreadable", "{".to_string(), " UTC부터 "),
     ] {
         let home = with_intake(ledger);
         let start = format!("이어지는 고장: intake ({code}): ");
@@ -198,7 +201,7 @@ fn a_failure_of_a_whole_job_is_told_after_its_item_is_closed() {
             let lines: Vec<_> = lines.iter().filter(|line| line.contains("고장")).collect();
             assert_eq!(lines.len(), 1, "{code}: {}", run.stderr);
             assert!(lines[0].starts_with(&start), "{}", lines[0]);
-            assert!(lines[0].contains(" UTC부터 "), "{}", lines[0]);
+            assert!(lines[0].contains(since), "{}", lines[0]);
             assert!(lines[0].contains("`atelier check "), "{}", lines[0]);
         };
         told(0);
@@ -247,7 +250,13 @@ fn the_other_failures_of_a_job_are_told_without_a_repo() {
     ] {
         let home = Home::with_config(json!({"schema": 1}));
         home.write_ledger(ledger);
-        assert_eq!(home.code(&["run", "health"]), 0);
+        let told = home.run(&["run", "health"]);
+        assert_eq!(told.code, 0);
+        assert!(
+            told.stderr.contains("저장소를 다시 넣고"),
+            "{}",
+            told.stderr
+        );
         if code == "items_unclaimed" {
             for command in ["run", "preview"] {
                 let told = home.run(&[command, "health"]);
@@ -260,6 +269,78 @@ fn the_other_failures_of_a_job_are_told_without_a_repo() {
             }
         }
         assert_eq!(due(&home)[0]["facts"]["code"], code);
+    }
+}
+
+#[test]
+fn a_job_without_a_known_check_is_not_one_without_a_repo() {
+    for checks in [json!([]), json!(["new.discord"])] {
+        for (code, ledger, command) in [
+            (
+                "items_unclaimed",
+                waiting(3).to_string(),
+                "`atelier check run intake`",
+            ),
+            (
+                "ledger_unreadable",
+                "{".to_string(),
+                "`atelier check preview intake`",
+            ),
+        ] {
+            let home = Home::with_config(json!({"schema": 1, "repos": [APP],
+                "jobs": {"intake": {"checks": checks}}}));
+            home.write_ledger(ledger);
+            for asked in ["run", "preview"] {
+                let told = home.run(&[asked, "health"]);
+                let told = told.stdout + &told.stderr;
+                let start = format!("({code}): ");
+                let line = told.lines().find(|line| line.contains(&start)).unwrap();
+                assert!(line.contains("jobs.intake.checks"), "{line}");
+                assert!(line.contains("아는 점검"), "{line}");
+                assert!(line.contains(command), "{line}");
+                assert!(!line.contains("check due"), "{line}");
+                assert!(!line.contains("저장소"), "{line}");
+            }
+        }
+    }
+}
+
+#[test]
+fn repos_that_fail_together_are_told_in_one_answer() {
+    let repos: Vec<_> = (1..=12).map(|n| format!("example-org/r{n}")).collect();
+    let repos: Vec<_> = repos.iter().map(String::as_str).collect();
+    for (count, handed_out, left) in [(3, vec![3, 0], 0), (12, vec![10, 2, 0], 2)] {
+        let repos = &repos[..count];
+        let home = Home::watching(repos);
+        repos.iter().for_each(|repo| home.fails(repo, "HTTP 401"));
+        assert_eq!(home.code(&["run", "intake"]), 5);
+        let run = home.run(&["run", "health"]);
+        assert_eq!(run.code, 0);
+        assert_eq!(run.stdout, format!("새 건 {count}, 대기 {count}, 실패 0\n"));
+        assert_eq!(run.stderr.matches(" (auth): ").count(), count);
+
+        let mut told = Vec::new();
+        for (round, expected) in handed_out.into_iter().enumerate() {
+            let due = home.run(&["due", "health"]);
+            let due: Value = serde_json::from_str(&due.stdout).unwrap();
+            let items = due["items"].as_array().unwrap();
+            assert_eq!(items.len(), expected);
+            if round == 0 {
+                assert_eq!(due["pending_remaining"], left);
+                assert_eq!(home.code(&["run", "health"]), i32::from(left == 0));
+            }
+            let errors = due["errors"].as_array().unwrap().iter();
+            let mut errors: Vec<_> = errors.map(|it| it["unit"].as_str().unwrap()).collect();
+            errors.sort();
+            let mut all = repos.to_vec();
+            all.sort();
+            assert_eq!(errors, all);
+            told.extend(items.iter().map(|item| item["key"].to_string()));
+        }
+        told.sort();
+        told.dedup();
+        assert_eq!(told.len(), count);
+        assert_eq!(home.code(&["run", "health"]), 1);
     }
 }
 

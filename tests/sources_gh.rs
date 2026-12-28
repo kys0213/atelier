@@ -400,6 +400,10 @@ fn failures_are_told_apart_by_the_first_signal_that_fits() {
         std::fs::write(fx.at("bin/gh.code"), code.to_string()).unwrap();
         assert_eq!(fx.issues(0), Err(expected), "{code} {stderr}");
     }
+    for code in [126, 127] {
+        let fx = Fixture::new(&format!("echo 'HTTP 401' >&2; exit {code}"));
+        assert_eq!(fx.issues(0), Err(GhError::CannotRun(fx.at("bin/gh"))));
+    }
     let killed = Fixture::new("kill -9 $$");
     assert_eq!(killed.issues(0), Err(GhError::Unknown));
     let flooding = Fixture::new("cat \"$0.bytes\"");
@@ -421,8 +425,10 @@ fn a_configured_path_is_the_only_one_used() {
     let elsewhere = || Some(OsString::from("/usr/bin:/bin"));
 
     assert_eq!(ask("bin/gh", elsewhere()), Ok(vec![1]));
-    for unusable in ["missing", "plain", "folder"] {
-        assert_eq!(ask(unusable, Some(fx.path())), Err(GhError::NotFound));
+    assert_eq!(ask("missing", Some(fx.path())), Err(GhError::NotFound));
+    for unusable in ["plain", "folder"] {
+        let expected = GhError::CannotRun(fx.at(unusable));
+        assert_eq!(ask(unusable, Some(fx.path())), Err(expected));
     }
     let nowhere = Some(fx.at("folder").into_os_string());
     assert_eq!(ask("", nowhere), Err(GhError::NotFound));
@@ -537,6 +543,7 @@ fn every_failure_has_its_code_and_class() {
     for (error, code, class) in [
         (GhError::PathUnusable, "path_unusable", fix),
         (GhError::NotFound, "gh_not_found", fix),
+        (GhError::CannotRun("/bin/gh".into()), "gh_not_found", fix),
         (GhError::TimedOut, "timeout", transient),
         (GhError::OutputTooLarge, "output_too_large", fix),
         (GhError::Auth, "auth", fix),
@@ -553,7 +560,7 @@ fn every_failure_has_its_code_and_class() {
         (GhError::Unknown, "unknown", fix),
     ] {
         let failure = Failure::from(error);
-        assert_eq!((failure.code.as_str(), failure.class), (code, class));
+        assert_eq!((failure.code.name(), failure.code.class()), (code, class));
     }
 }
 

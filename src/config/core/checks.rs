@@ -34,13 +34,26 @@ impl Rule {
     }
 }
 
+/// The names that can be written in `checks`.
+const KNOWN: [(&str, &[Rule]); 4] = [
+    ("new", &[Rule::NewIssue]),
+    ("new.issue", &[Rule::NewIssue]),
+    ("health", &[Rule::HealthCheck]),
+    ("health.check", &[Rule::HealthCheck]),
+];
+
 /// Resolves a name written in `checks`; `None` when this binary has no such check.
 pub fn rules_of(check: &str) -> Option<&'static [Rule]> {
-    match check {
-        "new" | "new.issue" => Some(&[Rule::NewIssue]),
-        "health" | "health.check" => Some(&[Rule::HealthCheck]),
-        _ => None,
-    }
+    let known = KNOWN.iter().find(|(name, _)| *name == check);
+    known.map(|(_, rules)| *rules)
+}
+
+/// Tells the names that this version knows.
+pub(super) fn known_checks() -> String {
+    format!(
+        "이 버전이 아는 점검: {}",
+        KNOWN.map(|(name, _)| name).join(", ")
+    )
 }
 
 /// The names in `checks` of a job that this binary has no check for. They are
@@ -109,7 +122,8 @@ pub fn show_check(name: &str) -> String {
 /// Holds no name from the settings, for a user may run the command in it.
 pub fn advice_on_skipped(job: Job) -> String {
     format!(
-        "이 점검을 쓰려면 atelier를 업데이트하세요. 업데이트할 예정이면 설정에서 지우지 마세요. 쓰지 않으려면 `atelier config set {} <남길 점검>`으로 지우세요",
+        "{}. 잘못 적은 이름이면 고치세요. 더 새로운 버전의 점검을 쓰려면 atelier를 업데이트하세요. 업데이트할 예정이면 설정에서 지우지 마세요. 쓰지 않으려면 `atelier config set {} <남길 점검>`으로 지우세요",
+        known_checks(),
         Key::Checks(job).name()
     )
 }

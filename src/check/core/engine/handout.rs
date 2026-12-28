@@ -1,5 +1,6 @@
+use super::code::Class;
 use super::ledger::{AckResult, Item, Ledger, ScopeId, State};
-use super::transitions::{lease_ended, Class, LEASE};
+use super::transitions::{lease_ended, LEASE};
 use serde_json::{Map, Value};
 
 const DUE_LIMIT: usize = 10;
