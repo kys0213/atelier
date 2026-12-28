@@ -141,19 +141,26 @@ fn text(bytes: &[u8]) -> &str {
     std::str::from_utf8(bytes).unwrap()
 }
 
-const SELECTIONS: [&str; 5] = [
-    "uninstall --lang go",
-    "uninstall --lang go --app cli",
-    "uninstall --app cli",
-    "uninstall --lang go --lang rust",
-    "uninstall --lang go --lang rust --app cli",
+/// What to uninstall, and how to install what stays.
+const SELECTIONS: [(&str, Option<&str>); 5] = [
+    ("uninstall --lang go", Some("install --lang rust --app cli")),
+    ("uninstall --lang go --app cli", Some("install --lang rust")),
+    ("uninstall --app cli", Some("install --lang go --lang rust")),
+    ("uninstall --lang go --lang rust", None),
+    ("uninstall --lang go --lang rust --app cli", None),
 ];
+
+/// The command in `stderr` that installs what stays.
+fn install_of_the_rest(stderr: &[u8]) -> Option<&str> {
+    let (_, rest) = text(stderr).split_once("remove that link and run ")?;
+    Some(rest.split_once(" here. ").unwrap().0)
+}
 
 #[test]
 fn uninstall_stops_when_a_parent_folder_leads_out_of_the_project() {
     let mut wrong = Vec::new();
     for parent in PARENTS {
-        for args in SELECTIONS {
+        for (args, install) in SELECTIONS {
             let sb = Sandbox::new();
             let link = sb.at("project").join(parent);
             sb.swap_for_link(&link, &sb.at("outside/shared"));
@@ -162,8 +169,13 @@ fn uninstall_stops_when_a_parent_folder_leads_out_of_the_project() {
 
             let output = sb.run(args);
 
+            let keep = install.map_or(String::new(), |install| {
+                format!(
+                    "To leave out only what you named, remove that link and run {install} here. "
+                )
+            });
             let expected = format!(
-                "Error: the rules are outside the project, so nothing was changed: {} is a symbolic link, and the rules are really in {}. To detach only this project, remove that link yourself; whatever else it leads to is detached too. To remove the rules for everyone who uses them, delete what is in {} yourself.\n",
+                "Error: the rules are outside the project, so nothing was changed: {} is a symbolic link, and the rules are really in {}. To detach only this project, remove that link yourself; whatever else it leads to is detached too. {keep}To remove the rules for everyone who uses them, delete what is in {} yourself.\n",
                 link.display(),
                 real.display(),
                 real.display()
@@ -222,6 +234,74 @@ fn what_the_error_says_detaches_the_project_or_removes_the_rules() {
         std::fs::remove_dir_all(real.join(INSTALL_DIR)).unwrap();
         std::fs::create_dir(real.join(INSTALL_DIR)).unwrap();
         is_not_installed(&sb);
+    }
+}
+
+#[test]
+fn what_the_error_says_leaves_out_only_what_was_named() {
+    for parent in PARENTS {
+        for (args, install) in SELECTIONS {
+            let sb = Sandbox::new();
+            let link = sb.at("project").join(parent);
+            sb.swap_for_link(&link, &sb.at("my shared").join(parent));
+            let outside = tree(&sb.at("my shared"));
+            let stopped = sb.run(args);
+            let case = format!("{parent}, {args}: {stopped:?}");
+            assert_eq!(stopped.status.code(), Some(2), "{case}");
+            assert_eq!(install_of_the_rest(&stopped.stderr), install, "{case}");
+
+            std::fs::remove_file(&link).unwrap();
+            if let Some(install) = install {
+                let installed = sb.run(install);
+                assert_eq!(installed.status.code(), Some(0), "{case}: {installed:?}");
+                for (flag, group) in [("--lang", "go"), ("--lang", "rust"), ("--app", "cli")] {
+                    let stays = !args.contains(&format!("{flag} {group}"));
+                    assert_eq!(sb.installed(group).is_dir(), stays, "{case}: {group}");
+                }
+            }
+            let (code, stdout) = sb.check();
+            assert_eq!(
+                code,
+                install.map_or(Some(2), |_| Some(0)),
+                "{case}: {stdout}"
+            );
+            assert_eq!(
+                stdout.starts_with("code-style=NOT_INSTALLED"),
+                install.is_none(),
+                "{case}: {stdout}"
+            );
+            assert_eq!(tree(&sb.at("my shared")), outside, "{case}");
+        }
+    }
+}
+
+#[test]
+fn the_error_offers_to_install_only_what_the_plugin_has() {
+    for (gone, args, install) in [
+        (
+            "lang/rust",
+            "uninstall --app cli",
+            Some("install --lang go"),
+        ),
+        ("lang/rust", "uninstall --lang go", None),
+        (
+            "app/cli",
+            "uninstall --lang go",
+            Some("install --lang rust"),
+        ),
+    ] {
+        let sb = Sandbox::new();
+        sb.swap_for_link(&sb.at("project/.claude"), &sb.at("outside"));
+        std::fs::remove_dir_all(sb.source(gone)).unwrap();
+
+        let stopped = sb.run(args);
+
+        assert_eq!(stopped.status.code(), Some(2), "{gone}: {stopped:?}");
+        assert_eq!(
+            install_of_the_rest(&stopped.stderr),
+            install,
+            "{gone}, {args}"
+        );
     }
 }
 

@@ -37,7 +37,7 @@ pub fn run(
         }
     }
 
-    require_rules_in_project(deps, paths)?;
+    require_rules_in_project(deps, paths, install_of_the_rest(&ws, selection))?;
 
     let leaves_no_language = installed_langs
         .iter()
@@ -67,7 +67,28 @@ pub fn run(
     Ok(report)
 }
 
-fn require_rules_in_project(deps: &CodeStyleDeps, paths: &CodeStylePaths) -> Result<(), String> {
+/// The command that installs what is left of the install without `selection`.
+/// `None` when the plugin has no language for it.
+fn install_of_the_rest(ws: &Workspace, selection: &Selection) -> Option<String> {
+    let rest = |installed: BTreeSet<String>, shipped: &BTreeSet<String>, named: &[String]| {
+        let stays = |name: &String| shipped.contains(name) && !named.contains(name);
+        installed.into_iter().filter(stays).collect::<Vec<_>>()
+    };
+    let langs = rest(ws.installed_langs(), &ws.langs, &selection.langs);
+    let apps = rest(ws.installed_apps(), &ws.apps, &selection.apps);
+    if langs.is_empty() {
+        return None;
+    }
+    let langs = langs.iter().map(|lang| format!(" --lang {lang}"));
+    let apps = apps.iter().map(|app| format!(" --app {app}"));
+    Some(format!("install{}", langs.chain(apps).collect::<String>()))
+}
+
+fn require_rules_in_project(
+    deps: &CodeStyleDeps,
+    paths: &CodeStylePaths,
+    install_of_the_rest: Option<String>,
+) -> Result<(), String> {
     let project = deps.fs.real_path(&paths.project_dir)?;
     let rules = deps.fs.real_path(&paths.install_root())?;
     if rules.starts_with(&project) {
@@ -90,12 +111,18 @@ fn require_rules_in_project(deps: &CodeStyleDeps, paths: &CodeStylePaths) -> Res
         Some(other) => format!(", or run uninstall with --project-dir {}", shown(other)),
         None => String::new(),
     };
+    let keep = match install_of_the_rest {
+        Some(install) => {
+            format!("To leave out only what you named, remove that link and run {install} here. ")
+        }
+        None => String::new(),
+    };
     Err(format!(
         "the rules are outside the project, so nothing was changed: \
          {link} is a symbolic link, and the rules are really in {rules}. \
          To detach only this project, remove that link yourself; \
          whatever else it leads to is detached too. \
-         To remove the rules for everyone who uses them, \
+         {keep}To remove the rules for everyone who uses them, \
          delete what is in {rules} yourself{elsewhere}.",
         link = escape_unprintable(&link),
         rules = shown(&rules),
