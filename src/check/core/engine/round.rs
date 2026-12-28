@@ -15,7 +15,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::time::Duration;
 
-const BUDGET: Duration = Duration::from_secs(45);
+/// The time that all the reads of a round share.
+pub const BUDGET: Duration = Duration::from_secs(45);
 
 /// Reads the scopes of `rules` and hands out what they found. The ledger is locked while a round starts and
 /// ends, not while the rules read.

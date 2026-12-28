@@ -1,7 +1,7 @@
 use super::code::Class;
 use crate::check::core::rules;
 use crate::config::core::checks::Rule;
-use crate::shared::text::without_value;
+use crate::shared::text::{cut, without_value};
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -290,7 +290,7 @@ impl TryFrom<Map<String, Value>> for Scopes {
             for (unit, scope) in units.map_err(|e| format!("{name}: {e}"))? {
                 let id = ScopeId::new(rule, &unit);
                 if scopes.known.contains_key(&id) {
-                    return Err(format!("{name}: `{}` is recorded twice", id.unit));
+                    return Err(format!("{name}: {} is recorded twice", shown(&id.unit)));
                 }
                 scopes.known.insert(id, scope);
             }
@@ -325,8 +325,12 @@ fn parse<T: DeserializeOwned>(value: &Value) -> Result<T, String> {
     })
 }
 
+/// The part of a longer name that an error shows.
+const MAX_NAME: usize = 100;
+
 /// How serde begins an error that does not name the field.
-const PLACELESS: [&str; 4] = [
+const PLACELESS: [&str; 5] = [
+    "expected value",
     "invalid type",
     "invalid value",
     "unknown variant",
@@ -359,12 +363,19 @@ fn wrong_field<'a, T: DeserializeOwned>(
     wrong.map(|(name, _)| name.as_str())
 }
 
+fn shown(name: &str) -> String {
+    match cut(name, MAX_NAME) {
+        Some(start) => format!("`{start}…`"),
+        None => format!("`{name}`"),
+    }
+}
+
 /// An error starts with the name of the record.
 fn read_records<T: DeserializeOwned>(
     records: Map<String, Value>,
 ) -> Result<BTreeMap<String, T>, String> {
     let records = records.into_iter().map(|(name, record)| {
-        let record = from_json(&record).map_err(|error| format!("`{name}`: {error}"))?;
+        let record = from_json(&record).map_err(|error| format!("{}: {error}", shown(&name)))?;
         Ok((name, record))
     });
     records.collect()

@@ -1,3 +1,4 @@
+pub mod ade;
 pub mod check;
 pub mod cli;
 pub mod code_style;

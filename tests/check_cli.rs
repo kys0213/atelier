@@ -312,7 +312,10 @@ fn a_repo_with_more_than_1000_open_issues_fails_alone_and_can_be_left_out() {
     let follow = |line: &str, advice: usize| {
         let command = line.split('`').nth(2 * advice + 1).unwrap();
         let mut shell = Command::new("/bin/sh");
-        shell.args(["-c", command]).env("HOME", home.at(""));
+        shell
+            .args(["-c", command])
+            .env_clear()
+            .env("HOME", home.at(""));
         let ran = shell.env("PATH", &path).output().unwrap();
         assert!(ran.status.success(), "{command}");
     };
@@ -452,6 +455,23 @@ fn a_ledger_in_another_form_is_told_with_the_record_that_is_wrong() {
         );
         assert_eq!(told.matches(char::is_control).count(), 1, "{told}");
         assert!(!told.contains('\u{202e}'), "{told}");
+    }
+}
+
+#[test]
+fn a_long_name_in_the_ledger_is_cut_in_the_error() {
+    let long = format!("example-org/{}", "x".repeat(5000));
+    let cut = format!("`{}…`", &long[..100]);
+    for units in [
+        json!({&long: {"gen": "x"}}),
+        json!({&long: {}, long.to_uppercase(): {}}),
+        json!({APP: {"items": {&long: {}}}}),
+    ] {
+        let home = Home::with_config(json!({"schema": 1, "repos": [APP]}));
+        home.write_ledger(json!({"schema": 1, "scopes": {"new.issue": units}}));
+        let told = home.run(&["run", "intake"]).stderr;
+        assert!(told.contains(&cut), "{told}");
+        assert!(!told.contains(&long[..101]), "{told}");
     }
 }
 
@@ -870,6 +890,16 @@ fn the_field_that_is_wrong_is_named_without_its_value() {
             item("state", json!("SECRET")),
             format!("({of_app}`k`: `state`: "),
             "`pending`",
+        ),
+        (
+            item("state", json!(77)),
+            format!("({of_app}`k`: `state`: "),
+            "",
+        ),
+        (
+            item("state", json!(["SECRET"])),
+            format!("({of_app}`k`: `state`: "),
+            "",
         ),
         (
             item("tries", json!(7_777_777_777_u64)),

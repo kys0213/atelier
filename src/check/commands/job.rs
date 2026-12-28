@@ -34,12 +34,7 @@ impl JobChecks {
         home: Option<OsString>,
         path: Option<OsString>,
     ) -> Result<Self, Vec<String>> {
-        let job = Job::parse(name).ok_or_else(|| {
-            let known = Job::ALL.map(Job::name).join(", ");
-            vec![format!(
-                "오류: 모르는 작업입니다: {name:?}. 쓸 수 있는 작업: {known}"
-            )]
-        })?;
+        let job = parse_job(name).map_err(|line| vec![line])?;
         let home = AtelierHome::new(home).map_err(|error| vec![error.line()])?;
         let config = ConfigService::new(home.document("config.json", CONFIG_SCHEMA));
         let settings = config
@@ -78,6 +73,14 @@ impl JobChecks {
             warnings: settings.warnings().to_vec(),
         })
     }
+}
+
+/// The error is the line for the user.
+pub fn parse_job(name: &str) -> Result<Job, String> {
+    Job::parse(name).ok_or_else(|| {
+        let known = Job::ALL.map(Job::name).join(", ");
+        format!("오류: 모르는 작업입니다: {name:?}. 쓸 수 있는 작업: {known}")
+    })
 }
 
 fn ledger(home: &AtelierHome, job: Job) -> Document {
