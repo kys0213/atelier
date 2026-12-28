@@ -788,6 +788,111 @@ fn a_damaged_ledger_is_described_without_what_it_holds() {
 }
 
 #[test]
+fn a_file_that_is_one_text_is_described_without_it() {
+    for (file, code) in [("state/intake.json", 4), ("config.json", 3)] {
+        let home = Home::watching(&[APP]);
+        let text = json!("SECRET, expected TITLE").to_string();
+        fs::write(home.at(&format!(".atelier/{file}")), text).unwrap();
+        for command in ["run", "baseline", "preview", "due"] {
+            let ended = home.run(&[command, "intake"]);
+            assert_eq!(ended.code, code);
+            assert!(ended.stderr.contains(file), "{}", ended.stderr);
+            assert!(ended.stderr.contains("expected a map"), "{}", ended.stderr);
+            assert!(!ended.stderr.contains("SECRET"), "{}", ended.stderr);
+            assert!(!ended.stderr.contains("TITLE"), "{}", ended.stderr);
+        }
+    }
+}
+
+#[test]
+fn the_field_that_is_wrong_is_named_without_its_value() {
+    let item = |name: &str, value: Value| {
+        let mut item = json!({"state": "pending", "first": PAST, "seen": PAST, "tries": 0,
+                              "facts": {}, "untrusted": {}});
+        item[name] = value;
+        json!({"scopes": {"new.issue": {APP: {"items": {"k": item}}}}})
+    };
+    let scope = |scope: Value| json!({"scopes": {"new.issue": {APP: scope}}});
+    let of_app = "new.issue: `example-org/app`: ";
+    let number_as_key = "expected key to be a number in quotes";
+    let cases = [
+        (
+            json!({"gen": "SECRET"}),
+            "(`gen`: ".to_string(),
+            "expected u64",
+        ),
+        (
+            json!({"runs": "SECRET"}),
+            "(`runs`: ".to_string(),
+            ", expected ",
+        ),
+        (
+            json!({"runs": {"open": "SECRET"}}),
+            "(`runs`: `open`: ".to_string(),
+            "expected a map",
+        ),
+        (
+            json!({"runs": {"open": {"SECRET": {"at": 1}}}}),
+            "(`runs`: `open`: ".to_string(),
+            number_as_key,
+        ),
+        (
+            json!({"runs": {"done": {"gen": "SECRET"}}}),
+            "(`runs`: `done`: ".to_string(),
+            "expected u64",
+        ),
+        (
+            json!({"runs": {"unclaimed": -77}}),
+            "(`runs`: `unclaimed`: ".to_string(),
+            "expected u64",
+        ),
+        (
+            scope(json!({"gen": "SECRET"})),
+            format!("({of_app}`gen`: "),
+            "expected u64",
+        ),
+        (
+            scope(json!({"fail": {"code": "auth", "class": 77, "since": 1, "count": 1}})),
+            format!("({of_app}`fail`: "),
+            "",
+        ),
+        (
+            item("untrusted", json!("SECRET")),
+            format!("({of_app}`k`: `untrusted`: "),
+            "expected a map",
+        ),
+        (
+            item("state", json!("SECRET")),
+            format!("({of_app}`k`: `state`: "),
+            "`pending`",
+        ),
+        (
+            item("tries", json!(7_777_777_777_u64)),
+            format!("({of_app}`k`: `tries`: "),
+            "expected u32",
+        ),
+        (
+            item("tries", json!(-77)),
+            format!("({of_app}`k`: `tries`: "),
+            "expected u32",
+        ),
+    ];
+    for (mut ledger, place, expected) in cases {
+        let home = Home::with_config(json!({"schema": 1, "repos": [APP]}));
+        ledger["schema"] = json!(1);
+        home.write_ledger(&ledger);
+        for command in ["run", "due"] {
+            let ended = home.run(&[command, "intake"]);
+            assert_eq!(ended.code, 4, "{ledger}");
+            let (_, told) = ended.stderr.split_once("intake.json: ").unwrap();
+            assert!(told.contains(&place), "{told}");
+            assert!(told.contains(expected), "{told}");
+            assert!(!told.contains("SECRET") && !told.contains("77"), "{told}");
+        }
+    }
+}
+
+#[test]
 fn a_baseline_that_cannot_be_read_starts_at_the_latest_issue_without_items() {
     let home = Home::watching(&[APP]);
     let mut ledger = home.ledger();
