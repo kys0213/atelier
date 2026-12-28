@@ -403,7 +403,14 @@ fn a_configured_orca_that_is_missing_is_told() {
     ade.0
         .configure(json!({"schema": 1, "paths": {"orca": missing}}));
     let ended = ade.install(&["--yes"]);
-    assert_ends(&ended, 1, &["할 일:", "paths.orca"]);
+    let looked = "찾아본 곳: 설정의 paths.orca. 정하지 않았으면 PATH와 /Applications/Orca.app/";
+    assert_ends(
+        &ended,
+        1,
+        &["할 일:", "atelier config set paths.orca", looked],
+    );
+    let shown = format!("{}{}", ended.stdout, ended.stderr);
+    assert!(!shown.contains(ade.at("").to_str().unwrap()), "{shown}");
     assert!(!ade.orca_was_called());
 }
 

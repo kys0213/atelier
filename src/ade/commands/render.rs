@@ -14,7 +14,7 @@ use crate::config::core::settings::Problem;
 use crate::shared::store::StoreError;
 use crate::shared::text::{escape_unprintable, is_unprintable, shell_quote};
 use crate::sources::gh::GhError;
-use crate::sources::orca::{Bot, OrcaError, Refusal, Runtime, PRECHECK_TIMEOUT_SECONDS};
+use crate::sources::orca::{Bot, OrcaError, Refusal, Runtime, APP_PATH, PRECHECK_TIMEOUT_SECONDS};
 
 pub fn bot(bot: &Bot) -> String {
     let paused = if bot.paused { " (멈춤)" } else { "" };
@@ -63,6 +63,7 @@ pub fn unready(unready: &Unready, files: &Files) -> Vec<String> {
         Unready::Orca(OrcaError::NotFound) => vec![
             "할 일: `orca`를 찾을 수 없거나 실행할 수 없습니다. Orca를 설치하세요. 설치했으면 `atelier config set paths.orca <절대 경로>`로 정하세요"
                 .to_string(),
+            format!("찾아본 곳: 설정의 paths.orca. 정하지 않았으면 PATH와 {APP_PATH}"),
         ],
         Unready::Orca(error) => vec![format!("실패: Orca를 읽지 못했습니다: {}", orca_error(error))],
         Unready::Config(error) => vec![config_error(error)],
