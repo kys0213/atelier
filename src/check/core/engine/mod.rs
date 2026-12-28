@@ -8,7 +8,7 @@ mod round;
 mod transitions;
 
 pub use exit::{AllRead, Exit};
-pub use handout::{Due, DueItem};
+pub use handout::{Acked, Due, DueItem, FailingUnit};
 pub use ledger::{AckResult, Ledger, ScopeId};
 pub use round::{MarkedUnit, Preview, Round, RoundError, Runner};
 pub use transitions::{

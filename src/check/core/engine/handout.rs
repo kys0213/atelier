@@ -1,15 +1,36 @@
 use super::ledger::{AckResult, Item, Ledger, ScopeId, State};
-use super::transitions::LEASE;
+use super::transitions::{lease_ended, Class, LEASE};
 use serde_json::{Map, Value};
 
 const DUE_LIMIT: usize = 10;
 
 #[derive(Debug)]
 pub struct Due {
+    pub at: u64,
     pub items: Vec<DueItem>,
-    /// Items handed out earlier and not acknowledged yet.
+    /// Items handed out earlier, not acknowledged and still in their lease.
     pub in_progress: usize,
+    /// Items whose lease ended and that no scan has found again.
+    pub lease_expired: usize,
     pub pending_remaining: usize,
+    /// Units whose last scan failed.
+    pub failing: Vec<FailingUnit>,
+}
+
+#[derive(Debug)]
+pub struct FailingUnit {
+    pub scope: ScopeId,
+    pub code: String,
+    pub class: Class,
+    pub since: u64,
+    pub consecutive: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Acked {
+    /// The item is done, with the result that the ledger has now.
+    Done(Option<AckResult>),
+    UnknownKey,
 }
 
 #[derive(Debug)]
@@ -27,7 +48,12 @@ pub struct DueItem {
 impl Ledger {
     pub fn claim(&mut self, now: u64) -> Due {
         self.runs.unclaimed = 0;
-        let in_progress = self.count(|state| matches!(state, State::Claimed { .. }));
+        let claimed = |ended| {
+            self.count(
+                |state| matches!(state, State::Claimed { at } if lease_ended(*at, now) == ended),
+            )
+        };
+        let (in_progress, lease_expired) = (claimed(false), claimed(true));
         let mut pending: Vec<_> = self
             .scopes
             .known
@@ -58,25 +84,40 @@ impl Ledger {
                 truncated: item.content.truncated.clone(),
             }
         });
+        let items = items.collect();
+        let scopes = self.scopes.known.iter();
+        let failing = scopes.filter_map(|(id, scope)| {
+            let fail = scope.fail.as_ref()?;
+            Some(FailingUnit {
+                scope: id.clone(),
+                code: fail.code.clone(),
+                class: fail.class.known(),
+                since: fail.since,
+                consecutive: fail.count,
+            })
+        });
         Due {
-            items: items.collect(),
+            at: now,
+            items,
             in_progress,
+            lease_expired,
             pending_remaining,
+            failing: failing.collect(),
         }
     }
 
-    /// Tells for each key whether it is in the ledger; those that are become done.
-    pub fn ack(&mut self, keys: &[String], result: Option<AckResult>, now: u64) -> Vec<bool> {
-        let mut known = Vec::with_capacity(keys.len());
+    /// Every known item becomes done, whatever its state.
+    pub fn ack(&mut self, keys: &[String], result: Option<AckResult>, now: u64) -> Vec<Acked> {
+        let mut acked = Vec::with_capacity(keys.len());
         for key in keys {
             let mut scopes = self.scopes.known.values_mut();
             let item = scopes.find_map(|scope| scope.items.get_mut(key));
-            known.push(item.is_some());
-            if let Some(item) = item {
-                item.finish(result.clone(), now);
-            }
+            acked.push(match item {
+                Some(item) => Acked::Done(item.finish(result.clone(), now)),
+                None => Acked::UnknownKey,
+            });
         }
-        known
+        acked
     }
 }
 
@@ -86,19 +127,19 @@ impl Item {
         self.tries = self.tries.saturating_add(1);
     }
 
-    fn finish(&mut self, given: Option<AckResult>, now: u64) {
-        self.state = match &self.state {
+    /// Returns the result that stays. `Acted` is not lowered.
+    fn finish(&mut self, given: Option<AckResult>, now: u64) -> Option<AckResult> {
+        let (at, result) = match &self.state {
             State::Done { at, result } => {
                 let raised = matches!(result, None | Some(AckResult::Checked)) && given.is_some();
-                State::Done {
-                    at: *at,
-                    result: if raised { given } else { result.clone() },
-                }
+                (*at, if raised { given } else { result.clone() })
             }
-            State::Pending | State::Claimed { .. } => State::Done {
-                at: now,
-                result: given,
-            },
+            State::Pending | State::Claimed { .. } => (now, given),
         };
+        self.state = State::Done {
+            at,
+            result: result.clone(),
+        };
+        result
     }
 }

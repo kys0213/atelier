@@ -1,6 +1,6 @@
 mod check_engine_mocks;
 
-use atelier::check::core::engine::{Ledger, Ticket, UnknownRound, Verdict};
+use atelier::check::core::engine::{Acked, Ledger, Ticket, UnknownRound, Verdict};
 use atelier::shared::store::{AtelierHome, Document, StoreError, Updated};
 use check_engine_mocks::*;
 use serde_json::{json, Value};
@@ -210,5 +210,8 @@ fn items_are_handed_out_only_once_due_is_written() {
     let ack = |ledger: &mut Ledger| Ok(ledger.ack(&["p".to_string()], None, NOW));
     let respaced = || fs::write(stored.path(), format!("{} ", stored.json())).unwrap();
     assert!(is_file_changed(&stored.update(ack, respaced)));
-    assert_eq!(stored.update(ack, || {}).unwrap().value, [true]);
+    assert_eq!(
+        stored.update(ack, || {}).unwrap().value,
+        [Acked::Done(None)]
+    );
 }

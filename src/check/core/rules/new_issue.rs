@@ -1,8 +1,14 @@
 use super::{item_key, CheckRule, ScanContext, Seen};
-use crate::check::core::engine::{Class, Failure, Found, Scan};
+use crate::check::core::engine::{Failure, Found, Scan};
 use crate::config::core::checks::Rule;
+use crate::shared::text::cut;
 use crate::sources::gh::{Gh, Issue, NEWEST};
 use serde_json::{json, Map, Value};
+
+const MAX_TITLE: usize = 200;
+const MAX_AUTHOR: usize = 100;
+const MAX_LABELS: usize = 20;
+const MAX_LABEL: usize = 50;
 
 /// Open issues numbered above the one that was the latest at the baseline.
 pub struct NewIssue {
@@ -31,10 +37,7 @@ impl CheckRule for NewIssue {
         memo: Option<&Value>,
         context: &ScanContext,
     ) -> Result<Scan, Failure> {
-        let floor = floor(memo).ok_or_else(|| Failure {
-            code: "unknown".to_string(),
-            class: Class::Fix,
-        })?;
+        let floor = floor(memo).ok_or_else(|| Failure::new("baseline_required"))?;
         let issues = self.gh.open_issues(unit, floor, context.deadline)?;
         Ok(Scan {
             found: issues.into_iter().map(|i| self.found(unit, i)).collect(),
@@ -42,20 +45,25 @@ impl CheckRule for NewIssue {
         })
     }
 
-    fn baseline(&self, unit: &str, context: &ScanContext) -> Result<Seen, Failure> {
+    fn baseline(
+        &self,
+        unit: &str,
+        recorded: &[Map<String, Value>],
+        context: &ScanContext,
+    ) -> Result<Seen, Failure> {
         let newest = self.gh.newest_issues(unit, context.deadline)?;
-        let floor = newest.first().map_or(0, |issue| issue.number);
+        let latest = newest.first().map_or(0, |issue| issue.number);
+        let below_recorded = recorded.iter().filter_map(number).min();
+        let below_recorded = below_recorded.map(|number| number.saturating_sub(1));
+        let floor = below_recorded.map_or(latest, |below| latest.min(below));
         Ok(Seen {
             memo: Some(json!({"floor": floor.to_string()})),
             amount: Some(amount_open(&newest, floor)),
         })
     }
 
-    fn describe_baseline(&self, memo: Option<&Value>) -> String {
-        match floor(memo) {
-            Some(floor) => format!("기준 번호 {floor}"),
-            None => "기준 번호를 읽을 수 없음".to_string(),
-        }
+    fn describe_baseline(&self, memo: Option<&Value>) -> Option<String> {
+        floor(memo).map(|floor| format!("기준 번호 {floor}"))
     }
 }
 
@@ -67,6 +75,10 @@ impl NewIssue {
             .account
             .as_ref()
             .map(|account| account.eq_ignore_ascii_case(&issue.author));
+        let mut shortened = Shortened::default();
+        let title = shortened.text("title", issue.title, MAX_TITLE);
+        let author = shortened.text("author", issue.author, MAX_AUTHOR);
+        let labels = shortened.labels(issue.labels);
         Found {
             key: item_key(Rule::NewIssue, unit, &identity),
             facts: Map::from_iter([
@@ -75,13 +87,51 @@ impl NewIssue {
                 ("created_at".to_string(), issue.created_at.into()),
             ]),
             untrusted: Map::from_iter([
-                ("title".to_string(), issue.title.into()),
-                ("author".to_string(), issue.author.into()),
-                ("labels".to_string(), issue.labels.into()),
+                ("title".to_string(), title.into()),
+                ("author".to_string(), author.into()),
+                ("labels".to_string(), labels.into()),
             ]),
-            truncated: Vec::new(),
+            truncated: shortened.fields,
         }
     }
+}
+
+/// Cuts text and remembers the names of the fields that lost something.
+#[derive(Default)]
+struct Shortened {
+    fields: Vec<String>,
+}
+
+impl Shortened {
+    fn text(&mut self, field: &str, text: String, limit: usize) -> String {
+        match cut(&text, limit) {
+            Some(start) => {
+                self.mark(field);
+                start.to_string()
+            }
+            None => text,
+        }
+    }
+
+    fn labels(&mut self, labels: Vec<String>) -> Vec<String> {
+        if labels.len() > MAX_LABELS {
+            self.mark("labels");
+        }
+        let kept = labels.into_iter().take(MAX_LABELS);
+        kept.map(|label| self.text("labels", label, MAX_LABEL))
+            .collect()
+    }
+
+    fn mark(&mut self, field: &str) {
+        if !self.fields.iter().any(|marked| marked == field) {
+            self.fields.push(field.to_string());
+        }
+    }
+}
+
+fn number(facts: &Map<String, Value>) -> Option<u64> {
+    let (_, number) = facts.get("url")?.as_str()?.rsplit_once('/')?;
+    number.parse().ok()
 }
 
 /// Older issues than the ones in `newest` can be open too.

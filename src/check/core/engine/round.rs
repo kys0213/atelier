@@ -1,7 +1,8 @@
-use super::ledger::{Ledger, ScopeId};
+use super::handout::{Acked, Due};
+use super::ledger::{AckResult, Ledger, ScopeId};
 use super::transitions::{
-    BaselineMark, Class, CommitReport, Failure, Forgotten, Outcome, Ticket, TicketScope,
-    UnknownRound, OUT_OF_TIME,
+    BaselineMark, CommitReport, Failure, Forgotten, Outcome, Ticket, TicketScope, UnknownRound,
+    OUT_OF_TIME,
 };
 use crate::check::core::rules::{CheckRule, ScanContext, Seen};
 use crate::shared::clock::{Clock, Deadline};
@@ -16,7 +17,7 @@ use std::time::Duration;
 
 const BUDGET: Duration = Duration::from_secs(45);
 
-/// Reads the scopes of `rules`. The ledger is locked while a round starts and
+/// Reads the scopes of `rules` and hands out what they found. The ledger is locked while a round starts and
 /// ends, not while the rules read.
 pub struct Runner<'a> {
     pub ledger: &'a Document,
@@ -111,7 +112,8 @@ impl Runner<'_> {
         Ok(Preview { report, ledger })
     }
 
-    /// Marks what is there now as seen in the units that have no baseline yet.
+    /// Marks what is there now as seen in the units without a baseline that
+    /// their rule can read.
     pub fn baseline(&self) -> Round<Vec<MarkedUnit>> {
         self.round(
             |ticket| self.read_baselines(ticket),
@@ -122,14 +124,19 @@ impl Runner<'_> {
                         BaselineRead::AlreadyMarked(memo) => {
                             Ok((BaselineMark::AlreadyMarked, memo))
                         }
-                        BaselineRead::Tried(Attempt::NotTried(failure)) => Err(failure),
-                        BaselineRead::Tried(Attempt::Failed(failure)) => {
+                        BaselineRead::Tried(_, Attempt::NotTried(failure)) => Err(failure),
+                        BaselineRead::Tried(_, Attempt::Failed(failure)) => {
                             ledger.pass_turn(ticket, &scope)?;
                             Err(failure)
                         }
-                        BaselineRead::Tried(Attempt::Read(seen)) => {
+                        BaselineRead::Tried(Marks::First, Attempt::Read(seen)) => {
                             let mark = ledger.mark_baseline(ticket, &scope, seen.memo, now)?;
                             amount = seen.amount.filter(|_| mark == BaselineMark::Marked);
+                            Ok((mark, ledger.memo(&scope).cloned()))
+                        }
+                        BaselineRead::Tried(Marks::Again, Attempt::Read(seen)) => {
+                            let mark = ledger.remake_baseline(ticket, &scope, seen.memo, now)?;
+                            amount = seen.amount.filter(|_| mark == BaselineMark::Remade);
                             Ok((mark, ledger.memo(&scope).cloned()))
                         }
                     };
@@ -144,6 +151,33 @@ impl Runner<'_> {
                 Ok(marked)
             },
         )
+    }
+
+    /// Hands out waiting items. They are saved as handed out before this
+    /// returns.
+    pub fn claim(&self) -> Round<Due> {
+        self.change(|ledger, now| ledger.claim(now))
+    }
+
+    pub fn ack(&self, keys: &[String], result: Option<AckResult>) -> Round<Vec<Acked>> {
+        self.change(|ledger, now| ledger.ack(keys, result, now))
+    }
+
+    fn change<T>(&self, change: impl FnOnce(&mut Ledger, u64) -> T) -> Round<T> {
+        match self.update(|ledger, now| Ok(change(ledger, now))) {
+            Ok(changed) => Round {
+                created: changed.created,
+                unsynced: changed.unsynced,
+                forgotten: Vec::new(),
+                result: Ok(changed.value),
+            },
+            Err(error) => Round {
+                created: None,
+                unsynced: None,
+                forgotten: Vec::new(),
+                result: Err(error),
+            },
+        }
     }
 
     /// A round forgets what is not in this list, so the list is never empty.
@@ -198,17 +232,29 @@ impl Runner<'_> {
         let scopes = ticket.scopes().iter();
         let needing = scopes.filter(|scope| self.rule_of(scope).needs_baseline());
         let read = needing.map(|scope| {
-            let read = if scope.has_baseline() {
+            let read = if self.can_scan(scope) {
                 BaselineRead::AlreadyMarked(scope.memo().cloned())
             } else {
                 let rule = self.rule_of(scope);
-                BaselineRead::Tried(self.attempt(&deadline, &mut had_all_the_time, |context| {
-                    rule.baseline(scope.id().unit(), context)
-                }))
+                let attempt = self.attempt(&deadline, &mut had_all_the_time, |context| {
+                    rule.baseline(scope.id().unit(), scope.recorded(), context)
+                });
+                let marks = if scope.has_baseline() {
+                    Marks::Again
+                } else {
+                    Marks::First
+                };
+                BaselineRead::Tried(marks, attempt)
             };
             (scope.id().clone(), read)
         });
         read.collect()
+    }
+
+    fn can_scan(&self, scope: &TicketScope) -> bool {
+        let rule = self.rule_of(scope);
+        !rule.needs_baseline()
+            || scope.has_baseline() && rule.describe_baseline(scope.memo()).is_some()
     }
 
     fn rule_of(&self, scope: &TicketScope) -> &dyn CheckRule {
@@ -219,7 +265,7 @@ impl Runner<'_> {
 
     fn context<'a>(&self, deadline: &'a Deadline<'a>) -> Result<ScanContext<'a>, Failure> {
         if deadline.remaining().is_none() {
-            return Err(failure(OUT_OF_TIME, Class::Transient));
+            return Err(Failure::new(OUT_OF_TIME));
         }
         Ok(ScanContext {
             now: self.clock.now(),
@@ -245,8 +291,8 @@ impl Runner<'_> {
         had_all_the_time: &mut bool,
     ) -> Outcome {
         let rule = self.rule_of(scope);
-        if rule.needs_baseline() && !scope.has_baseline() {
-            return Outcome::NoBaseline(failure("baseline_required", Class::Fix));
+        if !self.can_scan(scope) {
+            return Outcome::NoBaseline(Failure::new("baseline_required"));
         }
         let attempt = self.attempt(deadline, had_all_the_time, |context| {
             rule.scan(scope.id().unit(), scope.memo(), context)
@@ -289,8 +335,12 @@ impl Runner<'_> {
         self.ledger.update(self.lock_wait, |document| {
             let now = self.clock.now();
             let mut ledger = self.decode(document.clone(), now)?;
+            let before = ledger.to_document();
             let value = change(&mut ledger, now).map_err(|UnknownRound| self.file_changed())?;
-            *document = ledger.to_document();
+            let after = ledger.to_document();
+            if after != before {
+                *document = after;
+            }
             Ok(value)
         })
     }
@@ -311,7 +361,13 @@ impl Runner<'_> {
 
 enum BaselineRead {
     AlreadyMarked(Option<Value>),
-    Tried(Attempt<Seen>),
+    Tried(Marks, Attempt<Seen>),
+}
+
+enum Marks {
+    First,
+    /// The baseline before cannot be read.
+    Again,
 }
 
 enum Attempt<T> {
@@ -328,17 +384,10 @@ struct Panicked;
 
 impl From<Panicked> for Failure {
     fn from(_: Panicked) -> Self {
-        failure("internal_error", Class::Fix)
+        Failure::new("internal_error")
     }
 }
 
 fn unless_it_panics<T>(ask: impl FnOnce() -> T) -> Result<T, Panicked> {
     catch_unwind(AssertUnwindSafe(ask)).map_err(|_| Panicked)
-}
-
-fn failure(code: &str, class: Class) -> Failure {
-    Failure {
-        code: code.to_string(),
-        class,
-    }
 }

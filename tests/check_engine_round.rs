@@ -10,7 +10,7 @@ use atelier::config::core::checks::Rule;
 use atelier::shared::clock::Clock;
 use atelier::shared::store::{AtelierHome, Document, StoreError};
 use check_engine_mocks::*;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io::{self, Write};
@@ -98,14 +98,19 @@ impl CheckRule for FakeRule<'_> {
         (self.read)(unit, context)
     }
 
-    fn baseline(&self, unit: &str, context: &ScanContext) -> Result<Seen, Failure> {
+    fn baseline(
+        &self,
+        unit: &str,
+        _recorded: &[Map<String, Value>],
+        context: &ScanContext,
+    ) -> Result<Seen, Failure> {
         self.asked.borrow_mut().push(unit.to_string());
         let memo = (self.mark)(unit, context)?;
         Ok(Seen { memo, amount: None })
     }
 
-    fn describe_baseline(&self, _memo: Option<&Value>) -> String {
-        unreachable!("the engine does not read a memo")
+    fn describe_baseline(&self, memo: Option<&Value>) -> Option<String> {
+        (memo != Some(&json!("broken"))).then(String::new)
     }
 }
 
@@ -251,6 +256,23 @@ fn a_failure_is_recorded_on_its_unit_only() {
     assert_eq!(at(&document, APP)["fail"], Value::Null);
     assert_eq!(at(&document, APP)["items"]["k"]["state"], "pending");
     assert_eq!(at(&document, OTHER)["fail"]["code"], "auth");
+}
+
+#[test]
+fn a_failure_is_recorded_with_the_class_of_its_code() {
+    for (code, class) in [
+        ("timeout", "transient"),
+        ("network", "transient"),
+        ("rate_limited", "transient"),
+        ("server_error", "transient"),
+        ("budget_exhausted", "transient"),
+        ("baseline_required", "fix"),
+        ("unknown", "fix"),
+    ] {
+        let fx = Fixture::new();
+        fx.run(&FakeRule::new(&[APP], |_, _| Err(Failure::new(code))));
+        assert_eq!(at(&fx.json(), APP)["fail"]["class"], class, "{code}");
+    }
 }
 
 #[test]
@@ -649,6 +671,27 @@ fn a_panic_fails_its_unit_and_the_others_are_read() {
 }
 
 #[test]
+fn a_unit_that_panicked_is_handed_out_next_to_the_items_of_another() {
+    let fx = Fixture::new();
+    let rule = FakeRule::new(&[APP, OTHER], |unit, _| {
+        assert_ne!(unit, APP, "a mistake in the rule");
+        holds(&["k"])
+    });
+    assert_eq!(fx.finish(&rule).0, 0);
+    let due = fx.runner(&[&rule]).claim().result.unwrap();
+    assert_eq!(
+        (&due.items[0].key[..], &due.items[0].scope),
+        ("k", &scope(OTHER))
+    );
+    let failing: Vec<_> = due
+        .failing
+        .iter()
+        .map(|it| (&it.scope, &it.code[..]))
+        .collect();
+    assert_eq!(failing, [(&scope(APP), "internal_error")]);
+}
+
+#[test]
 fn a_panic_is_not_put_down_to_the_end_of_the_time() {
     let fx = Fixture::new();
     let rule = FakeRule::new(&[APP, OTHER], |unit, _| {
@@ -786,11 +829,16 @@ impl CheckRule for PanicsBetweenUnits {
         unreachable!()
     }
 
-    fn baseline(&self, _: &str, _: &ScanContext) -> Result<Seen, Failure> {
+    fn baseline(
+        &self,
+        _: &str,
+        _: &[Map<String, Value>],
+        _: &ScanContext,
+    ) -> Result<Seen, Failure> {
         unreachable!()
     }
 
-    fn describe_baseline(&self, _: Option<&Value>) -> String {
+    fn describe_baseline(&self, _: Option<&Value>) -> Option<String> {
         unreachable!()
     }
 }
@@ -863,6 +911,24 @@ fn a_baseline_marked_by_another_command_in_the_meantime_is_the_one_reported() {
 }
 
 #[test]
+fn only_the_first_of_two_repairs_replaces_a_broken_baseline() {
+    let fx = Fixture::new();
+    let broken = marking(&[APP], |_| Ok(Some(json!("broken"))));
+    fx.runner(&[&broken]).baseline().result.unwrap();
+    let first = marking(&[APP], |_| Ok(Some(json!("first"))));
+    let second = marking(&[APP], |_| {
+        let marked = fx.runner(&[&first]).baseline().result.unwrap();
+        let mark = marked[0].result.as_ref().unwrap().0;
+        assert_eq!(mark, BaselineMark::Remade);
+        Ok(Some(json!("second")))
+    });
+    let marked = fx.runner(&[&second]).baseline().result.unwrap();
+    let (mark, memo) = marked[0].result.as_ref().unwrap();
+    assert_eq!(*mark, BaselineMark::AlreadyMarked);
+    assert_eq!(memo, &Some(json!("first")));
+}
+
+#[test]
 fn a_baseline_whose_ledger_disappears_writes_nothing() {
     let fx = Fixture::new();
     let first = marking(&[APP], |_| Ok(None));
@@ -890,6 +956,31 @@ fn a_rule_without_a_baseline_is_not_asked_for_one() {
     let mut rule = marking(&[APP], |_| unreachable!());
     rule.needs_baseline = false;
     assert!(fx.runner(&[&rule]).baseline().result.unwrap().is_empty());
+}
+
+#[test]
+fn an_item_nobody_acknowledged_comes_back_when_its_lease_ends() {
+    let fx = Fixture::new();
+    let rule = FakeRule::new(&[APP], |_, _| holds(&["k"]));
+    fx.run(&rule);
+    let claim = || {
+        let due = fx.runner(&[&rule]).claim().result.unwrap();
+        let attempts: Vec<_> = due.items.iter().map(|item| item.attempt).collect();
+        (due.at, attempts)
+    };
+    assert_eq!(claim(), (NOW, vec![1]));
+    fx.clock.advance(HOUR - 1);
+    assert_eq!(fx.finish(&rule).0, 1);
+    assert_eq!(claim(), (NOW + HOUR - 1, vec![]));
+    fx.clock.advance(1);
+    assert_eq!(claim().1, [0; 0]);
+    assert_eq!(fx.finish(&rule).0, 0);
+    assert_eq!(claim().1, [2]);
+
+    let keys = ["k".to_string()];
+    fx.runner(&[&rule]).ack(&keys, None).result.unwrap();
+    fx.clock.advance(HOUR);
+    assert_eq!(fx.finish(&rule).0, 1);
 }
 
 struct Closed;

@@ -2,11 +2,11 @@
 
 pub mod new_issue;
 
-use crate::check::core::engine::{Class, Failure, Scan};
+use crate::check::core::engine::{Failure, Scan};
 use crate::config::core::checks::Rule;
 use crate::shared::clock::Deadline;
 use crate::sources::gh::GhError;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 
 /// `unit` in the queries is the id that [`Rule::unit_id`] gives. A panic in
@@ -29,11 +29,17 @@ pub trait CheckRule {
         context: &ScanContext,
     ) -> Result<Scan, Failure>;
 
-    /// Reads what is there now, to mark it as seen.
-    fn baseline(&self, unit: &str, context: &ScanContext) -> Result<Seen, Failure>;
+    /// Reads what is there now, to mark it as seen. `recorded` holds the facts
+    /// of items that later scans must still find.
+    fn baseline(
+        &self,
+        unit: &str,
+        recorded: &[Map<String, Value>],
+        context: &ScanContext,
+    ) -> Result<Seen, Failure>;
 
-    /// What `memo` marks as seen, for the user.
-    fn describe_baseline(&self, memo: Option<&Value>) -> String;
+    /// What `memo` marks as seen, for the user. `None` when it cannot be read.
+    fn describe_baseline(&self, memo: Option<&Value>) -> Option<String>;
 }
 
 /// What a baseline marks as seen.
@@ -58,27 +64,24 @@ fn item_key(rule: Rule, unit: &str, identity: &str) -> String {
 
 impl From<GhError> for Failure {
     fn from(error: GhError) -> Self {
-        let (code, class) = match error {
-            GhError::PathUnusable => ("path_unusable", Class::Fix),
-            GhError::NotFound => ("gh_not_found", Class::Fix),
-            GhError::TimedOut => ("timeout", Class::Transient),
-            GhError::OutputTooLarge => ("output_too_large", Class::Fix),
-            GhError::Auth => ("auth", Class::Fix),
-            GhError::RepoNotFound => ("repo_not_found", Class::Fix),
-            GhError::Incompatible => ("gh_incompatible", Class::Fix),
-            GhError::Network => ("network", Class::Transient),
-            GhError::RateLimited => ("rate_limited", Class::Transient),
-            GhError::ServerError => ("server_error", Class::Transient),
-            GhError::Forbidden => ("forbidden", Class::Fix),
-            GhError::IssuesDisabled => ("issues_disabled", Class::Fix),
-            GhError::UnexpectedFormat => ("unexpected_format", Class::Fix),
-            GhError::TooManyIssues => ("too_many_issues", Class::Fix),
-            GhError::BudgetExhausted => ("budget_exhausted", Class::Transient),
-            GhError::Unknown => ("unknown", Class::Fix),
+        let code = match error {
+            GhError::PathUnusable => "path_unusable",
+            GhError::NotFound => "gh_not_found",
+            GhError::TimedOut => "timeout",
+            GhError::OutputTooLarge => "output_too_large",
+            GhError::Auth => "auth",
+            GhError::RepoNotFound => "repo_not_found",
+            GhError::Incompatible => "gh_incompatible",
+            GhError::Network => "network",
+            GhError::RateLimited => "rate_limited",
+            GhError::ServerError => "server_error",
+            GhError::Forbidden => "forbidden",
+            GhError::IssuesDisabled => "issues_disabled",
+            GhError::UnexpectedFormat => "unexpected_format",
+            GhError::TooManyIssues => "too_many_issues",
+            GhError::BudgetExhausted => "budget_exhausted",
+            GhError::Unknown => "unknown",
         };
-        Failure {
-            code: code.to_string(),
-            class,
-        }
+        Failure::new(code)
     }
 }

@@ -17,7 +17,7 @@ pub struct AtelierCli {
 
 #[derive(clap::Subcommand)]
 pub enum AtelierCommand {
-    /// Scheduled checks that answer with the exit code (run / baseline / preview)
+    /// Scheduled checks that answer with the exit code (run / baseline / preview / due / ack)
     #[command(disable_help_flag = true)]
     Check {
         /// Arguments forwarded verbatim to the check subsystem

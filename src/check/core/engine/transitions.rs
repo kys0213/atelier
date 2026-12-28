@@ -35,6 +35,7 @@ pub struct TicketScope {
     id: ScopeId,
     baseline: Option<Baseline>,
     memo: Option<Value>,
+    recorded: Vec<Map<String, Value>>,
 }
 
 impl Ticket {
@@ -60,6 +61,11 @@ impl TicketScope {
     pub fn memo(&self) -> Option<&Value> {
         self.memo.as_ref()
     }
+
+    /// The facts of the items in the scope, whatever their state.
+    pub fn recorded(&self) -> &[Map<String, Value>] {
+        &self.recorded
+    }
 }
 
 #[derive(Debug)]
@@ -79,10 +85,38 @@ pub enum Class {
     Transient,
 }
 
+impl Class {
+    /// A code this version does not know has to be fixed.
+    pub fn of(code: &str) -> Self {
+        match code {
+            "timeout" | "network" | "rate_limited" | "server_error" | "budget_exhausted" => {
+                Class::Transient
+            }
+            _ => Class::Fix,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Class::Fix => "fix",
+            Class::Transient => "transient",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Failure {
     pub code: String,
     pub class: Class,
+}
+
+impl Failure {
+    pub fn new(code: &str) -> Self {
+        Failure {
+            code: code.to_string(),
+            class: Class::of(code),
+        }
+    }
 }
 
 /// A scope read to the end. Without a `memo` the stored one stays.
@@ -107,6 +141,8 @@ pub enum Outcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BaselineMark {
     Marked,
+    /// The earlier baseline could not be read.
+    Remade,
     /// The earlier baseline stays as it is.
     AlreadyMarked,
     /// The scope left the settings after the round started.
@@ -171,6 +207,11 @@ impl Ledger {
             id: id.clone(),
             baseline: scope.baseline.clone(),
             memo: scope.memo.clone(),
+            recorded: scope
+                .items
+                .values()
+                .map(|item| item.content.facts.clone())
+                .collect(),
         });
         Ticket {
             gen: self.gen,
@@ -269,6 +310,32 @@ impl Ledger {
         scope.fail = None;
         scope.gen = scope.gen.max(ticket.gen);
         Ok(BaselineMark::Marked)
+    }
+
+    /// Replaces a baseline that its rule cannot read. Items stay, and so does a
+    /// baseline that changed after the round started.
+    pub fn remake_baseline(
+        &mut self,
+        ticket: &Ticket,
+        id: &ScopeId,
+        memo: Option<Value>,
+        now: u64,
+    ) -> Result<BaselineMark, UnknownRound> {
+        self.expect_open(ticket)?;
+        let Some(scope) = self.scopes.known.get_mut(id) else {
+            return Ok(BaselineMark::Removed);
+        };
+        let unchanged = ticket.scopes.iter().any(|before| {
+            before.id == *id && before.baseline == scope.baseline && before.memo == scope.memo
+        });
+        if !unchanged {
+            return Ok(BaselineMark::AlreadyMarked);
+        }
+        scope.baseline.get_or_insert_default().at = now;
+        scope.memo = memo;
+        scope.fail = None;
+        scope.gen = scope.gen.max(ticket.gen);
+        Ok(BaselineMark::Remade)
     }
 
     /// Puts a scope whose baseline could not be read behind the others.
@@ -409,6 +476,6 @@ impl Item {
     }
 }
 
-fn lease_ended(claimed_at: u64, now: u64) -> bool {
+pub(super) fn lease_ended(claimed_at: u64, now: u64) -> bool {
     now.saturating_sub(claimed_at) >= LEASE
 }
