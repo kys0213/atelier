@@ -45,7 +45,11 @@ pub fn section(place: &Place) -> String {
         let details = found.notices.iter().chain(&found.todos);
         lines.extend(details.map(|line| format!("  {line}")));
     }
-    let is_read = read.settings.is_ok() && read.record.is_ok() && read.orca.is_none();
+    let has_runs = |found: &JobStatus| !matches!(found.runs, Some(Err(_)));
+    let is_read = read.settings.is_ok()
+        && read.record.is_ok()
+        && read.orca.is_none()
+        && read.jobs.iter().all(has_runs);
     if read.jobs.is_empty() {
         lines.push(format!("등록하지 않았습니다. 등록하려면: {INSTALL}"));
     } else if is_read && told.iter().all(|found| found.todos.is_empty()) {

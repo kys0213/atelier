@@ -317,7 +317,8 @@ fn a_part_that_cannot_be_read_does_not_hide_the_rest() {
             "atelier/health: 켜짐",
             "실행 0회",
         ];
-        assert_shows(&world, &parts);
+        let shown = assert_shows(&world, &parts);
+        assert!(!shown.contains("할 일 없음"), "{shown}");
     }
 }
 
