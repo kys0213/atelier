@@ -1,6 +1,8 @@
 //! Helpers used by more than one subsystem.
 
 pub mod access;
+pub mod clock;
+pub mod exec;
 pub mod executable;
 pub mod path;
 pub mod process;
