@@ -338,7 +338,7 @@ fn event(event: &Event, report: &JobReport) -> String {
             indented(said)
         ),
         Event::Tidied => "Orca가 줄바꿈이나 끝의 공백을 바꿔 저장했습니다. 뜻은 같습니다".to_string(),
-        Event::TextEdited => "직접 고친 프롬프트나 사전 확인은 새 글로 바꾸지 않았습니다".to_string(),
+        Event::TextEdited => "직접 고쳤거나, 고쳤는지 알 수 없는 프롬프트나 사전 확인은 새 글로 바꾸지 않았습니다".to_string(),
         Event::Tried => "켜진 자동화를 비슷한 환경에서 시험했습니다".to_string(),
         Event::LeftCut(id) => format!(
             "켜다가 멈췄거나 Orca에서 끈 것이라 켜지 않았습니다. {}",
@@ -358,7 +358,7 @@ fn event(event: &Event, report: &JobReport) -> String {
             gh_error(error)
         ),
         Event::HeldForText => {
-            "프롬프트나 사전 확인을 직접 고친 자동화라 켜지 않았습니다. 내용을 확인하고 Orca에서 직접 켜세요"
+            "프롬프트나 사전 확인을 직접 고쳤거나, 고쳤는지 알 수 없는 자동화라 켜지 않았습니다. 내용을 확인하고 Orca에서 직접 켜세요"
                 .to_string()
         }
         Event::TextUnexplained(id) => format!(

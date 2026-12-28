@@ -16,10 +16,8 @@ pub const AT: u64 = 1_798_370_000;
 
 /// Values that Orca chose and the user can change.
 pub fn others() -> Map<String, Value> {
-    document(
-        json!({"agentId": "claude", "timezone": "Asia/Seoul", "on": null,
-                    "missedRunGraceMinutes": 720}),
-    )
+    document(json!({"dtstart": 1, "timezone": "Asia/Seoul", "on": null,
+                    "missedRunGraceMinutes": 720}))
 }
 
 pub fn others_of_bot() -> Map<String, Value> {

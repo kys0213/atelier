@@ -3,7 +3,7 @@
 mod ade_support;
 
 use ade_support::orca::{bot, exited, Fault, Killed, Meanwhile, World};
-use ade_support::{unrelated, AT};
+use ade_support::{document, unrelated, AT};
 use atelier::ade::commands::install::{run, Call, Mode, Options};
 use atelier::ade::commands::output::{Ask, Output};
 use atelier::ade::core::install::Installer;
@@ -590,6 +590,44 @@ fn a_text_that_orca_only_tidied_is_told_and_goes_on() {
 }
 
 #[test]
+fn values_that_orca_stores_in_its_own_form_are_recorded_as_stored() {
+    let world = World::new();
+    world.stores.set(|a| {
+        a.name.push('\t');
+        a.rrule = Some("DTSTART:20260101T000000\nRRULE:FREQ=HOURLY".to_string());
+        a.precheck.as_mut().unwrap().command.push('\n');
+    });
+    assert_says(&apply(&world, &[REPO], None), 0, &[]);
+    let record = InstallRecord::from_document(document(world.json("install.json"))).unwrap();
+    for (job, automation) in Job::ALL.iter().zip(world.automations.borrow().iter()) {
+        let registration = record.entry(*job).unwrap().registration().unwrap();
+        assert_eq!(registration.id(), automation.id);
+        assert!(automation.enabled && registration.is_untouched(automation));
+    }
+}
+
+#[test]
+fn a_text_with_a_digest_of_another_version_is_left_as_it_is() {
+    for version in ["", "v2:"] {
+        let world = World::new();
+        world.stores.set(|a| a.prompt.insert(0, 'x'));
+        assert_eq!(apply(&world, &[REPO], None).code, 1);
+        world.stores.set(|_| {});
+        let mut record = world.json("install.json");
+        for job in Job::ALL {
+            let prompt = &mut record["jobs"][job.name()]["written"]["prompt"];
+            let digest = prompt.as_str().unwrap().replace("v1:", version);
+            *prompt = json!(digest);
+        }
+        world.write("install.json", &record);
+        world.changes();
+        assert_says(&apply(&world, &[REPO], None), 1, &["알 수 없"]);
+        assert!(!world.changes().iter().any(|call| call.starts_with("edit")));
+        assert_eq!(enabled(&world), on([false, false]));
+    }
+}
+
+#[test]
 fn a_text_that_orca_distorted_stays_off_and_is_known_as_ours() {
     let distort: [fn(&mut Automation); 2] = [
         |a| a.prompt.insert(0, 'x'),
@@ -676,7 +714,7 @@ fn an_older_text_is_replaced_and_what_the_user_changed_stays() {
     world.change(HEALTH, |a| a.prompt.insert(0, 'x'));
     let written = entry(&world, INTAKE)["written"]["schedule"].clone();
     let said = apply(&world, &[], None);
-    assert_says(&said, 0, &["새 글로 바꿨습니다", "직접 고친"]);
+    assert_says(&said, 0, &["새 글로 바꿨습니다", "직접 고쳤거나"]);
     assert_eq!(
         world.changes(),
         ["edit auto-1 prompt+precheck", "edit auto-2 precheck"]
