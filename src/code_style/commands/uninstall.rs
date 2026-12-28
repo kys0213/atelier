@@ -34,7 +34,11 @@ pub fn run(
 
     let leaves_no_language = installed_langs
         .iter()
-        .all(|lang| selection.langs.contains(lang));
+        .all(|lang| selection.langs.contains(lang))
+        && (!selection.langs.is_empty()
+            || installed_apps
+                .iter()
+                .all(|app| selection.apps.contains(app)));
     let removed: BTreeSet<Group> = if leaves_no_language {
         ws.installed.iter().cloned().chain([Group::Base]).collect()
     } else {

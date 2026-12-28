@@ -27,6 +27,7 @@ impl Fixture {
             ("rust", "rust-naming.md"),
             ("base", "comments.md"),
             ("cli", "cli-output.md"),
+            ("library", "library-api.md"),
         ] {
             write(&fx.source(group, file), &format!("# {group}/{file}\n"));
         }
@@ -49,7 +50,7 @@ impl Fixture {
     fn source(&self, group: &str, file: &str) -> String {
         let dir = match group {
             "base" => "base".to_string(),
-            "cli" => format!("app/{group}"),
+            "cli" | "library" => format!("app/{group}"),
             lang => format!("lang/{lang}"),
         };
         self.at(&format!("plugin/rules/code-style/{dir}/{file}"))
@@ -1844,4 +1845,256 @@ fn a_link_to_a_folder_without_permission_is_named_with_its_target() {
         go_folder(&fx)
     );
     assert!(stderr.contains(&said), "{stderr}");
+}
+
+#[test]
+fn an_app_taken_out_does_not_come_back_when_the_record_is_lost() {
+    let fx = Fixture::new();
+    fx.cmd("install", &["go"])
+        .args(["--app", "cli"])
+        .assert()
+        .success();
+    fx.cmd("uninstall", &[])
+        .args(["--app", "cli"])
+        .assert()
+        .success();
+    std::fs::remove_file(record_of(&fx)).unwrap();
+    link("gone.json", &record_of(&fx));
+    fx.cmd("check", &[]).assert().code(2);
+    std::fs::remove_file(record_of(&fx)).unwrap();
+    fx.cmd("install", &["go"]).assert().success();
+
+    fx.cmd("check", &[])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("cli-output.md").not());
+    fx.cmd("update", &[]).assert().success();
+    assert!(!Path::new(&fx.copy("cli", "cli-output.md")).exists());
+}
+
+#[test]
+fn a_folder_named_like_an_app_without_its_rules_is_not_the_app() {
+    let mut wrong = Vec::new();
+    for file in [None, Some("mine.md"), Some("notes.txt")] {
+        for (sub, args, code) in [
+            ("check", &[][..], None),
+            ("update", &[], Some(0)),
+            ("uninstall", &["--app", "cli"], Some(2)),
+            ("uninstall", &["--lang", "go"], Some(0)),
+        ] {
+            let fx = Fixture::new();
+            fx.cmd("install", &["go"]).assert().success();
+            std::fs::remove_file(record_of(&fx)).unwrap();
+            std::fs::create_dir(fx.at(&format!("{INSTALL_DIR}/cli"))).unwrap();
+            if let Some(file) = file {
+                write(&fx.copy("cli", file), "mine\n");
+            }
+
+            let output = fx.cmd(sub, &[]).args(args).output().unwrap();
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let has_lost_a_file = sub == "uninstall"
+                && file.is_some_and(|file| !Path::new(&fx.copy("cli", file)).is_file());
+            if code.is_some_and(|code| output.status.code() != Some(code))
+                || stdout.contains("cli-output.md")
+                || Path::new(&fx.copy("cli", "cli-output.md")).exists()
+                || has_lost_a_file
+            {
+                wrong.push(format!(
+                    "{file:?} {sub} {args:?}: {:?} {stdout}",
+                    output.status.code()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn without_a_language_only_the_chosen_apps_are_removed_until_none_is_left() {
+    let apps_only = || {
+        let fx = Fixture::new();
+        for (group, file) in [
+            ("base", "comments.md"),
+            ("cli", "cli-output.md"),
+            ("library", "library-api.md"),
+        ] {
+            write(&fx.copy(group, file), &format!("# {group}/{file}\n"));
+        }
+        fx
+    };
+    let is_there =
+        |fx: &Fixture, group: &str, file: &str| Path::new(&fx.copy(group, file)).exists();
+
+    let fx = apps_only();
+    fx.cmd("uninstall", &[])
+        .args(["--app", "cli"])
+        .assert()
+        .success();
+    assert!(!is_there(&fx, "cli", "cli-output.md"));
+    assert!(is_there(&fx, "library", "library-api.md"));
+    assert!(is_there(&fx, "base", "comments.md"));
+
+    let fx = apps_only();
+    fx.cmd("uninstall", &[])
+        .args(["--app", "cli", "--app", "library"])
+        .assert()
+        .success();
+    assert!(!is_there(&fx, "cli", "cli-output.md"));
+    assert!(!is_there(&fx, "library", "library-api.md"));
+    assert!(!is_there(&fx, "base", "comments.md"));
+    assert!(!Path::new(&record_of(&fx)).exists());
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Folder {
+    Absent,
+    Installed,
+    Empty,
+    BackupOnly,
+}
+
+const FOLDERS: [Folder; 4] = [
+    Folder::Absent,
+    Folder::Installed,
+    Folder::Empty,
+    Folder::BackupOnly,
+];
+
+const GROUPS: [(&str, &[&str]); 4] = [
+    ("go", &["go-errors.md", "go-naming.md"]),
+    ("rust", &["rust-naming.md"]),
+    ("cli", &["cli-output.md"]),
+    ("library", &["library-api.md"]),
+];
+
+fn project_with(state: [Folder; 4], has_record: bool) -> Fixture {
+    let fx = Fixture::new();
+    write(&fx.copy("base", "comments.md"), "# base/comments.md\n");
+    let mut rules = vec!["base/comments.md".to_string()];
+    let mut installed = Vec::new();
+    for ((group, files), folder) in GROUPS.into_iter().zip(state) {
+        if folder != Folder::Absent {
+            std::fs::create_dir(fx.at(&format!("{INSTALL_DIR}/{group}"))).unwrap();
+        }
+        for file in files {
+            let content = format!("# {group}/{file}\n");
+            match folder {
+                Folder::Absent | Folder::Empty => {}
+                Folder::Installed => {
+                    write(&fx.copy(group, file), &content);
+                    rules.push(format!("{group}/{file}"));
+                }
+                Folder::BackupOnly => write(&fx.copy(group, &format!("{file}.bak-1")), &content),
+            }
+        }
+        if folder == Folder::Installed {
+            installed.push(group);
+        }
+    }
+    if has_record {
+        let (langs, apps): (Vec<&str>, Vec<&str>) = installed
+            .into_iter()
+            .partition(|group| ["go", "rust"].contains(group));
+        let record = serde_json::json!({"langs": langs, "apps": apps, "rules": rules});
+        write(&record_of(&fx), &record.to_string());
+    }
+    fx
+}
+
+fn outcome(fx: &Fixture, sub: &str, args: &[&str]) -> (Option<i32>, String, Vec<String>) {
+    let output = fx
+        .cmd(sub, &[])
+        .args(args)
+        .env("HOME", fx.at("home"))
+        .output()
+        .unwrap();
+    let without_the_run = |text: &str| {
+        let mut parts = text.split(".bak-");
+        let mut shown = parts.next().unwrap().to_string();
+        for part in parts {
+            shown.push_str(".bak");
+            shown.push_str(part.trim_start_matches(|c: char| c.is_ascii_digit() || c == '-'));
+        }
+        shown.replace(fx.tmp.path().to_str().unwrap(), "")
+    };
+    let printed = [output.stdout, output.stderr].map(|bytes| String::from_utf8(bytes).unwrap());
+    let left = tree(&fx.tmp.path().join("project"))
+        .into_iter()
+        .filter(|(path, _, _)| *path != Path::new(&record_of(fx)))
+        .map(|(path, _, content)| {
+            let content = String::from_utf8(content).unwrap();
+            without_the_run(&format!("{}: {content}", path.display()))
+        })
+        .collect();
+    (
+        output.status.code(),
+        without_the_run(&printed.join("--\n")),
+        left,
+    )
+}
+
+const CALLS_ON_ANY_STATE: &[Call] = &[
+    ("check", &[]),
+    ("update", &[]),
+    ("uninstall", &["--lang", "go"]),
+    ("uninstall", &["--lang", "go", "--lang", "rust"]),
+    ("uninstall", &["--app", "cli"]),
+    ("uninstall", &["--app", "cli", "--app", "library"]),
+    ("uninstall", &["--lang", "go", "--app", "cli"]),
+];
+
+fn every_state() -> impl Iterator<Item = [Folder; 4]> {
+    (0..256).map(|n| [n / 64, n / 16 % 4, n / 4 % 4, n % 4].map(|folder| FOLDERS[folder]))
+}
+
+fn has_no_rules(folder: Folder) -> bool {
+    matches!(folder, Folder::Empty | Folder::BackupOnly)
+}
+
+fn has_a_folder_without_rules_that_counts_as_a_language(state: &[Folder; 4]) -> bool {
+    state.iter().any(|folder| has_no_rules(*folder))
+}
+
+#[test]
+fn a_lost_record_changes_nothing_when_every_rule_is_there() {
+    let mut wrong = Vec::new();
+    for state in
+        every_state().filter(|state| !has_a_folder_without_rules_that_counts_as_a_language(state))
+    {
+        for (sub, args) in CALLS_ON_ANY_STATE {
+            let expected = outcome(&project_with(state, true), sub, args);
+            let found = outcome(&project_with(state, false), sub, args);
+            if found != expected {
+                wrong.push(format!(
+                    "{state:?} {sub} {args:?}: {expected:?} -> {found:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn no_command_puts_the_rules_of_an_app_in_its_folder_without_rules() {
+    let more_calls: &[Call] = &[
+        ("install", &["--lang", "go"]),
+        ("restore", &["--rule", "base/comments.md"]),
+    ];
+    let mut wrong = Vec::new();
+    for state in every_state() {
+        for (sub, args) in CALLS_ON_ANY_STATE.iter().chain(more_calls) {
+            let fx = project_with(state, false);
+            fx.cmd(sub, &[]).args(*args).output().unwrap();
+            for ((group, files), folder) in GROUPS.into_iter().zip(state).skip(2) {
+                if has_no_rules(folder)
+                    && files
+                        .iter()
+                        .any(|file| Path::new(&fx.copy(group, file)).exists())
+                {
+                    wrong.push(format!("{state:?} {sub} {args:?}: {group}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
