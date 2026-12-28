@@ -320,6 +320,11 @@ fn event(event: &Event, report: &JobReport) -> String {
         Event::TextReplaced => "새 글로 바꿨습니다".to_string(),
         Event::Baselined => "지금 있는 이슈를 확인한 것으로 표시했습니다".to_string(),
         Event::TurnedOn => "자동화와 비슷한 환경에서 시험하고 켰습니다".to_string(),
+        Event::CheckSaid(action, said) => format!(
+            "`atelier check {} {job}`가 알렸습니다{}",
+            action.name(),
+            indented(said)
+        ),
         Event::Tidied => "Orca가 줄바꿈이나 끝의 공백을 바꿔 저장했습니다. 뜻은 같습니다".to_string(),
         Event::TextEdited => "직접 고친 프롬프트나 사전 확인은 새 글로 바꾸지 않았습니다".to_string(),
         Event::Tried => "켜진 자동화를 비슷한 환경에서 시험했습니다".to_string(),
@@ -501,18 +506,21 @@ fn create_command(texts: &Texts, bot: &str) -> String {
 
 fn ended(end: &End) -> String {
     let (code, stderr) = match end {
-        End::Exited { code, stderr } => (code, stderr),
+        End::Exited { code, stderr, .. } => (code, stderr),
         End::TimedOut => return format!(": {PRECHECK_TIMEOUT_SECONDS}초 안에 끝나지 않았습니다"),
         End::Lost(reason) => return format!(": {}", escape_unprintable(reason)),
     };
     let code = code.map_or("신호로 끝남".to_string(), |code| {
         format!("종료 코드 {code}")
     });
-    let lines = stderr.lines().filter(|line| !line.trim().is_empty());
-    let lines: String = lines
+    format!(": {code}{}", indented(stderr))
+}
+
+fn indented(said: &str) -> String {
+    let lines = said.lines().filter(|line| !line.trim().is_empty());
+    lines
         .map(|line| format!("\n    {}", escape_unprintable(line)))
-        .collect();
-    format!(": {code}{lines}")
+        .collect()
 }
 
 pub(super) fn because(error: Option<&OrcaError>) -> String {

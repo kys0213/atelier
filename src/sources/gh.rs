@@ -12,8 +12,11 @@ use std::process::Command;
 use std::time::Duration;
 
 const CALL_LIMIT: Duration = Duration::from_secs(20);
-const LIST_LIMIT: usize = 1000;
-const FIELDS: &str = "number,url,title,author,labels,createdAt";
+/// The most open issues that a repo can have.
+pub const OPEN_LIMIT: usize = 1000;
+/// The most issues that [`Gh::newest_issues`] gives.
+pub const NEWEST: usize = 1000;
+const FIELDS: &str = "number,url,title,author,labels,createdAt,state";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GhError {
@@ -30,8 +33,8 @@ pub enum GhError {
     Forbidden,
     IssuesDisabled,
     UnexpectedFormat,
-    /// The list was cut before it reached the floor.
-    Truncated,
+    /// More than [`OPEN_LIMIT`] are open.
+    TooManyIssues,
     /// The time ended before the call.
     BudgetExhausted,
     Unknown,
@@ -47,6 +50,7 @@ pub struct Issue {
     pub labels: Vec<String>,
     /// Seconds since the epoch.
     pub created_at: u64,
+    pub open: bool,
 }
 
 pub struct Gh {
@@ -69,29 +73,26 @@ impl Gh {
     /// The open issues numbered above `floor`, largest number first.
     ///
     /// `gh` lists by creation time, and an issue that was transferred from
-    /// another repo has its old time and a new number. A list that was cut
-    /// after it reached the floor has every other issue above the floor, but
-    /// can miss a transferred one.
+    /// another repo has its old time and a new number. Only a whole list has
+    /// every issue above the floor.
     pub fn open_issues(
         &self,
         repo: &str,
         floor: u64,
         deadline: &Deadline,
     ) -> Result<Vec<Issue>, GhError> {
-        let mut issues = self.list(repo, "open", deadline)?;
-        let listed = issues.len();
-        issues.retain(|issue| issue.number > floor);
-        if listed == LIST_LIMIT && issues.len() == listed {
-            return Err(GhError::Truncated);
+        let mut issues = self.list(repo, "open", OPEN_LIMIT + 1, deadline)?;
+        if issues.len() > OPEN_LIMIT {
+            return Err(GhError::TooManyIssues);
         }
+        issues.retain(|issue| issue.number > floor);
         Ok(issues)
     }
 
-    /// The largest number among the newest issues, closed ones included; 0
-    /// without issues.
-    pub fn latest_issue(&self, repo: &str, deadline: &Deadline) -> Result<u64, GhError> {
-        let issues = self.list(repo, "all", deadline)?;
-        Ok(issues.first().map_or(0, |issue| issue.number))
+    /// The issues that were made last, closed ones included, largest number
+    /// first.
+    pub fn newest_issues(&self, repo: &str, deadline: &Deadline) -> Result<Vec<Issue>, GhError> {
+        self.list(repo, "all", NEWEST, deadline)
     }
 
     /// The account that `gh` uses for github.com. A token in the environment
@@ -114,16 +115,22 @@ impl Gh {
         self.resolve().map(|resolved| resolved.program)
     }
 
-    fn list(&self, repo: &str, state: &str, deadline: &Deadline) -> Result<Vec<Issue>, GhError> {
+    fn list(
+        &self,
+        repo: &str,
+        state: &str,
+        limit: usize,
+        deadline: &Deadline,
+    ) -> Result<Vec<Issue>, GhError> {
         let mut command = self.command()?;
         command.args(["issue", "list"]).args([
             format!("--repo=github.com/{repo}"),
             format!("--state={state}"),
-            format!("--limit={LIST_LIMIT}"),
+            format!("--limit={limit}"),
             format!("--json={FIELDS}"),
         ]);
         let stdout = self.ask(command, deadline)?;
-        parse(&stdout, repo).ok_or(GhError::UnexpectedFormat)
+        parse(&stdout, repo, limit).ok_or(GhError::UnexpectedFormat)
     }
 
     /// What `gh` printed when it succeeded.
@@ -173,6 +180,7 @@ impl Gh {
         ] {
             command.env_remove(name);
         }
+        command.env("GH_TELEMETRY", "false");
         for name in ["GH_PROMPT_DISABLED", "GH_NO_UPDATE_NOTIFIER", "NO_COLOR"] {
             command.env(name, "1");
         }
@@ -184,7 +192,20 @@ fn call_limit(remaining: Duration) -> Duration {
     remaining.min(CALL_LIMIT)
 }
 
+/// How `gh` starts the text of a connection that failed or broke. The first
+/// three are for a request that got no answer, the others for a broken answer.
+const CONNECTION: [&str; 7] = [
+    "Post \"https://",
+    "Get \"https://",
+    "error connecting to ",
+    "unexpected EOF",
+    "read tcp ",
+    "stream error: ",
+    "http2: ",
+];
+
 /// `gh` ends with 1 for most failures, so only its text tells them apart.
+/// GitHub also answers a request over its rate limit with 200.
 fn classify(code: Option<i32>, stderr: &str) -> GhError {
     let has = |text: &str| stderr.contains(text);
     let line_starts = |text: &str| stderr.lines().any(|line| line.starts_with(text));
@@ -195,12 +216,9 @@ fn classify(code: Option<i32>, stderr: &str) -> GhError {
         GhError::RepoNotFound
     } else if has("Unknown JSON field") {
         GhError::Incompatible
-    } else if ["Post \"https://", "Get \"https://", "error connecting to "]
-        .into_iter()
-        .any(line_starts)
-    {
+    } else if CONNECTION.into_iter().any(line_starts) {
         GhError::Network
-    } else if (has("HTTP 403") || has("HTTP 429")) && rate_limit || has("API rate limit exceeded") {
+    } else if has("HTTP 429") || rate_limit {
         GhError::RateLimited
     } else if has("HTTP 5") {
         GhError::ServerError
@@ -222,6 +240,14 @@ struct RawIssue {
     author: RawAuthor,
     labels: Vec<RawLabel>,
     created_at: String,
+    state: RawState,
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "UPPERCASE")]
+enum RawState {
+    Open,
+    Closed,
 }
 
 #[derive(Deserialize)]
@@ -235,18 +261,19 @@ struct RawLabel {
 }
 
 /// Largest number first. `None` for anything but different issues of `repo`, at
-/// most [`LIST_LIMIT`].
-fn parse(stdout: &[u8], repo: &str) -> Option<Vec<Issue>> {
+/// most `limit`.
+fn parse(stdout: &[u8], repo: &str, limit: usize) -> Option<Vec<Issue>> {
     let mut raw: Vec<RawIssue> = serde_json::from_slice(stdout).ok()?;
     raw.sort_by_key(|issue| Reverse(issue.number));
     let repeated = raw.windows(2).any(|pair| pair[0].number == pair[1].number);
-    if raw.len() > LIST_LIMIT || repeated {
+    if raw.len() > limit || repeated {
         return None;
     }
     let issues = raw.into_iter().map(|issue| {
         is_issue_url(&issue.url, repo, issue.number).then_some(())?;
         Some(Issue {
             created_at: epoch_seconds(&issue.created_at)?,
+            open: issue.state == RawState::Open,
             number: issue.number,
             url: issue.url,
             title: issue.title,

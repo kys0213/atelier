@@ -9,7 +9,7 @@ use ade_binary::{assert_ends, in_terminal, Ade};
 use atelier::ade::core::texts::texts;
 use atelier::config::core::key::Job;
 use atelier::shared::store::{AtelierHome, LOCK_WAIT};
-use check_home::{Outcome, APP};
+use check_home::{issue, Outcome, APP, OTHER};
 use fake_command::add_command;
 use serde_json::{json, Value};
 use std::fs;
@@ -241,4 +241,22 @@ fn a_terminal_is_asked_before_anything_changes() {
         assert!(shown.contains("계속할까요? [y/N]"), "{shown}");
         assert_eq!(ade.automations().len(), registered);
     }
+}
+
+#[test]
+fn work_that_is_dropped_with_its_repo_is_told() {
+    let ade = Ade::new();
+    let said = install(&ade, &["--repo", APP, "--yes"]);
+    assert_ends(&said, 0, &["열린 이슈 1건"]);
+    ade.0.lists(APP, "open", &[issue(APP, 11), issue(APP, 10)]);
+    assert_eq!(ade.0.code(&["run", "intake"]), 0);
+
+    let config = fs::read(ade.at(".atelier/config.json")).unwrap();
+    let mut config: Value = serde_json::from_slice(&config).unwrap();
+    config["repos"] = json!([OTHER]);
+    ade.0.configure(config);
+    ade.0.lists(OTHER, "all", &[issue(OTHER, 1)]);
+    ade.0.lists(OTHER, "open", &[]);
+    let told = ["설정에서 빠져", APP, "대기 1건"];
+    assert_ends(&install(&ade, &["--yes"]), 0, &told);
 }

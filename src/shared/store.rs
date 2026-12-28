@@ -1,7 +1,9 @@
 //! Files under `~/.atelier` with private permissions: JSON documents, replaced
 //! atomically with a lock held across each read-change-write, and stamps.
 
+use serde::de::{Deserialize, Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
@@ -285,8 +287,9 @@ impl Document {
         if content.is_empty() {
             return Err(Unusable::Empty);
         }
-        let document: Map<String, Value> =
-            serde_json::from_slice(content).map_err(|e| Unusable::Corrupt(e.to_string()))?;
+        let corrupt = |e: serde_json::Error| Unusable::Corrupt(e.to_string());
+        let document: Map<String, Value> = serde_json::from_slice(content).map_err(corrupt)?;
+        serde_json::from_slice::<UniqueKeys>(content).map_err(corrupt)?;
         match document.get("schema").and_then(Value::as_u64) {
             None | Some(0) => Err(Unusable::NoSchema),
             Some(found) if found > self.schema => Err(Unusable::NewerSchema { found }),
@@ -332,6 +335,63 @@ fn prepare_folder(folder: &Path) -> io::Result<()> {
         fs::set_permissions(folder, Permissions::from_mode(0o700))?;
     }
     Ok(())
+}
+
+/// Any JSON in which no object has a key twice. `Map` keeps only the last one.
+struct UniqueKeys;
+
+impl<'de> Deserialize<'de> for UniqueKeys {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(UniqueKeys)
+    }
+}
+
+impl<'de> Visitor<'de> for UniqueKeys {
+    type Value = Self;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "JSON")
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_unit<E>(self) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Self, A::Error> {
+        while items.next_element::<UniqueKeys>()?.is_some() {}
+        Ok(self)
+    }
+
+    /// With `arbitrary_precision`, serde_json passes some numbers as a map too.
+    fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Self, A::Error> {
+        let mut keys = HashSet::new();
+        while let Some(key) = entries.next_key::<String>()? {
+            if keys.contains(&key) {
+                return Err(A::Error::custom(format_args!(
+                    "객체 하나에 같은 key가 두 번 이상 있습니다. 하나만 남기세요: {key:?}"
+                )));
+            }
+            keys.insert(key);
+            entries.next_value::<UniqueKeys>()?;
+        }
+        Ok(self)
+    }
 }
 
 /// The real path that `path` leads to now, through links of the file and of its
@@ -425,7 +485,8 @@ fn write(
 /// Puts `content` in place of `found`, the content that was read from `target`,
 /// or fails with `FileChanged` when `target` no longer holds it or `asked` no
 /// longer leads there. `target` is what `resolve` gave for `asked` before the
-/// read. No other process may use `temporary`. Without `permissions` the file gets the ones of any new file.
+/// read. No other process may use `temporary`. Without `permissions` the file
+/// gets the ones of any new file.
 pub fn put(
     temporary: &Path,
     asked: &Path,
@@ -693,6 +754,29 @@ mod tests {
         });
         assert!(matches!(result, Err(StoreError::Io { .. })));
         assert!(!target.exists());
+    }
+
+    #[test]
+    fn a_link_moved_after_taking_the_place_leaves_no_empty_file() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let real = folder.path().canonicalize().unwrap();
+        let [old, new, link] = ["old", "new", "link"].map(|name| real.join(name));
+        fs::create_dir(&old).unwrap();
+        fs::create_dir(&new).unwrap();
+        std::os::unix::fs::symlink(&old, &link).unwrap();
+        let [temporary, target] = ["new.tmp", "new.json"].map(|name| old.join(name));
+        fs::write(&temporary, "ours").unwrap();
+        fs::write(new.join("new.json"), "theirs").unwrap();
+
+        let result = create(&temporary, &link.join("new.json"), &target, |from, to| {
+            fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(&new, &link).unwrap();
+            no_hard_links(from, to)
+        });
+
+        assert!(matches!(result, Err(StoreError::FileChanged { .. })));
+        assert!(!target.exists());
+        assert_eq!(fs::read_to_string(link.join("new.json")).unwrap(), "theirs");
     }
 
     #[test]

@@ -5,6 +5,7 @@ mod fake_command;
 
 use atelier::ade::core::texts::texts;
 use atelier::config::core::key::Job;
+use atelier::shared::exec;
 use fake_command::add_command;
 use serde_json::json;
 use std::fs::{self, File};
@@ -75,8 +76,9 @@ impl Home {
         command.args(["-c", registered]).env_clear();
         command.env("HOME", self.at(""));
         command.env("PATH", "/usr/bin:/bin");
-        let ended = command.output().unwrap();
-        ended.status.code().unwrap()
+        let limit = Duration::from_secs(60);
+        let ended = exec::run(&mut command, self.root.path(), limit).unwrap();
+        ended.code.unwrap()
     }
 }
 
@@ -115,7 +117,7 @@ fn a_program_that_cannot_answer_wakes_the_agent_once_in_fifty_minutes() {
             fs::set_permissions(home.program(), PermissionsExt::from_mode(0o600)).unwrap();
         }),
         ("killed", 137, |home| home.installs("kill -KILL $$")),
-        ("aborted", 134, |home| home.installs("kill -ABRT $$")),
+        ("aborted", 134, |home| home.installs("exit 134")),
         ("panicked", 101, |home| home.installs("exit 101")),
         ("without the command", 2, |home| home.installs("exit 2")),
     ];

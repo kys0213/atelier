@@ -374,9 +374,14 @@ fn a_repo_that_goes_on_failing_is_told_beside_work_that_waits() {
     const MINUTE: u64 = 60;
     let failing = |exit: u8, code: &str, since: u64, count: u64| {
         let world = healthy();
+        let class = if code == "network" {
+            "transient"
+        } else {
+            "fix"
+        };
         let mut ledger = ledger(exit);
         ledger["scopes"]["new.issue"][REPO]["fail"] =
-            json!({"code": code, "since": since, "count": count});
+            json!({"code": code, "class": class, "since": since, "count": count});
         world.write("state/intake.json", ledger);
         world
     };
@@ -434,6 +439,7 @@ fn a_check_that_stopped_is_told_after_a_day() {
     assert_told(&never, AT + 50 + DAY);
 
     let mut open = ledger(1);
+    open["gen"] = json!(3);
     open["runs"] = json!({"open": {"2": {"at": AT + DAY}, "3": {"at": AT + DAY + 5}}});
     let unfinished = healthy();
     unfinished.write("state/health.json", open);

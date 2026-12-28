@@ -5,16 +5,22 @@
 use crate::ade_support::orca::{bot, World};
 use crate::check_home::{issue, Home, Outcome, APP};
 use crate::fake_command::add_command;
+use atelier::shared::exec;
 use atelier::sources::orca::{Automation, ContentChange, NewAutomation, Orca as _};
 use serde_json::{json, Value};
 use std::fs::{self, File};
 use std::io::{Read as _, Write as _};
 use std::os::fd::{FromRawFd as _, OwnedFd};
 use std::os::unix::fs::symlink;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
+/// Seconds after which a program under test is ended.
+const LIMIT: u32 = 120;
 const FAKE: &str = "ATELIER_TEST_FAKE_ORCA";
+
 pub struct Ade(pub Home);
 
 impl Ade {
@@ -70,13 +76,21 @@ impl Ade {
         command.env("HOME", self.at("")).current_dir(self.at(""));
         let path = format!("{}:/usr/bin:/bin", self.at("bin").display());
         command.env("PATH", path);
+        let limit = || {
+            // SAFETY: the call has no preconditions, also between fork and exec.
+            unsafe { libc::alarm(LIMIT) };
+            Ok(())
+        };
+        // SAFETY: `limit` only makes a call that is safe in a signal handler.
+        unsafe { command.pre_exec(limit) };
         command
     }
 
     pub fn run(&self, command: &mut Command) -> Outcome {
-        let ended = command.output().unwrap();
+        let limit = Duration::from_secs(LIMIT.into());
+        let ended = exec::run(command, &self.at(""), limit).unwrap();
         Outcome {
-            code: ended.status.code().unwrap(),
+            code: ended.code.unwrap(),
             stdout: String::from_utf8(ended.stdout).unwrap(),
             stderr: String::from_utf8(ended.stderr).unwrap(),
         }
@@ -216,6 +230,7 @@ pub fn in_terminal(mut command: Command, answer: &str) -> (Option<i32>, String) 
     // Linux ends the reading with an error once the other side is closed.
     while let Ok(count @ 1..) = ours.read(&mut chunk) {
         shown.extend_from_slice(&chunk[..count]);
+        assert!(shown.len() < 1 << 20);
     }
     let shown = String::from_utf8_lossy(&shown).into_owned();
     (child.wait().unwrap().code(), shown)

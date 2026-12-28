@@ -4,6 +4,8 @@ mod fake_command;
 use check_home::*;
 use serde_json::{json, Value};
 use std::fs;
+use std::path::Path;
+use std::process::Command;
 
 /// A new baseline can hide issues.
 const HIDDEN: &str = "아직 처리하지 않은 이슈도 확인한 것으로 표시됐을 수 있습니다";
@@ -73,19 +75,91 @@ fn a_second_baseline_keeps_an_issue_opened_since_the_first() {
     assert_eq!(first.code, 0);
     assert_eq!(
         first.stdout,
-        "new.issue Example-Org/App: 지금 있는 것을 확인한 것으로 표시했습니다 (기준 번호 10)\n"
+        "new.issue Example-Org/App: 지금 있는 것을 확인한 것으로 표시했습니다 (기준 번호 10, 열린 이슈 1건)\n"
     );
+    let next = "`atelier check preview intake`";
+    assert!(first.stderr.contains(next), "{}", first.stderr);
 
     home.lists(APP, "all", &[issue(APP, 11), issue(APP, 10)]);
     home.lists(APP, "open", &[issue(APP, 11), issue(APP, 10)]);
     let second = home.run(&["baseline", "intake"]);
-    assert_eq!((second.code, second.stderr.as_str()), (0, ""));
+    assert_eq!(second.code, 0);
     assert_eq!(
         second.stdout,
         "new.issue Example-Org/App: 이미 표시되어 있습니다 (기준 번호 10)\n"
     );
     assert_eq!(home.code(&["run", "intake"]), 0);
     assert_eq!(home.urls(APP), [url(APP, 11)]);
+}
+
+#[test]
+fn a_baseline_tells_how_many_open_issues_it_marked() {
+    let closed = |number| {
+        let mut issue = issue(APP, number);
+        issue["state"] = "CLOSED".into();
+        issue
+    };
+    let mixed = |count| -> Vec<_> {
+        let numbers = (1..=count).rev();
+        numbers
+            .map(|n| {
+                if n % 10 == 0 {
+                    issue(APP, n)
+                } else {
+                    closed(n)
+                }
+            })
+            .collect()
+    };
+    for (listed, told) in [
+        (mixed(0), "(기준 번호 0, 열린 이슈 0건)"),
+        (mixed(9), "(기준 번호 9, 열린 이슈 0건)"),
+        (mixed(999), "(기준 번호 999, 열린 이슈 99건)"),
+        (
+            mixed(1000),
+            "(기준 번호 1000, 최근 1,000건 가운데 열린 이슈 100건)",
+        ),
+    ] {
+        let home = Home::with_config(json!({"schema": 1, "repos": [APP]}));
+        home.lists(APP, "all", &listed);
+        let baseline = home.run(&["baseline", "intake"]);
+        assert_eq!(baseline.code, 0);
+        assert!(baseline.stdout.contains(told), "{}", baseline.stdout);
+        assert_eq!(home.calls().len(), 1);
+    }
+}
+
+#[test]
+fn work_forgotten_with_its_repo_is_told_once() {
+    for command in ["run", "baseline"] {
+        let home = Home::watching(&["Example-Org/App", OTHER]);
+        home.lists(APP, "open", &[issue(APP, 12), issue(APP, 11)]);
+        assert_eq!(home.code(&["run", "intake"]), 0);
+        let mut ledger = home.ledger();
+        let items = ledger["scopes"]["new.issue"][APP]["items"].as_object_mut();
+        let taken = items.unwrap().values_mut().next().unwrap();
+        taken["state"] = "claimed".into();
+        taken["claimed"] = PAST.into();
+        home.write_ledger(&ledger);
+        home.configure(json!({"schema": 1, "repos": [OTHER]}));
+
+        let quiet = home.run(&["preview", "intake"]);
+        assert_eq!((quiet.code, quiet.stderr.as_str()), (1, ""));
+        let told = home.run(&[command, "intake"]);
+        assert_eq!(told.code, if command == "run" { 1 } else { 0 });
+        let line = "new.issue example-org/app (대기 1건, 받아 간 뒤 완료하지 않은 건 1건)";
+        assert!(told.stderr.contains(line), "{}", told.stderr);
+        assert!(!told.stderr.contains("TITLE"));
+        let again = home.run(&[command, "intake"]).stderr;
+        assert!(!again.contains("example-org/app"), "{again}");
+    }
+}
+
+#[test]
+fn a_repo_forgotten_without_waiting_work_is_not_told() {
+    let home = Home::watching(&[APP, OTHER]);
+    home.configure(json!({"schema": 1, "repos": [OTHER]}));
+    assert_eq!(home.run(&["run", "intake"]).stderr, "");
 }
 
 #[test]
@@ -162,11 +236,14 @@ fn a_failing_repo_without_waiting_items_is_a_failure_and_with_them_keeps_them() 
 }
 
 #[test]
-fn a_list_that_is_cut_or_misses_a_field_is_a_failure() {
+fn a_list_that_is_too_long_or_misses_a_field_is_a_failure() {
     let mut incomplete = issue(APP, 11);
     incomplete.as_object_mut().unwrap().remove("author");
-    let cut: Vec<_> = (0..1000).map(|index| issue(APP, 2000 - index)).collect();
-    for (listed, code) in [(vec![incomplete], "unexpected_format"), (cut, "truncated")] {
+    let many: Vec<_> = (0..1001).map(|index| issue(APP, 2000 - index)).collect();
+    for (listed, code) in [
+        (vec![incomplete], "unexpected_format"),
+        (many, "too_many_issues"),
+    ] {
         let home = Home::watching(&[APP]);
         home.lists(APP, "open", &listed);
         let run = home.run(&["run", "intake"]);
@@ -177,13 +254,70 @@ fn a_list_that_is_cut_or_misses_a_field_is_a_failure() {
 }
 
 #[test]
-fn a_repo_with_more_than_1000_open_issues_can_be_watched() {
+fn a_repo_with_1000_open_issues_can_be_watched() {
     let listed: Vec<_> = (0..1000).map(|index| issue(APP, 5000 - index)).collect();
     let home = Home::with_config(json!({"schema": 1, "repos": [APP]}));
     home.lists(APP, "all", &listed);
     home.lists(APP, "open", &listed);
     assert_eq!(home.code(&["baseline", "intake"]), 0);
     assert_eq!(home.code(&["run", "intake"]), 1);
+}
+
+#[test]
+fn a_repo_with_more_than_1000_open_issues_fails_alone_and_can_be_left_out() {
+    let many = |repo| (0..1001).map(|index| issue(repo, 5000 - index)).collect();
+    let home = Home::watching(&["Example-Org/Big", APP, "example-org/big-too"]);
+    home.lists("example-org/big", "open", &[issue("example-org/big", 11)]);
+    assert_eq!(home.code(&["run", "intake"]), 0);
+    let before = home.scope("example-org/big");
+    for repo in ["example-org/big", "example-org/big-too"] {
+        let many: Vec<_> = many(repo);
+        home.lists(repo, "open", &many);
+    }
+    home.lists(APP, "open", &[issue(APP, 11)]);
+
+    let run = home.run(&["run", "intake"]);
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (0, "새 건 1, 대기 2, 실패 2\n")
+    );
+    assert_eq!(home.urls(APP), [url(APP, 11)]);
+    let after = home.scope("example-org/big");
+    for name in ["items", "memo", "baseline"] {
+        assert_eq!(after[name], before[name], "{name}");
+    }
+    assert_eq!(
+        (&after["fail"]["code"], &after["fail"]["class"]),
+        (&json!("too_many_issues"), &json!("fix"))
+    );
+
+    let told = run
+        .stderr
+        .lines()
+        .filter(|line| line.contains("too_many_issues"));
+    let told: Vec<_> = told.collect();
+    assert_eq!(told.len(), 2, "{}", run.stderr);
+    let atelier = Path::new(env!("CARGO_BIN_EXE_atelier")).parent().unwrap();
+    let path = format!("{}:/usr/bin:/bin", atelier.display());
+    let follow = |line: &str, advice: usize| {
+        let command = line.split('`').nth(2 * advice + 1).unwrap();
+        let mut shell = Command::new("/bin/sh");
+        shell.args(["-c", command]).env("HOME", home.at(""));
+        let ran = shell.env("PATH", &path).output().unwrap();
+        assert!(ran.status.success(), "{command}");
+    };
+    for (line, repo) in told.iter().zip(["Example-Org/Big", "example-org/big-too"]) {
+        assert!(line.contains(repo) && line.contains("1,000건"), "{line}");
+        assert!(line.contains("1.0에서는 지원하지 않습니다"), "{line}");
+        follow(line, 0);
+    }
+    let repos = || {
+        let config = fs::read(home.at(".atelier/config.json")).unwrap();
+        serde_json::from_slice::<Value>(&config).unwrap()["repos"].take()
+    };
+    assert_eq!(repos(), json!([APP]));
+    follow(told[0], 1);
+    assert_eq!(repos(), Value::Null);
 }
 
 #[test]
@@ -275,6 +409,41 @@ fn a_ledger_that_cannot_be_read_is_not_repaired() {
 }
 
 #[test]
+fn a_ledger_in_another_form_is_told_with_the_record_that_is_wrong() {
+    let item = |state: Value| {
+        json!({"state": state, "first": PAST, "seen": PAST, "tries": 0,
+               "facts": {}, "untrusted": {}})
+    };
+    let items = |bad: Value| json!({APP: {"items": {"good": item(json!("pending")), "k\u{1b}[2J\u{202e}": bad}}});
+    let one = "new.issue: `example-org/app`: ";
+    let key = r"new.issue: `example-org/app`: `k\u{1b}[2J\u{202e}`: ";
+    let cases = [
+        (items(item(json!("claimed"))), key),
+        (items(item(json!("gone\u{1b}"))), key),
+        (items(json!({})), key),
+        (json!({APP: {"fail": {"code": "auth"}}}), one),
+        (json!({APP: {"gen": "x"}}), one),
+        (
+            json!({APP: {}, "Example-Org/App": {}}),
+            "new.issue: `example-org/app`",
+        ),
+        (json!(3), "new.issue: "),
+    ];
+    for (units, record) in cases {
+        let home = Home::with_config(json!({"schema": 1, "repos": [APP]}));
+        home.write_ledger(json!({"schema": 1, "scopes": {"new.issue": units}}));
+        let told = home.run(&["run", "intake"]).stderr;
+        assert!(told.contains(&format!("({record}")), "{told}");
+        assert!(
+            !told.contains("line ") && !told.contains("column "),
+            "{told}"
+        );
+        assert_eq!(told.matches(char::is_control).count(), 1, "{told}");
+        assert!(!told.contains('\u{202e}'), "{told}");
+    }
+}
+
+#[test]
 fn a_ledger_that_cannot_be_written_is_not_no_change() {
     let home = Home::watching(&[APP]);
     fs::remove_file(home.at(".atelier/state/intake.json.atelier.lock")).unwrap();
@@ -330,7 +499,9 @@ fn a_new_ledger_is_announced_and_a_baseline_says_what_that_can_hide() {
         baseline.stderr
     );
     assert!(baseline.stderr.contains(HIDDEN));
-    assert_eq!(home.run(&["baseline", "intake"]).stderr, "");
+    let again = home.run(&["baseline", "intake"]).stderr;
+    assert_eq!(again.lines().count(), 1, "{again}");
+    assert!(again.contains("`atelier check preview intake`"));
 
     fs::remove_file(home.ledger_path()).unwrap();
     let run = home.run(&["run", "intake"]);
@@ -461,6 +632,8 @@ fn only_a_complete_command_runs() {
     for command in ["run", "baseline", "preview"] {
         assert!(help.stdout.contains(command));
     }
+    assert!(help.stdout.contains("more than 1000 open issues"));
+    assert!(help.stdout.contains("Removing a repo from the settings"));
     assert_eq!(home.code(&["run", "--help"]), 0);
 }
 
@@ -507,7 +680,7 @@ fn a_baseline_that_cannot_be_read_is_made_again_without_losing_an_item() {
         assert_eq!(again.code, 0, "{memo}");
         assert_eq!(
             again.stdout,
-            "new.issue example-org/app: 읽을 수 없는 기준을 다시 만들었습니다 (기준 번호 11)\n"
+            "new.issue example-org/app: 읽을 수 없는 기준을 다시 만들었습니다 (기준 번호 11, 열린 이슈 1건)\n"
         );
         assert!(again.stderr.contains(HIDDEN), "{}", again.stderr);
         assert_eq!(home.scope(APP)["fail"], Value::Null);
@@ -519,7 +692,7 @@ fn a_baseline_that_cannot_be_read_is_made_again_without_losing_an_item() {
         assert!(third
             .stdout
             .contains("이미 표시되어 있습니다 (기준 번호 11)"));
-        assert_eq!(third.stderr, "");
+        assert!(!third.stderr.contains(HIDDEN), "{}", third.stderr);
     }
 }
 

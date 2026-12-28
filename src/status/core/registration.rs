@@ -5,8 +5,8 @@ use crate::ade::core::plan::{
     copies, install, Continue, Install, Next, RecordFile, Stop, TextStep,
 };
 use crate::ade::core::record::{Entry, Field, InstallRecord};
-use crate::check::core::engine::{Condition, LastCheck, Ledger};
-use crate::check::core::rules::health_check::{needs_help, WatchedUnit};
+use crate::check::core::engine::{Condition, FailingUnit, LastCheck, Ledger};
+use crate::check::core::rules::health_check::{needing_help, WatchedUnit};
 use crate::config::core::checks::Rule;
 use crate::config::core::draft::Draft;
 use crate::config::core::key::{Job, Key};
@@ -136,20 +136,20 @@ impl State {
 
 impl Failing {
     fn find(units: &[WatchedUnit], condition: &Condition, now: u64) -> Self {
-        let mut found = Failing::default();
-        for unit in units {
-            match unit.failing(condition) {
-                Some(failing) if needs_help(failing, now) => found.checks.push(FailingCheck {
-                    rule: unit.scope.rule(),
-                    unit: unit.name.clone(),
-                    code: failing.code.clone(),
-                    since: failing.since,
-                }),
-                Some(_) => found.passing += 1,
-                None => {}
-            }
+        let needing = needing_help(&condition.failing, units, now);
+        let checks = needing.map(|(unit, failing)| FailingCheck {
+            rule: unit.scope.rule(),
+            unit: unit.name.clone(),
+            code: failing.code.clone(),
+            since: failing.since,
+        });
+        let checks: Vec<_> = checks.collect();
+        let is_set = |failing: &&FailingUnit| units.iter().any(|unit| unit.scope == failing.scope);
+        let failing = condition.failing.iter().filter(is_set).count();
+        Failing {
+            passing: failing - checks.len(),
+            checks,
         }
-        found
     }
 }
 
