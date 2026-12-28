@@ -19,6 +19,7 @@ pub struct Ticket {
     at: u64,
     scopes: Vec<TicketScope>,
     forgotten: Vec<Forgotten>,
+    skips_checks: bool,
 }
 
 /// Work that nobody finished in a scope that left the settings.
@@ -42,6 +43,15 @@ impl Ticket {
     /// The longest unread scope comes first.
     pub fn scopes(&self) -> &[TicketScope] {
         &self.scopes
+    }
+
+    /// The job has checks that this version does not know, so the round cannot
+    /// tell that nothing changed.
+    pub fn skipping_checks(self, skips_checks: bool) -> Self {
+        Ticket {
+            skips_checks,
+            ..self
+        }
     }
 
     pub(super) fn into_forgotten(self) -> Vec<Forgotten> {
@@ -124,6 +134,8 @@ impl Failure {
 pub struct Scan {
     pub found: Vec<Found>,
     pub memo: Option<Value>,
+    /// Whether `found` has every check that the job of this ledger skips.
+    pub tells_skipped_checks: bool,
 }
 
 #[derive(Debug)]
@@ -153,6 +165,11 @@ pub enum BaselineMark {
 pub enum Verdict {
     Pending,
     Quiet(AllRead),
+    /// Nothing changed in the checks that this version knows. `told` when this
+    /// round stored the items about the others and none of them waits.
+    ChecksSkipped {
+        told: bool,
+    },
     Failed,
 }
 
@@ -218,6 +235,7 @@ impl Ledger {
             at: now,
             scopes: scopes.collect(),
             forgotten,
+            skips_checks: false,
         }
     }
 
@@ -232,6 +250,7 @@ impl Ledger {
         self.expect_open(ticket)?;
         let all_read = AllRead::prove(&ticket.scopes, &outcomes);
         let mut added = 0;
+        let mut told = false;
         let mut failures = Vec::new();
         for before in &ticket.scopes {
             let outcome = outcomes.remove(&before.id);
@@ -252,6 +271,9 @@ impl Ledger {
                 if matches!(outcome, Outcome::Complete(_) | Outcome::Failed(_)) {
                     scope.gen = ticket.gen;
                 }
+                if let Outcome::Complete(scan) = &outcome {
+                    told |= scan.tells_skipped_checks;
+                }
                 added += scope.apply(outcome, now);
             }
             let left = || Some(scope?.fail.as_ref()?.code.clone());
@@ -264,12 +286,13 @@ impl Ledger {
         let pending = self.count(|state| *state == State::Pending);
         let verdict = match all_read.filter(|_| failures.is_empty()) {
             _ if pending > 0 => Verdict::Pending,
+            Some(_) if ticket.skips_checks => Verdict::ChecksSkipped { told },
             Some(proof) => Verdict::Quiet(proof),
             None => Verdict::Failed,
         };
         self.runs.unclaimed = match verdict {
             Verdict::Pending => self.runs.unclaimed.saturating_add(1),
-            Verdict::Quiet(_) | Verdict::Failed => 0,
+            Verdict::Quiet(_) | Verdict::ChecksSkipped { .. } | Verdict::Failed => 0,
         };
         self.runs.open.remove(&ticket.gen);
         let done = self.runs.done.get_or_insert_with(DoneRun::default);
@@ -406,7 +429,7 @@ impl Scope {
                 self.record_failure(failure, now);
                 0
             }
-            Outcome::Complete(Scan { found, memo }) => {
+            Outcome::Complete(Scan { found, memo, .. }) => {
                 self.fail = None;
                 self.memo = memo.or_else(|| self.memo.take());
                 self.merge(found, now)

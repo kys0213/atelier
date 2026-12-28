@@ -1,13 +1,14 @@
-use super::{item_key, CheckRule, JobFailure, Ongoing, ScanContext};
+use super::{digest, item_key, CheckRule, JobFailure, Ongoing, ScanContext};
 use crate::check::core::engine::{
     Class, Condition, FailingUnit, Failure, Found, Ledger, Scan, ScopeId,
 };
-use crate::config::core::checks::Rule;
+use crate::config::core::checks::{cut_check, Rule, SkippedChecks};
 use crate::config::core::key::Job;
 use crate::shared::store::Document;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::borrow::Borrow;
+use std::collections::BTreeMap;
 
 const MINUTE: u64 = 60;
 const DAY: u64 = 24 * 60 * MINUTE;
@@ -24,9 +25,11 @@ pub struct HealthCheck {
 
 pub struct WatchedJob {
     pub job: Job,
-    pub ledger: Document,
+    /// `None` for the job that does the watching.
+    pub ledger: Option<Document>,
     /// The units in the settings.
     pub units: Vec<WatchedUnit>,
+    pub skipped_checks: SkippedChecks,
 }
 
 pub struct WatchedUnit {
@@ -57,7 +60,7 @@ impl CheckRule for HealthCheck {
     ) -> Result<Scan, Failure> {
         let watched = self.watched(unit);
         let seen = watched.look(context.now);
-        Ok(judge(watched.job, &watched.units, &seen, memo, context.now))
+        Ok(watched.judge(&seen, memo, context.now))
     }
 
     fn baseline(
@@ -82,7 +85,7 @@ impl CheckRule for HealthCheck {
     }
 
     fn ongoing_of_job(&self, unit: &str, memo: &Value) -> Vec<JobFailure> {
-        Memo::read(Some(memo)).failures(self.watched(unit).job)
+        Memo::read(Some(memo)).failures(self.watched(unit))
     }
 }
 
@@ -102,11 +105,31 @@ enum Seen {
 
 impl WatchedJob {
     fn look(&self, now: u64) -> Seen {
-        match self.ledger.read() {
+        let Some(ledger) = &self.ledger else {
+            return Seen::NoLedger;
+        };
+        match ledger.read() {
             Ok(None) => Seen::NoLedger,
             Ok(Some(document)) => Ledger::from_document(document, now)
                 .map_or(Seen::Unreadable, |ledger| Seen::Read(ledger.condition())),
             Err(_) => Seen::Unreadable,
+        }
+    }
+
+    fn judge(&self, seen: &Seen, memo: Option<&Value>, now: u64) -> Scan {
+        let memo = Memo::read(memo).next(seen, self, now);
+        let failures = memo.failures(self);
+        let whole = failures.iter().map(Trouble::of_job);
+        let mut troubles: Vec<_> = whole.collect();
+        if let Seen::Read(condition) = seen {
+            let failing = needing_help(&condition.failing, &self.units, now);
+            troubles.extend(failing.map(|(unit, failing)| Trouble::of_unit(unit, failing)));
+        }
+        let found = troubles.iter().map(|trouble| trouble.found(self.job, now));
+        Scan {
+            found: found.collect(),
+            memo: Some(serde_json::to_value(&memo).expect("a memo has string keys")),
+            tells_skipped_checks: self.ledger.is_none() && self.skipped_checks.are_all_told(),
         }
     }
 
@@ -132,13 +155,16 @@ struct Memo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     round_unfinished: Option<Unfinished>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    ledger_unreadable: Option<Unreadable>,
+    ledger_unreadable: Option<Began>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     items_unclaimed: Option<Unclaimed>,
     /// When `items_unclaimed` was last seen to be over. Stays while there are
     /// items from before that time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     items_unclaimed_over: Option<u64>,
+    /// By the digest of the name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    check_unknown: BTreeMap<String, Began>,
     #[serde(flatten)]
     extra: Map<String, Value>,
 }
@@ -153,7 +179,7 @@ struct Unfinished {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Unreadable {
+struct Began {
     since: u64,
     #[serde(flatten)]
     extra: Map<String, Value>,
@@ -168,6 +194,21 @@ struct Unclaimed {
     extra: Map<String, Value>,
 }
 
+impl Began {
+    fn or_now(before: Option<Self>, now: u64) -> Self {
+        match before {
+            Some(before) => Began {
+                since: before.since.min(now),
+                ..before
+            },
+            None => Began {
+                since: now,
+                extra: Map::new(),
+            },
+        }
+    }
+}
+
 impl Memo {
     fn read(memo: Option<&Value>) -> Self {
         // `from_value` of serde_json with `arbitrary_precision` rejects integers
@@ -176,23 +217,20 @@ impl Memo {
         memo.unwrap_or_default()
     }
 
-    fn next(self, seen: &Seen, units: &[WatchedUnit], now: u64) -> Self {
-        match seen {
+    fn next(mut self, seen: &Seen, watched: &WatchedJob, now: u64) -> Self {
+        let unknown = watched.skipped_checks.told().iter().map(|name| {
+            let id = digest(name);
+            let began = Began::or_now(self.check_unknown.remove(&id), now);
+            (id, began)
+        });
+        let check_unknown = unknown.collect();
+        let of_ledger = match seen {
             Seen::NoLedger => Memo {
                 extra: self.extra,
                 ..Memo::default()
             },
             Seen::Unreadable => Memo {
-                ledger_unreadable: Some(match self.ledger_unreadable {
-                    Some(before) => Unreadable {
-                        since: before.since.min(now),
-                        ..before
-                    },
-                    None => Unreadable {
-                        since: now,
-                        extra: Map::new(),
-                    },
-                }),
+                ledger_unreadable: Some(Began::or_now(self.ledger_unreadable, now)),
                 ..self
             },
             Seen::Read(condition) => {
@@ -205,20 +243,25 @@ impl Memo {
                 let before = self.round_unfinished;
                 Memo {
                     // No round can end without a unit to read.
-                    round_unfinished: (!units.is_empty())
+                    round_unfinished: (!watched.units.is_empty())
                         .then(|| unfinished(condition, before, now))
                         .flatten(),
                     ledger_unreadable: None,
                     items_unclaimed,
                     items_unclaimed_over,
                     extra: self.extra,
+                    ..Memo::default()
                 }
             }
+        };
+        Memo {
+            check_unknown,
+            ..of_ledger
         }
     }
 
     /// While a ledger cannot be read, the other entries only wait for it.
-    fn failures(&self, job: Job) -> Vec<JobFailure> {
+    fn failures(&self, watched: &WatchedJob) -> Vec<JobFailure> {
         let unreadable = self.ledger_unreadable.as_ref().map(|it| it.since);
         let unfinished = self.round_unfinished.as_ref().map(|it| it.since);
         let unclaimed = self.items_unclaimed.as_ref().map(|it| it.since);
@@ -230,10 +273,23 @@ impl Memo {
             ],
         };
         let failures = began.into_iter().filter_map(|(code, since)| {
-            let since = since?;
-            Some(JobFailure { job, code, since })
+            Some(JobFailure {
+                job: watched.job,
+                check: None,
+                code,
+                since: since?,
+            })
         });
-        failures.collect()
+        let names = watched.skipped_checks.told().iter();
+        let unknown = names.filter_map(|name| {
+            Some(JobFailure {
+                job: watched.job,
+                check: Some(name.clone()),
+                code: "check_unknown",
+                since: self.check_unknown.get(&digest(name))?.since,
+            })
+        });
+        failures.chain(unknown).collect()
     }
 }
 
@@ -314,71 +370,69 @@ fn needing_help<F: Borrow<FailingUnit>>(
     })
 }
 
-fn judge(job: Job, units: &[WatchedUnit], seen: &Seen, memo: Option<&Value>, now: u64) -> Scan {
-    let memo = Memo::read(memo).next(seen, units, now);
-    let failures = memo.failures(job);
-    let whole = failures.iter().map(Trouble::of_job);
-    let mut troubles: Vec<_> = whole.collect();
-    if let Seen::Read(condition) = seen {
-        let failing = needing_help(&condition.failing, units, now);
-        troubles.extend(failing.map(|(unit, failing)| Trouble {
-            unit: Some(unit),
-            code: &failing.code,
-            class: failing.class,
-            since: failing.since,
-        }));
-    }
-    let found = troubles.iter().map(|trouble| trouble.found(job, now));
-    Scan {
-        found: found.collect(),
-        memo: Some(serde_json::to_value(&memo).expect("a memo has string keys")),
-    }
-}
-
 struct Trouble<'a> {
-    /// `None` when it is about the whole job.
-    unit: Option<&'a WatchedUnit>,
+    rule: Option<&'a str>,
+    /// Tells it apart from others of the job and the rule.
+    id: String,
+    name: Option<&'a str>,
+    is_name_cut: bool,
     code: &'a str,
     class: Class,
     since: u64,
 }
 
 impl<'a> Trouble<'a> {
-    fn of_job(failure: &JobFailure) -> Self {
+    fn of_job(failure: &'a JobFailure) -> Self {
+        let check = failure.check.as_deref();
+        let start = check.and_then(cut_check);
         Trouble {
-            unit: None,
+            rule: None,
+            id: check.map(digest).unwrap_or_default(),
+            name: start.or(check),
+            is_name_cut: start.is_some(),
             code: failure.code,
             class: Class::Fix,
             since: failure.since,
         }
     }
 
+    fn of_unit(unit: &'a WatchedUnit, failing: &'a FailingUnit) -> Self {
+        Trouble {
+            rule: Some(unit.scope.rule().name()),
+            id: unit.scope.unit().to_string(),
+            name: Some(&unit.name),
+            is_name_cut: false,
+            code: &failing.code,
+            class: failing.class,
+            since: failing.since,
+        }
+    }
+
     fn found(&self, job: Job, now: u64) -> Found {
         let days = now.saturating_sub(self.since) / DAY;
-        let rule = self.unit.map(|unit| unit.scope.rule().name());
         let identity = [
-            rule.unwrap_or(""),
-            self.unit.map_or("", |unit| unit.scope.unit()),
+            self.rule.unwrap_or(""),
+            &self.id,
             self.code,
             &self.since.to_string(),
             &days.to_string(),
         ];
-        let name = self.unit.map(|unit| unit.name.as_str());
         let facts: [(&str, Value); 7] = [
             ("job", job.name().into()),
-            ("rule", rule.into()),
-            ("failed_unit", name.into()),
+            ("rule", self.rule.into()),
+            ("failed_unit", self.name.into()),
             ("code", self.code.into()),
             ("class", self.class.name().into()),
             ("since", self.since.into()),
             ("days", days.into()),
         ];
         let facts = facts.into_iter();
+        let cut = self.is_name_cut.then(|| "failed_unit".to_string());
         Found {
             key: item_key(Rule::HealthCheck, job.name(), &identity),
             facts: facts.map(|(name, fact)| (name.to_string(), fact)).collect(),
             untrusted: Map::new(),
-            truncated: Vec::new(),
+            truncated: cut.into_iter().collect(),
         }
     }
 }

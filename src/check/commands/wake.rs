@@ -23,7 +23,7 @@ impl RunCall {
             job: Job::parse(&self.job),
             clock: &SystemClock,
         };
-        if !exit.is_failure() {
+        if !exit.is_failure() || exit.is_told() {
             alarm.reset().iter().for_each(|error| warn(error, output));
             return exit;
         }

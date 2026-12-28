@@ -72,6 +72,7 @@ fn an_issue_only_a_dropped_round_saw_is_left_for_the_next_round() {
         Outcome::Complete(Scan {
             found: found(keys),
             memo: Some(json!({"cursor": cursor})),
+            tells_skipped_checks: false,
         })
     };
     let newer_rounds = [
@@ -328,6 +329,7 @@ fn a_memo_moves_only_with_a_complete_result() {
         Outcome::Complete(Scan {
             found: vec![],
             memo,
+            tells_skipped_checks: false,
         })
     };
     for (outcome, expected) in [

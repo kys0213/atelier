@@ -58,6 +58,9 @@ pub trait CheckRule {
 /// A failure that no unit of the job has.
 pub struct JobFailure {
     pub job: Job,
+    /// The name of the check when it is about one that this version does not
+    /// know.
+    pub check: Option<String>,
     pub code: &'static str,
     pub since: u64,
 }
@@ -85,9 +88,12 @@ pub struct ScanContext<'a> {
 /// The key of an item. No part of `identity` holds NUL.
 fn item_key(rule: Rule, unit: &str, identity: &[&str]) -> String {
     let parts = [&[rule.name(), unit], identity].concat();
-    let digest = Sha256::digest(parts.join("\0"));
-    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    hex[..24].to_string()
+    digest(&parts.join("\0"))[..24].to_string()
+}
+
+fn digest(text: &str) -> String {
+    let digest = Sha256::digest(text);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 impl From<GhError> for Failure {

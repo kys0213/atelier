@@ -111,7 +111,12 @@ fn due_prints_exactly_the_documented_form() {
       "since": {since},
       "consecutive": 2
     }}
-  ]
+  ],
+  "skipped_checks": {{
+    "total": 0,
+    "names": [],
+    "truncated": false
+  }}
 }}
 "#,
         at + 3600
@@ -126,7 +131,7 @@ fn due_without_items_is_a_success_with_empty_lists() {
     let mut due = due(&home);
     assert!(due["generated_at"].as_u64().unwrap() > PAST);
     due.as_object_mut().unwrap().shift_remove("generated_at");
-    let empty = r#"{"schema":1,"job":"intake","items":[],"in_progress":0,"lease_expired":0,"pending_remaining":0,"errors":[]}"#;
+    let empty = r#"{"schema":1,"job":"intake","items":[],"in_progress":0,"lease_expired":0,"pending_remaining":0,"errors":[],"skipped_checks":{"total":0,"names":[],"truncated":false}}"#;
     assert_eq!(due.to_string(), empty);
 }
 

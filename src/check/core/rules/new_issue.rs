@@ -42,6 +42,7 @@ impl CheckRule for NewIssue {
         Ok(Scan {
             found: issues.into_iter().map(|i| self.found(unit, i)).collect(),
             memo: None,
+            tells_skipped_checks: false,
         })
     }
 

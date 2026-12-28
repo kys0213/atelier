@@ -3,13 +3,13 @@ mod check_engine_mocks;
 use atelier::check::core::engine::{Acked, Class, Due, Exit, Ledger, Runner, ScopeId, Ticket};
 use atelier::check::core::rules::health_check::{HealthCheck, WatchedJob, WatchedUnit};
 use atelier::check::core::rules::CheckRule;
-use atelier::config::core::checks::Rule;
+use atelier::config::core::checks::{Rule, SkippedChecks};
 use atelier::config::core::key::Job;
 use atelier::shared::clock::Clock;
 use atelier::shared::store::{AtelierHome, Document};
 use check_engine_mocks::*;
 use serde_json::{json, Value};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::time::{Duration, Instant};
@@ -33,6 +33,8 @@ impl Clock for FakeClock {
 struct Fixture {
     home: TempDir,
     clock: FakeClock,
+    /// The unknown checks in the settings.
+    unknown: RefCell<Vec<String>>,
 }
 
 impl Fixture {
@@ -43,6 +45,7 @@ impl Fixture {
                 start: Instant::now(),
                 now: Cell::new(NOW),
             },
+            unknown: RefCell::default(),
         }
     }
 
@@ -110,8 +113,9 @@ impl Fixture {
         let rule = HealthCheck {
             jobs: vec![WatchedJob {
                 job: Job::Intake,
-                ledger: self.document(Job::Intake),
+                ledger: Some(self.document(Job::Intake)),
                 units: vec![unit],
+                skipped_checks: SkippedChecks::new(self.unknown.borrow().clone()),
             }],
         };
         act(&Runner {
@@ -119,6 +123,7 @@ impl Fixture {
             lock_wait: Duration::ZERO,
             rules: &[&rule as &dyn CheckRule],
             clock: &self.clock,
+            skips_checks: false,
         })
     }
 
@@ -174,6 +179,10 @@ impl Fixture {
             let keys: Vec<_> = taken.into_iter().map(|item| item.key).collect();
             ledger.ack(&keys, None, now);
         });
+    }
+
+    fn skips(&self, checks: &[&str]) {
+        *self.unknown.borrow_mut() = checks.iter().map(|check| check.to_string()).collect();
     }
 
     fn memo(&self) -> Value {
@@ -813,4 +822,101 @@ fn a_memo_in_another_form_is_ignored() {
         fs::write(health.path(), ledger.to_string()).unwrap();
         assert_eq!(fx.only().1["since"], NOW - HOUR);
     }
+}
+
+#[test]
+fn an_unknown_check_is_told_again_like_any_failure() {
+    let fx = Fixture::new();
+    fx.skips(&["new.discord"]);
+    let (key, facts) = fx.only();
+    assert_eq!(facts["code"], "check_unknown");
+    assert_eq!(facts["since"], NOW);
+    fx.due();
+    fx.wait(HOUR - 1);
+    assert!(fx.check().is_empty());
+    fx.wait(1);
+    assert_eq!(fx.only().0, key);
+    fx.close(&key);
+    fx.wait(DAY - HOUR - 1);
+    assert!(fx.check().is_empty());
+    fx.wait(1);
+    let (next, facts) = fx.only();
+    assert_ne!(next, key);
+    assert_eq!((&facts["since"], &facts["days"]), (&json!(NOW), &json!(1)));
+}
+
+#[test]
+fn each_unknown_check_is_a_failure_of_its_own() {
+    let fx = Fixture::new();
+    fx.skips(&["a"]);
+    let (first, _) = fx.only();
+    fx.wait(HOUR);
+    fx.skips(&["b", "a"]);
+    let both = fx.check();
+    assert_eq!(both.len(), 2);
+    assert!(both.contains_key(&first));
+    fx.skips(&["b"]);
+    assert!(!fx.check().contains_key(&first));
+    fx.wait(HOUR);
+    fx.skips(&["b", "a"]);
+    let back = fx.check();
+    assert!(!back.contains_key(&first));
+    assert_eq!(back.len(), 2);
+    fx.skips(&[]);
+    assert!(fx.check().is_empty());
+    assert_eq!(fx.memo(), json!({}));
+}
+
+#[test]
+fn unknown_checks_of_any_name_do_not_mix() {
+    let fx = Fixture::new();
+    let long = "x".repeat(100);
+    let (one, two) = (format!("{long}1"), format!("{long}2"));
+    fx.skips(&[&one, &two, "a\0b", "a", &long]);
+    let found = fx.check();
+    assert_eq!(found.len(), 5);
+    let cut = found.values().filter(|facts| facts["failed_unit"] == *long);
+    assert_eq!(cut.count(), 3);
+    let items = fx.due().items;
+    let marked = items.iter().filter(|item| !item.truncated.is_empty());
+    let marked: Vec<_> = marked.map(|item| &item.truncated).collect();
+    assert_eq!(marked, [&["failed_unit"], &["failed_unit"]]);
+    assert!(items.iter().all(|item| item.untrusted.is_empty()));
+}
+
+#[test]
+fn the_start_of_an_unknown_check_does_not_need_the_ledger_of_its_job() {
+    let fx = Fixture::new();
+    fx.skips(&["new.discord"]);
+    let (key, _) = fx.only();
+    let ledgers: [fn(&Fixture); 4] = [
+        |_| {},
+        |fx| fx.write(json!({"schema": 1})),
+        |fx| fx.write(json!({"schema": 1, "scopes": 3})),
+        |fx| fs::remove_file(fx.document(Job::Intake).path()).unwrap(),
+    ];
+    for change in ledgers {
+        change(&fx);
+        fx.wait(HOUR);
+        assert!(fx.check().contains_key(&key));
+    }
+}
+
+#[test]
+fn an_unknown_check_keeps_what_a_newer_version_noted() {
+    let fx = Fixture::new();
+    fx.skips(&["new.discord"]);
+    fx.clock.now.set(NOW + 9 * DAY);
+    fx.only();
+    let mut health = fx.json(Job::Health);
+    let memo = &mut health["scopes"]["health.check"]["intake"]["memo"];
+    let entries = memo["check_unknown"].as_object_mut().unwrap();
+    entries.values_mut().next().unwrap()["x_future"] = json!(1);
+    fs::write(fx.document(Job::Health).path(), health.to_string()).unwrap();
+    fx.clock.now.set(NOW);
+    assert_eq!(fx.only().1["since"], NOW);
+    let memo = fx.memo();
+    let mut entries = memo["check_unknown"].as_object().unwrap().values();
+    let kept = json!({"since": NOW, "x_future": 1});
+    assert_eq!(entries.next(), Some(&kept));
 }

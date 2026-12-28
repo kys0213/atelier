@@ -465,7 +465,7 @@ fn what_a_newer_version_wrote_is_skipped_and_kept() {
     home.write_ledger(&ledger);
 
     let run = home.run(&["run", "intake"]);
-    assert_eq!(run.code, 1);
+    assert_eq!(run.code, 3);
     for name in ["x_future", "new.discord"] {
         let warned = |line: &str| line.starts_with("경고: ") && line.contains(name);
         assert!(run.stderr.lines().any(warned), "{}", run.stderr);

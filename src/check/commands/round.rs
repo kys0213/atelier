@@ -1,14 +1,26 @@
 use super::output::Output;
-use crate::check::core::engine::{Exit, Round, RoundError};
+use crate::check::core::engine::{Exit, Round, RoundError, Verdict};
 use crate::shared::text::escape_unprintable;
 
 /// Tells what happened to the ledger and gives the exit code of the round.
 pub fn conclude(round: &Round, output: &mut Output) -> Exit {
     tell_saved(round, output);
     match &round.result {
-        Ok(report) => Exit::of_round(&report.verdict),
+        Ok(report) => tell_verdict(&report.verdict, output),
         Err(error) => tell_round_error(error, output),
     }
+}
+
+/// Gives the exit code, and tells why it is not "no change".
+pub fn tell_verdict(verdict: &Verdict, output: &mut Output) -> Exit {
+    if let Verdict::ChecksSkipped { told } = verdict {
+        output.say(if *told {
+            "모르는 점검은 이미 건으로 알렸습니다. 다른 점검에는 변화가 없습니다"
+        } else {
+            "오류: 모르는 점검이 있어서 변화 없음으로 답할 수 없습니다. 다른 점검에는 변화가 없습니다"
+        });
+    }
+    Exit::of_round(verdict)
 }
 
 /// Tells whether the round made a new ledger, whether it is on the disk, and
