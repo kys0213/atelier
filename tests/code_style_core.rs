@@ -1,5 +1,7 @@
 use atelier::code_style::core::record::InstallRecord;
+use atelier::code_style::core::rule_fs::RuleTreeFs;
 use atelier::code_style::core::types::Group;
+use atelier::drift::core::artifact::create_artifact_fs;
 
 fn lang(name: &str) -> Group {
     Group::Lang(name.to_string())
@@ -162,4 +164,16 @@ fn a_key_written_twice_is_an_error_at_any_depth() {
 #[test]
 fn record_without_apps_is_an_error() {
     assert!(InstallRecord::parse("{\"langs\": [], \"rules\": []}").is_err());
+}
+
+#[test]
+fn folders_that_cannot_be_looked_at_are_not_the_same() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let fs = create_artifact_fs();
+    let missing = tmp.path().join("missing");
+
+    assert!(fs.is_same_folder(tmp.path(), &tmp.path().join(".")));
+    assert!(!fs.is_same_folder(&missing, &tmp.path().join("missing too")));
+    assert!(!fs.is_same_folder(&missing, &missing));
+    assert!(!fs.is_same_folder(tmp.path(), &missing));
 }

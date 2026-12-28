@@ -127,6 +127,10 @@ pub struct MemFs {
     pub empty_dirs: RefCell<BTreeSet<String>>,
     pub writes: RefCell<Vec<(String, String)>>,
     pub removals: RefCell<Vec<String>>,
+    /// What `real_path` answers for a path, when that is not the path itself.
+    pub real_paths: RefCell<BTreeMap<String, String>>,
+    /// Paths that lead to one folder although they are written differently.
+    pub same_folders: RefCell<BTreeSet<(PathBuf, PathBuf)>>,
     /// No two paths can be told to be the same folder.
     pub hides_same_folders: Cell<bool>,
 }
@@ -304,11 +308,16 @@ impl RuleTreeFs for MemFs {
     }
 
     fn real_path(&self, path: &str) -> Result<PathBuf, String> {
-        Ok(PathBuf::from(path))
+        let real_paths = self.real_paths.borrow();
+        Ok(PathBuf::from(
+            real_paths.get(path).map_or(path, |real| real),
+        ))
     }
 
     fn is_same_folder(&self, a: &Path, b: &Path) -> bool {
-        a == b && !self.hides_same_folders.get()
+        let same_folders = self.same_folders.borrow();
+        let is_listed = |a: &Path, b: &Path| same_folders.contains(&(a.into(), b.into()));
+        !self.hides_same_folders.get() && (a == b || is_listed(a, b) || is_listed(b, a))
     }
 
     fn check_writable(&self, _path: &str) -> std::io::Result<()> {

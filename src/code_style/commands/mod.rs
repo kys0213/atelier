@@ -443,9 +443,11 @@ fn outside_project(
     let real = deps.fs.real_path(folder)?;
     // macOS can give one folder two real paths, one of them below
     // /System/Volumes/Data.
-    let is_inside = real
-        .ancestors()
-        .any(|parent| deps.fs.is_same_folder(parent, project));
+    let is_inside = real.ancestors().any(|parent| {
+        let below = real.strip_prefix(parent).unwrap_or(&real);
+        deps.fs.is_same_folder(parent, project)
+            && deps.fs.is_same_folder(&project.join(below), &real)
+    });
     Ok((!is_inside).then_some(real))
 }
 

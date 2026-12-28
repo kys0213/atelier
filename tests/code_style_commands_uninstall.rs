@@ -104,3 +104,46 @@ fn rules_not_known_to_be_in_the_project_are_outside() {
     );
     assert_eq!(fs.mutation_count(), 0);
 }
+
+/// `go` and `rust` installed in a project whose rules are really in `/other`,
+/// with the folders there that are the same as one in the project.
+fn installed_through_other(same: &[&str]) -> MemFs {
+    let fs = MemFs::installed(&["go", "rust"]);
+    let rules = paths().install_root();
+    let real = rules.replace(PROJECT_DIR, "/other");
+    fs.real_paths.borrow_mut().insert(rules, real);
+    for folder in same {
+        let pair = (format!("{PROJECT_DIR}{folder}"), format!("/other{folder}"));
+        fs.same_folders
+            .borrow_mut()
+            .insert((pair.0.into(), pair.1.into()));
+    }
+    fs
+}
+
+#[test]
+fn rules_that_the_project_does_not_lead_down_to_are_outside() {
+    let fs = installed_through_other(&[""]);
+
+    let result = run(&fs, &["go"], &[]);
+
+    assert_eq!(fs.mutation_count(), 0, "{result:?}");
+    let error = result.unwrap_err();
+    assert!(
+        error.starts_with("the rules are outside the project, so nothing was changed: "),
+        "{error}"
+    );
+}
+
+#[test]
+fn rules_that_the_project_leads_down_to_are_inside() {
+    let fs = installed_through_other(&["", "/.claude/rules/atelier/code-style"]);
+
+    run(&fs, &["go"], &[]).unwrap();
+
+    assert_eq!(fs.content(&copy("go", "go-errors.md")), None);
+    assert_eq!(
+        fs.content(&record_path()),
+        Some(full_record(&["rust"], &[]))
+    );
+}
