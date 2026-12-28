@@ -1,7 +1,7 @@
 mod check_engine_mocks;
 
 use atelier::check::core::engine::{
-    BaselineMark, Class, Exit, Ledger, Outcome, Scan, UnknownRound, Verdict,
+    BaselineMark, Exit, Ledger, Outcome, Scan, UnknownRound, Verdict,
 };
 use check_engine_mocks::*;
 use serde_json::{json, Value};
@@ -59,7 +59,7 @@ fn a_late_older_round_is_dropped_whole() {
     commit(&mut ledger, &newer, complete(&["new"]), NOW);
     let applied = at(&json_of(&ledger), APP).clone();
 
-    for outcome in [complete(&["gone"]), failed("auth", Class::Fix)] {
+    for outcome in [complete(&["gone"]), failed("auth")] {
         let mut ledger = ledger.clone();
         assert_eq!(commit(&mut ledger, &older, outcome, NOW), Verdict::Pending);
         assert_eq!(at(&json_of(&ledger), APP), &applied);
@@ -77,7 +77,7 @@ fn an_issue_only_a_dropped_round_saw_is_left_for_the_next_round() {
     };
     let newer_rounds = [
         (read(&[], 4), 1, vec![]),
-        (failed("network", Class::Transient), 5, vec!["network"]),
+        (failed("network"), 5, vec!["network"]),
     ];
     for (outcome, exit, left) in newer_rounds {
         let mut ledger = with_items(json!({}));
@@ -119,7 +119,7 @@ fn a_round_that_ends_late_does_not_replace_the_latest_end() {
     let ended = json_of(&ledger)["runs"]["done"].clone();
     assert_eq!((&ended["gen"], &ended["exit"]), (&json!(3), &json!(0)));
 
-    commit(&mut ledger, &first, failed("auth", Class::Fix), NOW + 2);
+    commit(&mut ledger, &first, failed("auth"), NOW + 2);
     let runs = &json_of(&ledger)["runs"];
     assert_eq!(
         (&runs["done"], &runs["open"]),
@@ -157,11 +157,11 @@ fn a_failure_keeps_items_and_counts_until_a_success() {
     let mut ledger = with_items(json!({"k": item(json!({"state": "pending"}))}));
     let items = at(&json_of(&ledger), APP)["items"].clone();
     let steps = [
-        (failed("timeout", Class::Transient), "timeout"),
-        (failed("network", Class::Transient), "timeout"),
-        (failed("auth", Class::Fix), "auth"),
-        (failed("timeout", Class::Transient), "auth"),
-        (failed("repo_not_found", Class::Fix), "repo_not_found"),
+        (failed("timeout"), "timeout"),
+        (failed("network"), "timeout"),
+        (failed("auth"), "auth"),
+        (failed("timeout"), "auth"),
+        (failed("repo_not_found"), "repo_not_found"),
     ];
     for (index, (outcome, code)) in steps.into_iter().enumerate() {
         let verdict = round(&mut ledger, outcome, NOW + index as u64);
@@ -186,8 +186,8 @@ fn only_a_fully_read_round_without_pending_items_is_quiet() {
     let cases = [
         (vec![complete(&[]), complete(&[])], 1),
         (vec![complete(&[]), complete(&["k"])], 0),
-        (vec![failed("auth", Class::Fix), complete(&["k"])], 0),
-        (vec![complete(&[]), failed("auth", Class::Fix)], 5),
+        (vec![failed("auth"), complete(&["k"])], 0),
+        (vec![complete(&[]), failed("auth")], 5),
         (vec![complete(&[])], 5),
         (vec![], 5),
     ];
@@ -233,7 +233,7 @@ fn every_unit_gets_its_turn_when_a_round_can_only_read_one() {
         let ids = ticket.scopes().iter().map(|scope| scope.id().clone());
         let outcomes = ids.enumerate().map(|(index, id)| match index {
             0 if read.len() % 2 == 0 => (id, complete(&[])),
-            0 => (id, failed("timeout", Class::Transient)),
+            0 => (id, failed("timeout")),
             _ => (id, not_tried()),
         });
         let outcomes = outcomes.collect();
@@ -255,13 +255,13 @@ fn every_unit_gets_its_turn_when_a_round_can_only_read_one() {
 
 #[test]
 fn a_real_failure_is_not_hidden_by_the_time_that_ended_before() {
-    let timeout = || failed("timeout", Class::Transient);
-    let later = || failed("a_later_code", Class::Fix);
+    let timeout = || failed("timeout");
+    let later = || failed("forbidden");
     for (outcomes, code, class) in [
         ([not_tried(), timeout()], "timeout", "transient"),
         ([timeout(), not_tried()], "timeout", "transient"),
-        ([not_tried(), later()], "a_later_code", "fix"),
-        ([later(), not_tried()], "a_later_code", "fix"),
+        ([not_tried(), later()], "forbidden", "fix"),
+        ([later(), not_tried()], "forbidden", "fix"),
         ([not_tried(), not_tried()], "budget_exhausted", "transient"),
     ] {
         let mut ledger = load(json!({"schema": 1}), NOW);
@@ -302,7 +302,7 @@ fn a_round_that_did_not_try_a_unit_outdates_nothing() {
 fn a_baseline_is_marked_once_and_outdates_rounds_already_reading() {
     let mut ledger = load(json!({"schema": 1}), NOW);
     let reading = ledger.begin(&[scope(APP)], NOW);
-    round(&mut ledger, failed("baseline_required", Class::Fix), NOW);
+    round(&mut ledger, failed("baseline_required"), NOW);
     let first = ledger.begin(&[scope(APP)], NOW);
     let mark = ledger.mark_baseline(&first, &scope(APP), Some(json!({"floor": "7"})), NOW);
     assert_eq!(mark, Ok(BaselineMark::Marked));
@@ -334,7 +334,7 @@ fn a_memo_moves_only_with_a_complete_result() {
     };
     for (outcome, expected) in [
         (read(Some(json!({"cursor": "1"}))), "1"),
-        (failed("truncated", Class::Fix), "1"),
+        (failed("output_too_large"), "1"),
         (read(None), "1"),
         (read(Some(json!({"cursor": "2"}))), "2"),
     ] {
@@ -449,7 +449,7 @@ fn counters_stop_at_their_limit() {
             "fail": fail, "items": {"k": item(json!({"state": "pending"}))}}}}}),
         NOW,
     );
-    round(&mut ledger, failed("auth", Class::Fix), NOW);
+    round(&mut ledger, failed("auth"), NOW);
     let document = json_of(&ledger);
     assert_eq!(document["runs"]["unclaimed"], u64::MAX);
     assert_eq!(at(&document, APP)["fail"]["count"], u64::MAX);
@@ -461,12 +461,12 @@ fn a_class_of_a_later_version_is_kept_until_the_code_changes() {
     let start = json!({"schema": 1, "scopes": {"new.issue": {APP: {
         "fail": fail("later", "hopeless", 1)}}}});
     let mut ledger = load(start, NOW);
-    round(&mut ledger, failed("timeout", Class::Transient), NOW);
+    round(&mut ledger, failed("timeout"), NOW);
     assert_eq!(
         at(&json_of(&ledger), APP)["fail"],
         fail("later", "hopeless", 2)
     );
-    round(&mut ledger, failed("auth", Class::Fix), NOW);
+    round(&mut ledger, failed("auth"), NOW);
     assert_eq!(at(&json_of(&ledger), APP)["fail"], fail("auth", "fix", 3));
 
     let without = json!({"code": "auth", "since": NOW, "count": 1});
@@ -484,7 +484,7 @@ fn unknown_fields_survive_rounds_and_baselines() {
     let mut survived = vec![planted(&original, &json_of(&ledger))];
     let ticket = ledger.begin(&[scope(APP)], NOW);
     survived.push(planted(&original, &json_of(&ledger)));
-    commit(&mut ledger, &ticket, failed("auth", Class::Fix), NOW);
+    commit(&mut ledger, &ticket, failed("auth"), NOW);
     survived.push(planted(&original, &json_of(&ledger)));
     let ticket = ledger.begin(&[scope(APP)], NOW);
     ledger
@@ -528,7 +528,7 @@ fn a_repo_spelled_another_way_is_the_same_unit() {
     ledger
         .mark_baseline(&marked, &scope(APP), memo, NOW)
         .unwrap();
-    round(&mut ledger, failed("auth", Class::Fix), NOW);
+    round(&mut ledger, failed("auth"), NOW);
     let before = at(&json_of(&ledger), APP).clone();
 
     let respelled = scope("Example-Org/App");

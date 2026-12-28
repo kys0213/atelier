@@ -28,7 +28,7 @@ struct DueDocument<'a> {
 struct Skipped<'a> {
     total: usize,
     names: Vec<&'a str>,
-    truncated: bool,
+    is_truncated: bool,
 }
 
 impl<'a> Skipped<'a> {
@@ -37,7 +37,7 @@ impl<'a> Skipped<'a> {
         Skipped {
             total: checks.total(),
             names: told.iter().map(|it| cut_check(it).unwrap_or(it)).collect(),
-            truncated: !checks.are_all_told() || told.iter().any(|it| cut_check(it).is_some()),
+            is_truncated: !checks.are_all_told() || told.iter().any(|it| cut_check(it).is_some()),
         }
     }
 }

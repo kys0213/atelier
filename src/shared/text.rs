@@ -54,3 +54,29 @@ pub fn quote(text: &str) -> String {
 pub fn cut(text: &str, limit: usize) -> Option<&str> {
     text.char_indices().nth(limit).map(|(end, _)| &text[..end])
 }
+
+/// How an error of serde begins, and what comes before the value it did not
+/// expect.
+const UNEXPECTED: [(&str, &str); 3] = [
+    ("invalid type", ": "),
+    ("invalid value", ": "),
+    ("unknown variant", " `"),
+];
+
+/// serde_json words this one like an unexpected value, and has none in it.
+const NO_NUMBER_AS_KEY: &str = "invalid value: expected key to be a number in quotes";
+
+/// The message of a serde error without the value it did not expect, which can
+/// be text that other people wrote.
+pub fn without_value(message: &str) -> String {
+    let starts = UNEXPECTED.iter().filter_map(|(kind, before_value)| {
+        let start = message.find(&format!("{kind}{before_value}"))?;
+        Some((start, start + kind.len()))
+    });
+    let (kept, rest) = match starts.min() {
+        Some((start, end)) if message[start..] != *NO_NUMBER_AS_KEY => message.split_at(end),
+        _ => return message.to_string(),
+    };
+    let expected = rest.rfind(", expected ").map_or("", |at| &rest[at..]);
+    format!("{kept}{expected}")
+}

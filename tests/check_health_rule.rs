@@ -1,6 +1,6 @@
 mod check_engine_mocks;
 
-use atelier::check::core::engine::{Acked, Class, Due, Exit, Ledger, Runner, ScopeId, Ticket};
+use atelier::check::core::engine::{Acked, Due, Exit, Ledger, Runner, ScopeId, Ticket};
 use atelier::check::core::rules::health_check::{HealthCheck, WatchedJob, WatchedUnit};
 use atelier::check::core::rules::CheckRule;
 use atelier::config::core::checks::{Rule, SkippedChecks};
@@ -101,7 +101,7 @@ impl Fixture {
 
     fn failing_round(&self, code: &str) {
         let ticket = self.begin();
-        let outcomes = BTreeMap::from([(scope(APP), failed(code, Class::of(code)))]);
+        let outcomes = BTreeMap::from([(scope(APP), failed(code))]);
         self.change(|ledger, now| ledger.commit(&ticket, outcomes, now).unwrap());
     }
 
@@ -331,12 +331,29 @@ fn rounds_that_die_after_a_recovery_are_a_new_failure() {
 #[test]
 fn a_failed_unit_is_told_when_waiting_does_not_help() {
     let half_hour = 30 * MINUTE;
+    let two_hours = 120 * MINUTE;
     let cases = [
         ("timeout", "transient", 1, DAY, None),
         ("timeout", "transient", 2, half_hour - 1, None),
         ("timeout", "transient", 2, half_hour, Some("transient")),
         ("network", "transient", 9, half_hour, Some("transient")),
-        ("budget_exhausted", "transient", 1, half_hour, None),
+        ("server_error", "transient", 2, half_hour, Some("transient")),
+        ("budget_exhausted", "transient", 1, DAY, None),
+        ("budget_exhausted", "transient", 12, two_hours - 1, None),
+        (
+            "budget_exhausted",
+            "transient",
+            12,
+            two_hours,
+            Some("transient"),
+        ),
+        (
+            "budget_exhausted",
+            "transient",
+            12,
+            two_hours + 1,
+            Some("transient"),
+        ),
         ("auth", "fix", 1, 0, Some("fix")),
         ("a_later_code", "transient", 1, DAY, None),
         ("a_later_code", "transient", 2, half_hour, Some("transient")),
@@ -427,6 +444,36 @@ fn a_ledger_that_breaks_twice_is_two_failures() {
         assert!(fx.check().is_empty());
     }
     assert_eq!(keys.len(), 2);
+}
+
+#[test]
+fn a_ledger_that_cannot_be_read_hides_the_other_failures_until_it_can() {
+    let mut ledger = unclaimed(3, &[NOW - 2 * HOUR]);
+    ledger["gen"] = json!(9);
+    ledger["runs"]["open"] = json!({"1": {"at": NOW - HOUR}});
+    let fx = Fixture::watching(ledger.clone());
+    let before = fx.check();
+    assert_eq!(before.len(), 2);
+    fx.write(json!({"schema": 1, "scopes": 3}));
+    assert_eq!(fx.codes(), ["ledger_unreadable"]);
+    fx.write(ledger);
+    assert_eq!(fx.check(), before);
+}
+
+#[test]
+fn a_recovery_is_remembered_while_the_ledger_cannot_be_read() {
+    let fx = Fixture::watching(unclaimed(3, &[NOW - 2 * HOUR]));
+    let (first, _) = fx.only();
+    fx.write(unclaimed(1, &[NOW - 2 * HOUR]));
+    assert!(fx.check().is_empty());
+    fx.wait(MINUTE);
+    fx.write(json!({"schema": 1, "scopes": 3}));
+    assert_eq!(fx.codes(), ["ledger_unreadable"]);
+    fx.wait(MINUTE);
+    fx.write(unclaimed(3, &[NOW - 2 * HOUR]));
+    let (second, facts) = fx.only();
+    assert_ne!(first, second);
+    assert_eq!(facts["since"], NOW);
 }
 
 #[test]
@@ -710,7 +757,8 @@ fn a_failure_is_described_with_verified_facts_only() {
     let (digest, facts) = fx.only();
     assert_eq!(
         facts,
-        json!({"job": "intake", "rule": null, "failed_unit": null, "code": "round_unfinished",
+        json!({"job": "intake", "rule": null, "failed_unit": null, "check": null,
+               "code": "round_unfinished",
                "class": "fix", "since": NOW - HOUR, "days": 0})
     );
     assert_eq!(digest, "6f4e1df55a91e7187c9ce270");
@@ -720,7 +768,7 @@ fn a_failure_is_described_with_verified_facts_only() {
     assert_eq!(
         facts,
         json!({"job": "intake", "rule": "new.issue", "failed_unit": "Example-Org/App",
-               "code": "auth", "class": "fix", "since": NOW - 2 * DAY - HOUR, "days": 2})
+               "check": null, "code": "auth", "class": "fix", "since": NOW - 2 * DAY - HOUR, "days": 2})
     );
     assert_eq!(digest, "82babd9ca1efd061932e696d");
     let due = fx.due();
@@ -895,12 +943,12 @@ fn unknown_checks_of_any_name_do_not_mix() {
     fx.skips(&[&one, &two, "a\0b", "a", &long]);
     let found = fx.check();
     assert_eq!(found.len(), 5);
-    let cut = found.values().filter(|facts| facts["failed_unit"] == *long);
+    let cut = found.values().filter(|facts| facts["check"] == *long);
     assert_eq!(cut.count(), 3);
     let items = fx.due().items;
     let marked = items.iter().filter(|item| !item.truncated.is_empty());
     let marked: Vec<_> = marked.map(|item| &item.truncated).collect();
-    assert_eq!(marked, [&["failed_unit"], &["failed_unit"]]);
+    assert_eq!(marked, [&["check"], &["check"]]);
     assert!(items.iter().all(|item| item.untrusted.is_empty()));
 }
 
