@@ -24,6 +24,8 @@ pub struct Runner<'a> {
     pub lock_wait: Duration,
     pub rules: &'a [&'a dyn CheckRule],
     pub clock: &'a dyn Clock,
+    /// Whether the job has checks that no rule here is for.
+    pub skips_checks: bool,
 }
 
 /// Everything but `result` tells what happened to the file even when the round
@@ -50,6 +52,8 @@ pub struct MarkedUnit {
 #[derive(Debug)]
 pub struct Preview {
     pub report: CommitReport,
+    /// Work that the next round will drop with a unit that left the settings.
+    pub forgotten: Vec<Forgotten>,
     ledger: Ledger,
 }
 
@@ -105,11 +109,16 @@ impl Runner<'_> {
         let document = self.ledger.read()?.unwrap_or_default();
         let mut ledger = self.decode(document, self.clock.now())?;
         let ticket = ledger.begin(&scopes, self.clock.now());
+        let ticket = ticket.skipping_checks(self.skips_checks);
         let outcomes = self.read(&ticket);
         let report = ledger
             .commit(&ticket, outcomes, self.clock.now())
             .map_err(|UnknownRound| self.file_changed())?;
-        Ok(Preview { report, ledger })
+        Ok(Preview {
+            report,
+            forgotten: ticket.into_forgotten(),
+            ledger,
+        })
     }
 
     /// Marks what is there now as seen in the units without a baseline that
@@ -163,6 +172,18 @@ impl Runner<'_> {
         self.change(|ledger, now| ledger.ack(keys, result, now))
     }
 
+    /// The memos in the ledger now.
+    pub fn memos(&self) -> Result<BTreeMap<ScopeId, Value>, RoundError> {
+        let scopes = self.scopes()?;
+        let document = self.ledger.read()?.unwrap_or_default();
+        let ledger = self.decode(document, self.clock.now())?;
+        let memos = scopes.into_iter().filter_map(|scope| {
+            let memo = ledger.memo(&scope)?.clone();
+            Some((scope, memo))
+        });
+        Ok(memos.collect())
+    }
+
     fn change<T>(&self, change: impl FnOnce(&mut Ledger, u64) -> T) -> Round<T> {
         match self.update(|ledger, now| Ok(change(ledger, now))) {
             Ok(changed) => Round {
@@ -212,7 +233,7 @@ impl Runner<'_> {
                 }
             }
         };
-        let ticket = begun.value;
+        let ticket = begun.value.skipping_checks(self.skips_checks);
         let read = read(&ticket);
         let (unsynced, result) = match self.update(|ledger, now| end(ledger, &ticket, read, now)) {
             Ok(ended) => (ended.unsynced, Ok(ended.value)),
@@ -377,8 +398,6 @@ enum Attempt<T> {
     NotTried(Failure),
 }
 
-/// A mistake in reading one unit, which text from outside can set off, does not
-/// stop the others.
 /// atelier stopped in the middle of a unit.
 struct Panicked;
 
@@ -388,6 +407,8 @@ impl From<Panicked> for Failure {
     }
 }
 
+/// A mistake in reading one unit, which text from outside can set off, does not
+/// stop the others.
 fn unless_it_panics<T>(ask: impl FnOnce() -> T) -> Result<T, Panicked> {
     catch_unwind(AssertUnwindSafe(ask)).map_err(|_| Panicked)
 }

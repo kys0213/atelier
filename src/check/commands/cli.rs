@@ -3,11 +3,12 @@ use super::handout::{ack, due};
 use super::hints::hint;
 use super::job::{parse_job, JobChecks};
 use super::output::{guarded, hide_panic_messages, Output};
-use super::round::{conclude, tell_round_error, tell_saved};
+use super::round::{conclude, tell_round_error, tell_saved, tell_verdict, unfinished};
 use super::session::{code_of, Session};
 use super::wake::RunCall;
 use crate::check::core::engine::{AckResult, BaselineMark, Exit, MarkedUnit, Runner};
 use crate::check::core::rules::CheckRule;
+use crate::config::core::checks::show_check;
 use crate::config::core::key::Job;
 use crate::shared::clock::SystemClock;
 use crate::shared::store::LOCK_WAIT;
@@ -185,6 +186,7 @@ fn execute(command: Commands, output: &mut Output) -> Exit {
             lock_wait: LOCK_WAIT,
             rules: &rules,
             clock: &SystemClock,
+            skips_checks: !checks.skipped_checks.is_empty(),
         },
     };
     act(&session, output)
@@ -211,6 +213,12 @@ fn preview(session: &Session, output: &mut Output) -> Exit {
         Ok(preview) => preview,
         Err(error) => return tell_round_error(&error, output),
     };
+    for forgotten in &preview.forgotten {
+        output.say(&format!(
+            "다음 `run`이나 `baseline`이 처리 기록을 지웁니다: {}. 저장소를 설정에 다시 넣으면 지우지 않습니다",
+            unfinished(forgotten)
+        ));
+    }
     let failures = &preview.report.failures;
     let mut answer = String::new();
     for unit in session.units() {
@@ -222,17 +230,20 @@ fn preview(session: &Session, output: &mut Output) -> Exit {
             pending.len(),
             failed.unwrap_or_default()
         );
-        for line in pending.into_iter().filter_map(describe) {
+        for line in pending
+            .into_iter()
+            .filter_map(|facts| describe(session, facts))
+        {
             answer += &format!("  {}\n", escape_unprintable(&line));
         }
     }
     output.answer(&answer);
     session.tell_failures(failures, output);
-    Exit::of_round(&preview.report.verdict)
+    tell_verdict(&preview.report.verdict, output)
 }
 
 /// An item in a line, without text that other people wrote.
-fn describe(facts: &Map<String, Value>) -> Option<String> {
+fn describe(session: &Session, facts: &Map<String, Value>) -> Option<String> {
     let text = |name| facts.get(name).and_then(Value::as_str);
     if let Some(url) = text("url") {
         return Some(url.to_string());
@@ -241,12 +252,14 @@ fn describe(facts: &Map<String, Value>) -> Option<String> {
     let unit = text("failed_unit");
     let failed = match (text("rule"), unit) {
         (Some(rule), Some(unit)) => format!("{rule} {unit}"),
+        (None, Some(check)) => format!("{} {}", job.name(), show_check(check)),
         _ => job.name().to_string(),
     };
-    Some(format!(
-        "{failed} ({code}): {}",
-        hint(code, job, unit.unwrap_or_default())
-    ))
+    let hint = match (text("rule"), unit) {
+        (Some(_), Some(unit)) => hint(code, job, unit),
+        _ => session.hint_of_job(code, job),
+    };
+    Some(format!("{failed} ({code}): {hint}"))
 }
 
 fn baseline(session: &Session, output: &mut Output) -> Exit {

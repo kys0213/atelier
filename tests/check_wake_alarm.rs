@@ -1,3 +1,5 @@
+use atelier::check::commands::output::guarded;
+use atelier::check::commands::wake::RunCall;
 use atelier::check::core::engine::Exit;
 use atelier::check::core::wake::{Alarm, Raised};
 use atelier::config::core::key::Job;
@@ -47,4 +49,25 @@ fn the_same_failure_is_quiet_for_fifty_minutes() {
         let raised = alarm.raise(Exit::FAILED);
         assert_eq!(matches!(raised, Raised::Wake), wakes, "{now}");
     }
+}
+
+#[test]
+fn a_decision_that_panics_wakes_on_a_failure_only() {
+    let settle = |wake_on_failure, exit| {
+        let call = RunCall {
+            job: "intake".to_string(),
+            wake_on_failure,
+        };
+        let mut stderr = Vec::new();
+        let settled = guarded(&mut Vec::new(), &mut stderr, |output| {
+            call.settle_by(exit, output, |_| panic!("the record of the alarm"))
+        });
+        assert!(String::from_utf8(stderr).unwrap().starts_with("경고: "));
+        settled.code()
+    };
+    for exit in [Exit::BAD_CONFIG, Exit::LEDGER, Exit::FAILED] {
+        assert_eq!(settle(true, exit), 0);
+        assert_eq!(settle(false, exit), exit.code());
+    }
+    assert_eq!(settle(true, Exit::OK), 0);
 }

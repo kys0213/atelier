@@ -66,8 +66,8 @@ impl Ledger {
             })
             .filter(|(_, _, item)| item.state == State::Pending)
             .collect();
-        pending.sort_by(|(_, key, item), (_, other_key, other)| {
-            (item.first, key).cmp(&(other.first, other_key))
+        pending.sort_by(|(id, key, item), (other_id, other_key, other)| {
+            item.turn(id, key).cmp(&other.turn(other_id, other_key))
         });
         let pending_remaining = pending.len().saturating_sub(DUE_LIMIT);
         let items = pending.into_iter().take(DUE_LIMIT);

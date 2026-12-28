@@ -1,4 +1,4 @@
-use crate::config::core::checks::{rules_of, Rule};
+use crate::config::core::checks::{is_unknown, rules_of, Rule, SkippedChecks};
 use crate::config::core::key::{Job, Key};
 use serde_json::{Map, Value};
 use std::fmt;
@@ -182,6 +182,15 @@ impl Settings {
         rules
     }
 
+    pub fn skipped_checks(&self, job: Job) -> SkippedChecks {
+        SkippedChecks::new(self.values(Key::Checks(job)))
+    }
+
+    /// `None` when this version knows every check of the job.
+    fn skip_warning(&self, job: Job) -> Option<String> {
+        self.skipped_checks(job).warning(job)
+    }
+
     /// The names of what a rule checks.
     pub fn units(&self, rule: Rule) -> Vec<String> {
         match rule {
@@ -211,16 +220,8 @@ impl Settings {
     }
 
     fn warn_unknown_checks(&mut self) {
-        for (key, values) in &self.stored {
-            if matches!(key, Key::Checks(_)) {
-                for check in values.iter().filter(|check| is_unknown(check)) {
-                    self.warnings.push(format!(
-                        "모르는 점검이라 건너뜁니다: {check:?} ({})",
-                        key.name()
-                    ));
-                }
-            }
-        }
+        let warnings = Job::ALL.map(|job| self.skip_warning(job));
+        self.warnings.extend(warnings.into_iter().flatten());
     }
 }
 
@@ -252,10 +253,6 @@ pub fn change(
     } else {
         Err(Refusal::new(&before, added))
     }
-}
-
-fn is_unknown(check: &str) -> bool {
-    rules_of(check).is_none()
 }
 
 fn unknown_checks(document: &Map<String, Value>, key: Key) -> Vec<String> {

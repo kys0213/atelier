@@ -1,4 +1,5 @@
 use super::transitions::Class;
+use crate::check::core::rules;
 use crate::config::core::checks::Rule;
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -205,7 +206,15 @@ struct RawItem {
     extra: Map<String, Value>,
 }
 
+/// Where a waiting item stands in the line. The lowest is handed out first.
+pub(super) type Turn<'a> = (u64, rules::Age, &'a str);
+
 impl Item {
+    pub fn turn<'a>(&self, scope: &ScopeId, key: &'a str) -> Turn<'a> {
+        let age = rules::age(scope.rule(), &self.content.facts);
+        (self.first, age, key)
+    }
+
     pub fn pending(content: Content, now: u64) -> Self {
         Item {
             state: State::Pending,
@@ -311,9 +320,28 @@ fn from_json<T: DeserializeOwned>(value: &Value) -> Result<T, String> {
     serde_json::from_str(&value.to_string()).map_err(|error| {
         let position = format!(" at line {} column {}", error.line(), error.column());
         let message = error.to_string();
-        let message = message.strip_suffix(&position).unwrap_or(&message);
-        message.to_string()
+        without_value(message.strip_suffix(&position).unwrap_or(&message))
     })
+}
+
+/// serde puts the value it did not expect between the kind of the error and
+/// what it expected. That value can hold text that other people wrote.
+fn without_value(message: &str) -> String {
+    let kinds = [
+        ("invalid type", ": "),
+        ("invalid value", ": "),
+        ("unknown variant", " `"),
+    ];
+    let ends = kinds.iter().filter_map(|(kind, before_value)| {
+        let start = message.find(&format!("{kind}{before_value}"))?;
+        Some(start + kind.len())
+    });
+    let Some(end) = ends.min() else {
+        return message.to_string();
+    };
+    let (kept, rest) = message.split_at(end);
+    let expected = rest.rfind(", expected ").map_or("", |at| &rest[at..]);
+    format!("{kept}{expected}")
 }
 
 /// An error starts with the name of the record.
