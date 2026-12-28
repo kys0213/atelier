@@ -4,7 +4,7 @@ use crate::check::core::rules::new_issue::NewIssue;
 use crate::check::core::rules::CheckRule;
 use crate::config::commands::cli::error_lines;
 use crate::config::commands::ConfigService;
-use crate::config::core::checks::Rule;
+use crate::config::core::checks::{Rule, SkippedChecks};
 use crate::config::core::key::{Job, Key};
 use crate::config::core::settings::{Settings, SCHEMA as CONFIG_SCHEMA};
 use crate::shared::store::{AtelierHome, Document};
@@ -16,6 +16,9 @@ pub struct JobChecks {
     pub job: Job,
     pub ledger: Document,
     pub rules: Vec<Box<dyn CheckRule>>,
+    pub skipped_checks: SkippedChecks,
+    /// Jobs with known checks and nothing to look at.
+    pub jobs_without_units: Vec<Job>,
     /// Entries of the settings that this version skips.
     pub warnings: Vec<String>,
 }
@@ -34,21 +37,32 @@ impl JobChecks {
         let settings = config
             .settings()
             .map_err(|error| error_lines(&error, config.path()))?;
+        let after_warnings = |error: String| {
+            let warnings = settings.warnings().iter();
+            let warnings = warnings.map(|warning| format!("경고: {warning}"));
+            warnings.chain([error]).collect::<Vec<_>>()
+        };
         let rules = settings.rules(job).into_iter().map(|rule| match rule {
             Rule::NewIssue => new_issue(&settings, &home, path.clone()),
             Rule::HealthCheck => Ok(health_check(&settings, &home)),
         });
-        let rules: Vec<_> = rules.collect::<Result<_, _>>().map_err(|line| vec![line])?;
+        let rules: Vec<_> = rules.collect::<Result<_, _>>().map_err(after_warnings)?;
         if rules.is_empty() {
-            return Err(vec![format!(
+            return Err(after_warnings(format!(
                 "오류: {}에 이 버전이 아는 점검이 없습니다",
                 Key::Checks(job).name()
-            )]);
+            )));
         }
+        let without_units = |job: &Job| {
+            let rules = settings.rules(*job);
+            !rules.is_empty() && rules.iter().all(|rule| settings.units(*rule).is_empty())
+        };
         Ok(JobChecks {
             job,
             ledger: Ledger::file(&home, job),
             rules,
+            skipped_checks: settings.skipped_checks(job),
+            jobs_without_units: Job::ALL.into_iter().filter(without_units).collect(),
             warnings: settings.warnings().to_vec(),
         })
     }
@@ -62,17 +76,17 @@ pub fn parse_job(name: &str) -> Result<Job, String> {
     })
 }
 
-/// Watches every job but the one that does the watching.
+/// Of the job that does the watching, only the settings are watched.
 fn health_check(settings: &Settings, home: &AtelierHome) -> Box<dyn CheckRule> {
     let watched = |job| WatchedJob {
         job,
-        ledger: Ledger::file(home, job),
+        ledger: (!settings.rules(job).contains(&Rule::HealthCheck))
+            .then(|| Ledger::file(home, job)),
         units: WatchedUnit::of(job, settings),
+        skipped_checks: settings.skipped_checks(job),
     };
-    let jobs = Job::ALL.into_iter();
-    let others = jobs.filter(|job| !settings.rules(*job).contains(&Rule::HealthCheck));
     Box::new(HealthCheck {
-        jobs: others.map(watched).collect(),
+        jobs: Job::ALL.into_iter().map(watched).collect(),
     })
 }
 
