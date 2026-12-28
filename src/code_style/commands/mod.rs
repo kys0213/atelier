@@ -325,7 +325,11 @@ fn load_record(
     paths: &CodeStylePaths,
 ) -> Result<Option<InstallRecord>, String> {
     let path = paths.record_path();
-    if !deps.fs.has_file(&path)? {
+    let is_there = deps
+        .fs
+        .has_file(&path)
+        .map_err(|obstacle| format!("cannot read the install record: {obstacle}"))?;
+    if !is_there {
         return Ok(None);
     }
     let content = read_copy(deps, &path)?;

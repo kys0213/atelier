@@ -8,6 +8,7 @@
 #![allow(dead_code)]
 
 use atelier::code_style::commands::CodeStyleDeps;
+use atelier::code_style::core::obstacle::Obstacle;
 use atelier::code_style::core::rule_fs::{DirEntries, RuleTreeFs};
 use atelier::code_style::core::types::{CodeStylePaths, Selection};
 use atelier::drift::core::artifact::{ArtifactFs, BackupClock};
@@ -230,7 +231,7 @@ impl ArtifactFs for MemFs {
 }
 
 impl RuleTreeFs for MemFs {
-    fn has_file(&self, path: &str) -> Result<bool, String> {
+    fn has_file(&self, path: &str) -> Result<bool, Obstacle> {
         Ok(self.files.borrow().contains_key(path))
     }
 

@@ -3,8 +3,8 @@
 //! (no parent creation) and its test doubles stay as they are, while the
 //! verbatim-copy judgement drift already owns is reused unchanged.
 
+use crate::code_style::core::obstacle::Obstacle;
 use crate::drift::core::artifact::{ArtifactFs, RealArtifactFs};
-use std::io::ErrorKind;
 use std::path::Path;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -18,7 +18,7 @@ pub struct DirEntries {
 pub trait RuleTreeFs: ArtifactFs {
     /// `false` only when nothing is at `path`. What is there but cannot be
     /// read as a file is an error.
-    fn has_file(&self, path: &str) -> Result<bool, String>;
+    fn has_file(&self, path: &str) -> Result<bool, Obstacle>;
     fn is_dir(&self, path: &str) -> bool;
     fn list_dir(&self, path: &str) -> Result<DirEntries, String>;
     /// Writes `content`, creating any missing parent directories first.
@@ -27,29 +27,21 @@ pub trait RuleTreeFs: ArtifactFs {
 }
 
 impl RuleTreeFs for RealArtifactFs {
-    fn has_file(&self, path: &str) -> Result<bool, String> {
+    fn has_file(&self, path: &str) -> Result<bool, Obstacle> {
         let file = Path::new(path);
-        // A path through a broken link is NotFound too, so the nearest entry
-        // that is there tells whether the path is missing or cut off.
-        for entry in file.ancestors() {
-            match std::fs::symlink_metadata(entry) {
-                Err(e) if e.kind() == ErrorKind::NotFound => continue,
-                Err(e) => return Err(format!("{path}: {e}")),
-                Ok(_) => {}
+        let opened = std::fs::metadata(file).and_then(|found| {
+            // Opening a pipe waits for its other end.
+            if found.is_file() {
+                std::fs::File::open(file).map(|_| true)
+            } else {
+                Ok(false)
             }
-            let found = std::fs::metadata(entry).map_err(|e| match e.kind() {
-                ErrorKind::NotFound => format!("{}: broken symbolic link", entry.display()),
-                _ => format!("{}: {e}", entry.display()),
-            })?;
-            if entry != file {
-                return Ok(false);
-            }
-            if !found.is_file() {
-                return Err(format!("{path}: not a regular file"));
-            }
-            return Ok(true);
+        });
+        match opened {
+            Ok(true) => Ok(true),
+            Ok(false) => Err(Obstacle::NotAFile(file.to_path_buf())),
+            Err(error) => Obstacle::find(file, &error).map_or(Ok(false), Err),
         }
-        Ok(false)
     }
 
     fn is_dir(&self, path: &str) -> bool {
