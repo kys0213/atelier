@@ -178,7 +178,7 @@ fn the_plan_shows_everything_that_is_then_applied() {
         "jobs.intake.bot = bot-1 (assistant)",
         "봇: assistant",
         "*/10 * * * * (하루 최대 144회",
-        "0 * * * * (하루 최대 24회",
+        "5 * * * * (하루 최대 24회",
         "봇의 권한",
         "my review",
         "아무것도 바꾸지 않았습니다",

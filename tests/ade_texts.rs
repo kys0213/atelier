@@ -32,9 +32,34 @@ fn each_job_has_its_own_name_schedule_and_mark() {
     let found = Job::ALL.map(texts).map(|t| (t.name, t.schedule, t.mark));
     let expected = [
         ("atelier/intake", "*/10 * * * *", "[atelier:intake]"),
-        ("atelier/health", "0 * * * *", "[atelier:health]"),
+        ("atelier/health", "5 * * * *", "[atelier:health]"),
     ];
     assert_eq!(found, expected);
+}
+
+/// The minutes of an hour in which a job starts, every hour.
+fn minutes(job: Job) -> Vec<u32> {
+    let (minute, hours) = texts(job).schedule.split_once(' ').unwrap();
+    assert_eq!(hours, "* * * *");
+    match minute.strip_prefix("*/") {
+        Some(step) => (0..60).step_by(step.parse().unwrap()).collect(),
+        None => vec![minute.parse().unwrap()],
+    }
+}
+
+/// `health` would take a round of `intake` that has only just begun for one
+/// that did not end.
+#[test]
+fn the_two_jobs_never_start_in_the_same_minute() {
+    let [intake, health] = [Job::Intake, Job::Health].map(minutes);
+    for one in &health {
+        for other in &intake {
+            let apart = one.abs_diff(*other);
+            let apart = apart.min(60 - apart);
+            assert!(apart >= 5, "{one} and {other} are {apart} minutes apart");
+        }
+    }
+    assert_eq!((intake.len() * 24, health.len() * 24), (144, 24));
 }
 
 #[test]
