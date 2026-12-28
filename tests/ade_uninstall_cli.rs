@@ -192,3 +192,16 @@ fn a_terminal_is_asked_before_anything_changes() {
         assert_eq!(ade.automations().len(), left);
     }
 }
+
+#[test]
+fn a_changed_value_that_atelier_does_not_know_keeps_the_automation() {
+    let ade = registered();
+    let mut stored = json!(ade.automations());
+    stored[0]["timezone"] = json!("UTC");
+    fs::write(ade.at("bin/orca.stored"), stored.to_string()).unwrap();
+    let ended = uninstall(&ade, &["--yes"]);
+    let parts = ["직접 고친 값: 그 밖의 설정", "지운 자동화: atelier/health"];
+    assert_ends(&ended, 0, &parts);
+    let left = ade.automations();
+    assert_eq!((left.len(), &left[0]["enabled"]), (1, &json!(false)));
+}
