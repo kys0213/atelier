@@ -12,6 +12,8 @@ pub struct Condition {
     pub unclaimed: u64,
     /// When the item that waits the longest was found.
     pub oldest_pending: Option<u64>,
+    /// Whether an item waits or is handed out.
+    pub has_unfinished: bool,
     pub failing: Vec<FailingUnit>,
 }
 
@@ -36,6 +38,7 @@ impl Ledger {
             last_ended: self.runs.done.as_ref().map_or(0, |done| done.gen),
             unclaimed: self.runs.unclaimed,
             oldest_pending: pending.map(|item| item.first).min(),
+            has_unfinished: self.count(|state| !matches!(state, State::Done { .. })) > 0,
             failing: self.failing(),
         }
     }

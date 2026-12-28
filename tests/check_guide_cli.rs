@@ -290,6 +290,86 @@ fn a_failure_without_an_item_is_still_told_to_the_owner() {
     assert_eq!(follow(&home, &the_command(&guide, "check run")).code, 1);
 }
 
+const LATER: &str = "new.discord";
+
+fn watching_with_a_later_check(job: &str, checks: &[&str]) -> Home {
+    let home = Home::watching(&[APP]);
+    home.configure(json!({"schema": 1, "repos": [APP], "paths": {"gh": home.at("bin/gh")},
+                          "jobs": {job: {"checks": checks}}}));
+    home
+}
+
+#[test]
+fn every_guide_names_the_checks_that_were_skipped() {
+    for (job, known) in [("intake", "new"), ("health", "health")] {
+        let guide = guide(job);
+        let home = watching_with_a_later_check(job, &[known, LATER]);
+        let due = follow(&home, &the_command(&guide, "check due"));
+        assert_eq!(due.code, 0, "{}", due.stderr);
+        let due: Value = serde_json::from_str(&due.stdout).unwrap();
+        let fields = [
+            ("`skipped_checks`", "/skipped_checks"),
+            ("`total`", "/skipped_checks/total"),
+            ("`names`", "/skipped_checks/names/0"),
+            ("`truncated`", "/skipped_checks/truncated"),
+        ];
+        assert_names_fields(&guide, &due, &fields);
+        assert_eq!(due["skipped_checks"]["total"], 1);
+    }
+}
+
+#[test]
+fn the_guide_of_health_finds_whether_an_unknown_check_is_left() {
+    let guide = guide("health");
+    let looking = the_step(&guide, "2. ");
+    assert!(looking.contains("`check_unknown`"), "{looking}");
+    assert!(the_step(&guide, "3. ").contains("`check_unknown`"));
+    let warning = "모르는 점검이라 건너뜁니다";
+    assert!(looking.contains(warning), "{looking}");
+
+    let home = watching_with_a_later_check("intake", &["new", LATER]);
+    assert_eq!(home.code(&["run", "health"]), 0);
+    let due = follow(&home, &the_command(&guide, "check due"));
+    let due: Value = serde_json::from_str(&due.stdout).unwrap();
+    let facts = &due["items"][0]["facts"];
+    assert_eq!(
+        (&facts["code"], &facts["failed_unit"]),
+        (&json!("check_unknown"), &json!(LATER))
+    );
+    let preview = the_command(&guide, "check preview").replace("<facts.job>", "intake");
+    let left = follow(&home, &preview).stderr;
+    let told = |line: &str| line.contains(warning) && line.contains(LATER);
+    assert!(left.lines().any(told), "{left}");
+
+    let home = watching_with_a_later_check("intake", &["new"]);
+    let gone = follow(&home, &preview).stderr;
+    assert!(!gone.contains(warning), "{gone}");
+}
+
+#[test]
+fn the_guide_of_health_tells_the_two_meanings_of_3_apart() {
+    let guide = guide("health");
+    let told = "모르는 점검은 이미 건으로 알렸습니다";
+    assert!(guide.contains(told));
+    let run = the_command(&guide, "check run");
+    let home = watching_with_a_later_check("health", &["health", LATER]);
+    assert_eq!(follow(&home, &run).code, 0);
+    let due = follow(&home, &the_command(&guide, "check due"));
+    let due: Value = serde_json::from_str(&due.stdout).unwrap();
+    let key = due["items"][0]["key"].as_str().unwrap();
+    let ack = the_command(&guide, "check ack health <key> --result acted");
+    assert_eq!(follow(&home, &ack.replace("<key>", key)).code, 0);
+
+    let known = follow(&home, &run);
+    assert_eq!(known.code, 3);
+    assert!(known.stderr.contains(told), "{}", known.stderr);
+    assert!(known.stderr.contains("이어지는 고장"), "{}", known.stderr);
+    home.configure("{");
+    let broken = follow(&home, &run);
+    assert_eq!(broken.code, 3);
+    assert!(!broken.stderr.contains(told), "{}", broken.stderr);
+}
+
 #[test]
 fn every_guide_tells_what_removing_a_repo_loses() {
     for job in JOBS {
