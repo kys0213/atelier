@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { EQUAL_PAIRS, INVALID_VERSIONS, ORDERED_PAIRS } from '../scripts/version-pairs.mjs'
 
@@ -32,15 +33,20 @@ function pluginIs(version) {
   writeFileSync(join(plugin, '.claude-plugin/plugin.json'), JSON.stringify({ version }))
 }
 
-function install(version) {
+function installScript(body) {
   const file = join(installDir, 'atelier')
-  writeFileSync(file, `#!/bin/sh\necho "atelier ${version}"\n`)
+  writeFileSync(file, `#!/bin/sh\n${body}\n`)
   chmodSync(file, 0o755)
 }
 
-function checkVersion(path) {
+function install(version) {
+  installScript(`echo "atelier ${version}"`)
+}
+
+function checkVersion(path, timeout) {
   const run = spawnSync(join(plugin, 'hooks/check-cli-version.sh'), [], {
     cwd: root,
+    timeout,
     encoding: 'utf8',
     env: { HOME: home, PATH: path },
     input: '{}',
@@ -158,4 +164,62 @@ describe('check-cli-version.sh when it cannot compare', () => {
     assert.equal(run.code, 0, run.stderr)
     assert.equal(run.stdout, '')
   })
+})
+
+const UPDATE = 'atelier CLI 업데이트 필요: v0.0.1 → v0.68.1. /atelier:update 를 실행하세요.\n'
+
+describe('check-cli-version.sh with a CLI that does not behave', () => {
+  const check = timeout => checkVersion(`${installDir}:${SYSTEM_PATH}`, timeout)
+
+  for (const [behavior, body, expected] of [
+    ['prints no newline', 'printf "atelier 0.0.1"', { code: 0, stdout: UPDATE, stderr: '' }],
+    ['prints nothing', ':', SILENT],
+    ['fails without output', 'exit 1', SILENT],
+    ['fails after its version', 'echo "atelier 0.0.1"; exit 1', { code: 0, stdout: UPDATE, stderr: '' }],
+    ['cannot be executed by the kernel', 'exec /nonexistent/atelier', SILENT],
+  ]) {
+    test(`handles a CLI that ${behavior}`, () => {
+      installScript(body)
+
+      assert.deepEqual(check(), expected)
+    })
+  }
+})
+
+describe('check-cli-version.sh with a CLI that never exits', () => {
+  const pidFile = () => join(root, 'pid')
+  const recordedPid = () => (existsSync(pidFile()) ? Number(readFileSync(pidFile(), 'utf8')) : 0)
+
+  function isAlive(pid) {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch (error) {
+      if (error.code === 'ESRCH') return false
+      throw error
+    }
+  }
+
+  afterEach(() => {
+    const pid = recordedPid()
+    if (pid > 1 && isAlive(pid)) process.kill(pid, 'SIGKILL')
+  })
+
+  for (const [moment, output, stdout] of [
+    ['before its version', '', ''],
+    ['in the middle of the version line', 'printf "atelier 0.0.1"', ''],
+    ['after its version', 'echo "atelier 0.0.1"', UPDATE],
+  ]) {
+    test(`ends in time and kills a CLI that hangs ${moment}`, async () => {
+      installScript(`echo $$ > '${pidFile()}'\n${output}\nexec /bin/sleep 30`)
+
+      const run = checkVersion(`${installDir}:${SYSTEM_PATH}`, 8000)
+
+      assert.deepEqual(run, { code: 0, stdout, stderr: '' })
+      const pid = recordedPid()
+      assert.ok(pid > 1, 'the fake CLI ran')
+      for (let tries = 0; tries < 50 && isAlive(pid); tries += 1) await sleep(20)
+      assert.equal(isAlive(pid), false, `process ${pid} is still alive`)
+    })
+  }
 })
