@@ -381,7 +381,12 @@ fn installed_by_its_rules(
         } else {
             Group::Lang(name)
         };
-        if !is_shipped || has_a_shipped_rule(deps, paths, &group)? {
+        let is_installed = if is_shipped {
+            has_a_shipped_rule(deps, paths, &group)?
+        } else {
+            !rule_files(deps, &paths.install_dir(&group))?.is_empty()
+        };
+        if is_installed {
             installed.insert(group);
         }
     }

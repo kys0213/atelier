@@ -1446,6 +1446,25 @@ fn update_brings_nothing_back_once_every_language_is_taken_out() {
 }
 
 #[test]
+fn a_folder_the_plugin_does_not_know_counts_only_with_a_rule_in_it() {
+    for file in [None, Some("old.md.bak-1"), Some("notes.txt")] {
+        let fx = Fixture::new();
+        fx.cmd("install", &["go"]).assert().success();
+        std::fs::create_dir(fx.at(&format!("{INSTALL_DIR}/common"))).unwrap();
+        if let Some(file) = file {
+            write(&fx.copy("common", file), "old\n");
+        }
+        fx.cmd("uninstall", &["go"]).assert().success();
+        let before = tree(fx.tmp.path());
+
+        let checked = fx.cmd("check", &[]).output().unwrap();
+        assert!(status_line_says_not_installed(&checked), "{checked:?}");
+        fx.cmd("update", &[]).assert().code(2);
+        assert_eq!(tree(fx.tmp.path()), before, "{file:?}");
+    }
+}
+
+#[test]
 fn a_language_with_every_rule_deleted_and_no_record_is_not_installed() {
     let fx = without_a_record();
     for file in ["go-errors.md", "go-naming.md"] {
