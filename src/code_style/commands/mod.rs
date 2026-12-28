@@ -69,7 +69,7 @@ impl<'w> Workspace<'w> {
                     let app = Group::App(dir.clone());
                     let is_app = apps.contains(&dir)
                         && !rule_files(deps, &paths.source_dir(&app))?
-                            .is_disjoint(&rule_files(deps, &paths.install_dir(&app))?);
+                            .is_disjoint(&entry_names(deps, &paths.install_dir(&app))?);
                     Ok(if is_app { app } else { Group::Lang(dir) })
                 })
                 .collect::<Result<_, String>>()?,
@@ -172,9 +172,7 @@ impl<'w> Workspace<'w> {
             return Ok(BTreeSet::new());
         }
         let sources = self.sources(group)?;
-        let entries = self.deps.fs.list_dir(&dir)?;
-        let names = [entries.files, entries.dirs, entries.others].concat();
-        for file in names {
+        for file in entry_names(self.deps, &dir)? {
             if self.knows(group, &file) || sources.contains(&file) {
                 self.require_readable_rule(group, &file)?;
             }
@@ -433,6 +431,14 @@ fn rule_files(deps: &CodeStyleDeps, dir: &str) -> Result<BTreeSet<String>, Strin
         .files
         .into_iter()
         .filter(|file| file.ends_with(RULE_EXT))
+        .collect())
+}
+
+fn entry_names(deps: &CodeStyleDeps, dir: &str) -> Result<BTreeSet<String>, String> {
+    let entries = deps.fs.list_dir(dir)?;
+    Ok([entries.files, entries.dirs, entries.others]
+        .into_iter()
+        .flatten()
         .collect())
 }
 

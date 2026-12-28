@@ -2098,3 +2098,34 @@ fn no_command_puts_the_rules_of_an_app_in_its_folder_without_rules() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+#[test]
+fn an_app_whose_rules_are_all_unreadable_is_still_the_app_without_a_record() {
+    for (sub, args) in [
+        ("check", &[][..]),
+        ("update", &[]),
+        ("uninstall", &["--app", "cli"]),
+        ("uninstall", &["--lang", "go"]),
+    ] {
+        let fx = Fixture::new();
+        fx.cmd("install", &["go"])
+            .args(["--app", "cli"])
+            .assert()
+            .success();
+        std::fs::remove_file(record_of(&fx)).unwrap();
+        let copy = fx.copy("cli", "cli-output.md");
+        std::fs::remove_file(&copy).unwrap();
+        link(&fx.at("gone.md"), &copy);
+        let before = tree(fx.tmp.path());
+
+        fx.cmd(sub, &[])
+            .args(args)
+            .assert()
+            .code(2)
+            .stdout("")
+            .stderr(predicate::str::contains(
+                "cannot read the rule cli/cli-output.md",
+            ));
+        assert_eq!(tree(fx.tmp.path()), before, "{sub} {args:?}");
+    }
+}
