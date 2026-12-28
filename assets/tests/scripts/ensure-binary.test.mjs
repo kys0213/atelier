@@ -9,7 +9,6 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -220,28 +219,84 @@ describe('ensure-binary.sh ordering versions', () => {
     assert.equal(installedVersion(), LOWER)
   })
 
-  function cannotCompare(cli, plugin) {
+  function cannotCompare(cli, plugin, invalid) {
     return [
       `ERROR: Cannot compare installed v${cli} with plugin v${plugin}. ${installed} was not changed.`,
-      `Run "${installed}" --version. If it does not print a version such as 1.0.0, move that file to another folder and run this again.`,
-      'If the plugin version is wrong, update the plugin.',
+      ...(invalid.cli ? ["The installed CLI's version is not valid. Move it aside:", `  mv -i "${installed}" "${installed}.old"`] : []),
+      ...(invalid.plugin ? ['The plugin version is not valid. Update the plugin.'] : []),
+      'Then run this again.',
       '',
     ].join('\n')
   }
 
-  test('installs anew after the unreadable file is moved away as the error says', () => {
-    pluginIs('1.0.0')
-    executable(installed, versionScript('dev'))
-    assert.equal(ensureBinary().code, 1)
-    const moved = join(root, 'moved-atelier')
-    renameSync(installed, moved)
+  function moveAsPrinted(output) {
+    const command = output.match(/^ {2}(mv .*)$/m)
+    assert.ok(command, output)
+    const run = spawnSync('/bin/sh', ['-c', command[1]], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { HOME: home, PATH: SYSTEM_PATH },
+    })
+    assert.equal(run.status, 0, run.stderr)
+  }
 
+  for (const [name, printed, shown] of [
+    ['a carriage return', '1.0.0\r', '1.0.0\r'],
+    ['two lines', '1.0.0\n0.68.2', '1.0.0\n0.68.2'],
+    ['a build date', '1.0.0 (abc 2026-12-28)', '2026-12-28)'],
+    ['no version', 'dev', 'dev'],
+  ]) {
+    for (const folder of ['home', 'my home']) {
+      test(`installs anew after following the error for output with ${name} in "${folder}"`, () => {
+        home = join(root, folder)
+        installDir = join(home, '.local/bin')
+        installed = join(installDir, 'atelier')
+        pluginIs('1.0.0')
+        executable(installed, versionScript(printed))
+
+        const failed = ensureBinary()
+
+        assert.deepEqual(failed, { code: 1, output: cannotCompare(shown, '1.0.0', { cli: true }) })
+
+        moveAsPrinted(failed.output)
+        const r = ensureBinary()
+
+        assert.equal(r.code, 0, r.output)
+        assert.match(r.output, /installed successfully/)
+        assert.equal(installedVersion(), '1.0.0')
+        assert.equal(readFileSync(`${installed}.old`, 'utf8'), versionScript(printed))
+      })
+    }
+  }
+
+  for (const bad of ['dev', '1.0']) {
+    test(`keeps the CLI after following the error for plugin "${bad}"`, () => {
+      pluginIs(bad)
+      executable(installed, versionScript('1.0.0'))
+
+      const failed = ensureBinary()
+
+      assert.deepEqual(failed, { code: 1, output: cannotCompare('1.0.0', bad, { plugin: true }) })
+
+      pluginIs('1.0.0')
+      assertKept('1.0.0')
+    })
+  }
+
+  test('installs anew after following both instructions when both versions are invalid', () => {
+    pluginIs('1.0')
+    executable(installed, versionScript('dev'))
+
+    const failed = ensureBinary()
+
+    assert.deepEqual(failed, { code: 1, output: cannotCompare('dev', '1.0', { cli: true, plugin: true }) })
+
+    moveAsPrinted(failed.output)
+    pluginIs('1.0.0')
     const r = ensureBinary()
 
     assert.equal(r.code, 0, r.output)
-    assert.match(r.output, /installed successfully/)
     assert.equal(installedVersion(), '1.0.0')
-    assert.equal(readFileSync(moved, 'utf8'), versionScript('dev'))
   })
 
   for (const bad of INVALID_VERSIONS) {
@@ -253,7 +308,7 @@ describe('ensure-binary.sh ordering versions', () => {
         const r = ensureBinary()
 
         assert.equal(r.code, 1, r.output)
-        assert.equal(r.output, cannotCompare(cli, plugin))
+        assert.equal(r.output, cannotCompare(cli, plugin, { cli: cli === bad, plugin: plugin === bad }))
         assert.equal(existsSync(built), false)
         assert.equal(readFileSync(installed, 'utf8'), versionScript(cli))
       })
