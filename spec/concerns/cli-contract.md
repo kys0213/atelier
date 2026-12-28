@@ -24,7 +24,7 @@ script, hook, 자동화, 스킬이 `atelier` 를 불러요. 무엇이 고정이�
 
 ## 종료 코드
 
-`--help` 와 `--version` 은 언제나 0 이에요. 모르는 명령은 `session` 과 `orchestrator` 를 빼고 2 예요.
+`--help` 는 언제나 0 이에요. `--version` 은 `atelier` 와 표의 첫 단어(`atelier check --version`)에 있고 0 이에요. 그 아래 명령에 붙이면 모르는 옵션이에요. 모르는 명령은 `session` 과 `orchestrator` 를 빼고 2 예요.
 
 | 명령 | 0 | 1 | 2 | 그 밖 |
 |---|---|---|---|---|
@@ -34,13 +34,27 @@ script, hook, 자동화, 스킬이 `atelier` 를 불러요. 무엇이 고정이�
 | `config` | 성공 | `get` 의 값이 없음 | 틀린 명령, 인자, key | 3: 틀린 값, 또는 설정이 잘못됐거나 읽고 쓸 수 없음. 5: 답을 출력하지 못함 |
 | `drift check`, `code-style check` | 할 일이 없음 | 원본과 다르거나 새로 생긴 것이 있음 | 틀린 인자, 실행하지 못함 | |
 | `drift sync`, `code-style` 의 나머지 | 성공 | | 틀린 인자, 실행하지 못함 | |
-| `git guard`, `git pr-guard` | 허용하거나 사용자에게 물음 | `git guard` 의 대상(`write`, `commit`, `pr`)이 없거나 틀림 | 막음. 모르는 옵션이나 틀린 옵션 값도 2 | |
+| `git guard`, `git pr-guard` | 허용하거나 사용자에게 물음 | 틀린 인자. 호출을 검사하지 않음 | 막음. git 의 답을 얻지 못해 막는 것도 2 | |
 | `git hook`, `git reviews`, `git setup guard` | 성공 | 실패. `git hook` 의 하위 명령이 없거나 틀린 것도 1 | 모르는 옵션, 틀린 값, 빠진 필수 인자 | |
 | `session`, `orchestrator` | 언제나 0. 틀린 인자도 0 | | | |
 
-- `git guard` 의 2 는 Claude Code 가 도구 호출을 막는 신호예요. 그래서 대상이 틀린 것을 2 로 답하지 않아요. 모르는 옵션은 인자를 읽는 단계에서 2 로 끝나서, hook 에 등록하면 호출을 막아요.
+- `git guard` 와 `git pr-guard` 의 2 는 Claude Code 가 도구 호출을 막는 신호라서 막을 때에만 써요. 없거나 틀린 대상, 모르는 옵션, 틀리거나 빠진 값, 남는 인자는 모두 1 이에요. 이때 무엇이 틀렸는지와 이번 호출을 검사하지 않았다는 것을 표준 오류에 적어요.
+- 그 1 이 도구 호출을 막는지는 hook 에 적힌 명령이 정해요. 전체는 아래 [guard 를 부르는 hook](#guard-를-부르는-hook)에 있어요.
 - `session` 의 판정은 표준 출력의 JSON 으로 답해요. hook 이 0 이 아닌 코드로 세션이 끝나는 것을 막지 않게 하려는 거예요.
 - 하위 명령 없이 부르면 `drift`, `code-style`, `git`, `session`, `orchestrator` 는 도움말을 보여 주고 0 이에요. `check`, `ade`, `config` 와 `atelier` 만 부른 것은 2 예요.
+
+### guard 를 부르는 hook
+
+Claude Code 는 2 가 아닌 실패를 기본으로 통과시켜요. 그래서 guard 가 1 로 끝났을 때의 결과는 등록한 방법에 따라 달라요.
+
+| hook 에 적힌 명령 | guard 가 1 로 끝나면 |
+|---|---|
+| `git setup guard` 가 등록한 명령(개인, 프로젝트) | 막아요. 0 이 아닌 코드를 모두 2 로 바꾸고, 다시 설치하는 방법과 guard 를 끄는 방법을 알려요 |
+| 옛 버전이 등록했거나 직접 적은 `atelier git guard …`, `atelier git pr-guard` | 검사 없이 통과해요. `git setup guard` 를 실행하면 위의 명령으로 바뀌어요 |
+| 직접 적은 것 가운데 `atelier` 를 경로로 적은 것 | 검사 없이 통과해요. `git setup guard` 가 바꾸지 않으니 지우고 실행하세요 |
+| 다른 명령으로 감싼 것 | 감싼 명령의 종료 코드를 따라요 |
+
+검사 없이 통과하는 두 방법도 hook 에 `"onFailure": "block"` 이 있으면 Claude Code 2.1.295 부터 막아요. 직접 적기보다 `git setup guard` 로 등록하는 것을 권해요. 프로젝트에 등록한 명령은 이 컴퓨터에 `atelier` 가 없을 때만 경고하고 통과해요.
 
 ## 제약 조건
 
