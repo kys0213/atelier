@@ -510,10 +510,20 @@ fn apply(deps: &CodeStyleDeps, judged: Vec<JudgedRule>) -> Result<ApplyReport, S
     Ok(report)
 }
 
+const BACKUP_NAMES: usize = 100;
+
 fn backup(deps: &CodeStyleDeps, copy: &str, current: &str, stamp: &str) -> Result<String, String> {
-    let backup_path = format!("{copy}.bak-{stamp}");
-    deps.fs.write(&backup_path, current)?;
-    Ok(backup_path)
+    let first = format!("{copy}.bak-{stamp}");
+    let others = (2..=BACKUP_NAMES).map(|n| format!("{first}-{n}"));
+    for path in std::iter::once(first.clone()).chain(others) {
+        if deps.fs.write_new(&path, current)? {
+            return Ok(path);
+        }
+    }
+    Err(format!(
+        "no free name for a backup: {first} to {first}-{BACKUP_NAMES} are taken — \
+         move them away, then re-run"
+    ))
 }
 
 fn read_source(deps: &CodeStyleDeps, path: &str) -> Result<String, String> {

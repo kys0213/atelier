@@ -279,6 +279,13 @@ impl RuleTreeFs for MemFs {
         self.write(path, content)
     }
 
+    fn write_new(&self, path: &str, content: &str) -> Result<bool, String> {
+        if self.exists(path) || self.is_dir(path) {
+            return Ok(false);
+        }
+        self.write(path, content).map(|()| true)
+    }
+
     fn remove_file(&self, path: &str) -> Result<(), String> {
         if self.files.borrow_mut().remove(path).is_none() {
             return Err(format!("{path}: No such file or directory"));
