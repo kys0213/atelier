@@ -1,10 +1,14 @@
 use crate::config::core::key::Job;
 use crate::shared::store::{Document, StoreError};
-use crate::sources::orca::{Automation, AutomationBot};
+use crate::sources::orca::Automation;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
+
+/// Before each digest. Another way to make one, or other values in it, needs
+/// another version.
+const DIGEST_VERSION: &str = "v1:";
 
 /// Which automations this program registered. Fields and jobs this version does
 /// not know are kept.
@@ -301,11 +305,13 @@ impl Registration {
     }
 
     /// The fields that no longer hold what this program wrote. One without a
-    /// digest is not among them, but keeps the automation from being untouched.
+    /// digest of a known version is not among them, but keeps the automation
+    /// from being untouched.
     pub fn changed(&self, stored: &Automation) -> Vec<Field> {
         let is_known = |field: &Field| {
             let digest = self.written.get(field.name());
-            digest.is_some_and(Value::is_string)
+            let digest = digest.and_then(Value::as_str);
+            digest.is_some_and(|digest| digest.starts_with(DIGEST_VERSION))
         };
         let known = Field::ALL.into_iter().filter(is_known);
         known.filter(|field| !self.holds(*field, stored)).collect()
@@ -363,22 +369,26 @@ impl Field {
         let bot = stored.bot.as_ref();
         let precheck = stored.precheck.as_ref();
         let value = match self {
-            Field::Name => json!(stored.name),
-            Field::Prompt => json!(stored.prompt),
-            Field::Precheck => json!(precheck.map(|precheck| json!({
-                "command": precheck.command,
-                "timeoutSeconds": precheck.timeout_seconds,
-            }))),
-            Field::Schedule => json!(stored.rrule),
-            Field::Bot => json!(bot.map(|bot| &bot.id)),
-            Field::Model => json!(bot.and_then(|bot: &AutomationBot| bot.agent_setup.as_ref())),
-            Field::Others => json!({
-                "automation": stored.others,
-                "bot": bot.map(|bot| &bot.others).unwrap_or(&Map::new()),
-                "precheck": precheck.map(|it| &it.others).unwrap_or(&Map::new()),
+            Field::Name => Some(json!(stored.name)),
+            Field::Prompt => Some(json!(stored.prompt)),
+            Field::Precheck => precheck.map(|precheck| {
+                json!({
+                    "command": precheck.command,
+                    "timeoutSeconds": precheck.timeout_seconds,
+                })
             }),
+            Field::Schedule => stored.rrule.as_ref().map(|rrule| json!(rrule)),
+            Field::Bot => bot.map(|bot| json!(bot.id)),
+            Field::Model => bot.and_then(|bot| bot.agent_setup.clone()),
+            Field::Others => Some(json!({
+                "automation": stored.others,
+                "bot": bot.map(|bot| &bot.others),
+                "precheck": precheck.map(|precheck| &precheck.others),
+            })),
         };
-        format!("{:x}", Sha256::digest(with_sorted_keys(value).to_string()))
+        let text = value.map(|value| with_sorted_keys(value).to_string());
+        let digest = Sha256::digest(text.unwrap_or_default());
+        format!("{DIGEST_VERSION}{digest:x}")
     }
 }
 
