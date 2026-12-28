@@ -3,8 +3,16 @@
 use assert_cmd::Command;
 use predicates::prelude::*;
 
+/// Inherits only `PATH`: `CLAUDE_CONFIG_DIR` and `GIT_*` of the developer would
+/// lead out of the test folders. Without a `HOME`, a test cannot reach a real one.
 fn atelier() -> Command {
-    Command::cargo_bin("atelier").expect("locate `atelier` cargo binary")
+    let mut command = Command::cargo_bin("atelier").expect("locate `atelier` cargo binary");
+    command.env_clear().env("PATH", path());
+    command
+}
+
+fn path() -> std::ffi::OsString {
+    std::env::var_os("PATH").unwrap()
 }
 
 /// A home folder where the binary under test is the installed atelier.
@@ -106,6 +114,10 @@ fn repo_on_branch(branch: &str) -> tempfile::TempDir {
     let tmp = tempfile::TempDir::new().unwrap();
     let git = |args: &[&str]| {
         let status = std::process::Command::new("git")
+            .env_clear()
+            .env("PATH", path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
             .args(args)
             .current_dir(tmp.path())

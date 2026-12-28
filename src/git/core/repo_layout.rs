@@ -74,6 +74,12 @@ pub(crate) fn nearest_repository(folder: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// The top of the repository around `folder`, unless `folder` is that top.
+pub(crate) fn repository_above(folder: &Path) -> Option<PathBuf> {
+    let folder = canonical(std::path::absolute(folder).ok()?);
+    nearest_repository(&folder).filter(|top| *top != folder)
+}
+
 fn is_present(path: &Path) -> bool {
     match std::fs::symlink_metadata(path) {
         Ok(_) => true,
