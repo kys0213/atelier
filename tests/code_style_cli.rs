@@ -1366,6 +1366,7 @@ const CALLS_ON_ANY_STATE: &[Call] = &[
     ("uninstall", &["--app", "cli"]),
     ("uninstall", &["--app", "cli", "--app", "library"]),
     ("uninstall", &["--lang", "go", "--app", "cli"]),
+    ("uninstall", &["--lang", "cli"]),
 ];
 
 fn every_state() -> impl Iterator<Item = [Folder; 4]> {
