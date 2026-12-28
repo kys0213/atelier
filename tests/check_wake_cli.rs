@@ -96,28 +96,26 @@ fn a_failure_that_returns_after_a_recovery_wakes_the_agent_at_once() {
 }
 
 #[test]
-fn a_run_that_ends_well_shows_that_the_program_works() {
+fn only_a_health_run_that_ends_well_shows_that_its_program_works() {
     let home = Home::watching(&[APP]);
-    let intake: &[&str] = &["run", "intake"];
     let place = || {
         fs::create_dir_all(home.at(".atelier/wake")).unwrap();
-        for name in ["cli", "health-5"] {
+        for name in ["cli", "health-5", "intake-5"] {
             fs::write(stamp(&home, name), "").unwrap();
         }
     };
     place();
-    assert_eq!(home.code(intake), 1);
-    assert_eq!(stamps(&home), ["health-5"]);
+    assert_eq!(home.code(&["run", "intake"]), 1);
+    assert_eq!(stamps(&home), ["cli", "health-5"]);
     place();
-    home.lists(APP, "open", &[issue(APP, 11)]);
-    assert_eq!(home.code(intake), 0);
-    assert_eq!(stamps(&home), ["health-5"]);
+    assert_eq!(home.code(&["run", "health"]), 1);
+    assert_eq!(stamps(&home), ["intake-5"]);
 
     place();
     home.configure("{");
-    assert_eq!(home.code(intake), 3);
-    assert_eq!(home.code(&["run", "intake", "--wake-on-failure"]), 0);
-    assert_eq!(stamps(&home), ["cli", "health-5", "intake-3"]);
+    assert_eq!(home.code(&["run", "health"]), 3);
+    assert_eq!(home.code(&RUN), 0);
+    assert_eq!(stamps(&home), ["cli", "health-3", "health-5", "intake-5"]);
 }
 
 #[test]
