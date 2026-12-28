@@ -331,10 +331,17 @@ fn load_record(
     paths: &CodeStylePaths,
 ) -> Result<Option<InstallRecord>, String> {
     let path = paths.record_path();
-    let is_there = deps
-        .fs
-        .has_file(&path)
-        .map_err(|obstacle| format!("cannot read the install record: {obstacle}"))?;
+    let is_there = deps.fs.has_file(&path).map_err(|obstacle| {
+        let problem = if deps.fs.is_dir(&paths.project_dir) {
+            None
+        } else {
+            obstacle.for_project_dir()
+        };
+        format!(
+            "cannot read the install record: {}",
+            problem.unwrap_or_else(|| obstacle.for_record())
+        )
+    })?;
     if !is_there {
         return Ok(None);
     }

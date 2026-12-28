@@ -1,5 +1,4 @@
 use crate::shared::text::escape_unprintable;
-use std::fmt;
 use std::fs;
 use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -55,6 +54,78 @@ impl Obstacle {
                 message: error.to_string(),
             },
         })
+    }
+
+    fn cause(&self) -> String {
+        match self {
+            Obstacle::BrokenLink {
+                link,
+                target,
+                missing,
+            } => {
+                let (kind, path) = match missing {
+                    Missing::File(path) => ("file", path),
+                    Missing::Folder(path) => ("folder", path),
+                };
+                format!(
+                    "{} is a broken symbolic link to {}, and the {kind} {} is missing",
+                    shown(link),
+                    shown(target),
+                    shown(path)
+                )
+            }
+            Obstacle::NotAFile(path) => format!("{} is not a regular file", shown(path)),
+            Obstacle::NotAFolder(path) => format!("{} is not a folder", shown(path)),
+            Obstacle::Denied(path) => format!("no permission to read {}", shown(path)),
+            Obstacle::Failed { path, message } => format!("{}: {message}", shown(path)),
+        }
+    }
+
+    /// `None` when making the project's folder a folder is not what is needed.
+    pub fn for_project_dir(&self) -> Option<String> {
+        match self {
+            Obstacle::BrokenLink { .. } | Obstacle::NotAFolder(_) => Some(format!(
+                "{}. Check that --project-dir is the folder of the project, then re-run.",
+                self.cause()
+            )),
+            Obstacle::NotAFile(_) | Obstacle::Denied(_) | Obstacle::Failed { .. } => None,
+        }
+    }
+
+    pub fn for_record(&self) -> String {
+        let advice = match self {
+            Obstacle::BrokenLink {
+                missing: Missing::File(_),
+                ..
+            } => {
+                "Put the record back there or fix the link, then re-run. \
+                 Or remove the link and run install."
+            }
+            Obstacle::BrokenLink {
+                missing: Missing::Folder(_),
+                ..
+            } => {
+                "Put the folder back with the record in it or fix the link, then re-run. \
+                 Or remove the link and run install."
+            }
+            Obstacle::NotAFile(_) => {
+                "Move it away and put the record back, then re-run. \
+                 Or move it away and run install."
+            }
+            Obstacle::NotAFolder(_) => {
+                "Move it away and put the folder back with the record in it, then re-run. \
+                 Or move it away and run install."
+            }
+            Obstacle::Denied(_) => {
+                "Give your user permission to read and write it, \
+                 and to open it if it is a folder, then re-run."
+            }
+            Obstacle::Failed { .. } => "Fix that path so that it leads to the record, then re-run.",
+        };
+        let cause = self.cause();
+        format!(
+            "{cause}. {advice} Without the old record, rules you left out on purpose come back."
+        )
     }
 }
 
@@ -113,56 +184,4 @@ impl Stop {
 
 fn shown(path: &Path) -> String {
     escape_unprintable(&path.to_string_lossy())
-}
-
-impl fmt::Display for Obstacle {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self {
-            Obstacle::BrokenLink {
-                link,
-                target,
-                missing,
-            } => {
-                let (kind, path, repair) = match missing {
-                    Missing::File(path) => ("file", path, "Put the record back there"),
-                    Missing::Folder(path) => {
-                        ("folder", path, "Put the folder back with the record in it")
-                    }
-                };
-                write!(
-                    f,
-                    "{} is a broken symbolic link to {}, and the {kind} {} is missing. \
-                     {repair} or fix the link, then re-run. \
-                     Or remove the link and run install.",
-                    shown(link),
-                    shown(target),
-                    shown(path)
-                )
-            }
-            Obstacle::NotAFile(path) => write!(
-                f,
-                "{} is not a regular file. Move it away and put the record back, then re-run. \
-                 Or move it away and run install.",
-                shown(path)
-            ),
-            Obstacle::NotAFolder(path) => write!(
-                f,
-                "{} is not a folder. Move it away and put the folder back with the record in it, \
-                 then re-run. Or move it away and run install.",
-                shown(path)
-            ),
-            Obstacle::Denied(path) => write!(
-                f,
-                "no permission to read {}. Give your user permission to read and write it, \
-                 and to open it if it is a folder, then re-run.",
-                shown(path)
-            ),
-            Obstacle::Failed { path, message } => write!(
-                f,
-                "{}: {message}. Fix that path so that it leads to the record, then re-run.",
-                shown(path)
-            ),
-        }?;
-        f.write_str(" Without the old record, rules you left out on purpose come back.")
-    }
 }

@@ -1135,3 +1135,40 @@ fn an_app_without_a_record_is_not_a_language() {
     let checked = fx.cmd("check", &[]).output().unwrap();
     assert!(status_line_says_not_installed(&checked), "{checked:?}");
 }
+
+#[test]
+fn a_project_dir_that_is_not_a_folder_is_not_to_be_moved_away() {
+    let fx = Fixture::new();
+    write(&fx.at("notes.txt"), "mine\n");
+    link("gone", &fx.at("broken"));
+    link("notes.txt", &fx.at("alias"));
+    let not_a_folder = |path: &str| format!("{} is not a folder", fx.at(path));
+    for (dir, cause) in [
+        ("notes.txt", not_a_folder("notes.txt")),
+        ("notes.txt/project", not_a_folder("notes.txt")),
+        ("alias", not_a_folder("alias")),
+        (
+            "broken",
+            format!(
+                "{} is a broken symbolic link to gone, and the folder {} is missing",
+                fx.at("broken"),
+                fx.at("gone")
+            ),
+        ),
+    ] {
+        for (sub, args) in CALLS {
+            let before = tree(fx.tmp.path());
+            atelier()
+                .args(["code-style", sub, "--plugin-root", &fx.plugin_root()])
+                .args(["--project-dir", &fx.at(dir)])
+                .args(*args)
+                .assert()
+                .code(2)
+                .stdout(predicate::str::is_empty())
+                .stderr(format!(
+                    "Error: cannot read the install record: {cause}. Check that --project-dir is the folder of the project, then re-run.\n"
+                ));
+            assert_eq!(tree(fx.tmp.path()), before, "{dir}: {sub} {args:?}");
+        }
+    }
+}
