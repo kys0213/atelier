@@ -239,6 +239,10 @@ impl RuleTreeFs for MemFs {
         Ok(self.is_dir(path))
     }
 
+    fn link_target(&self, _path: &str) -> Option<String> {
+        None
+    }
+
     fn is_dir(&self, path: &str) -> bool {
         let prefix = format!("{path}/");
         self.files.borrow().keys().any(|k| k.starts_with(&prefix))
@@ -277,7 +281,7 @@ impl RuleTreeFs for MemFs {
         Ok(DirEntries {
             files: files.into_iter().collect(),
             dirs: dirs.into_iter().collect(),
-            broken_links: Vec::new(),
+            others: Vec::new(),
         })
     }
 

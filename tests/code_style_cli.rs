@@ -63,7 +63,8 @@ impl Fixture {
 
     fn cmd(&self, sub: &str, langs: &[&str]) -> Command {
         let mut cmd = atelier();
-        cmd.args(["code-style", sub, "--plugin-root", &self.plugin_root()])
+        cmd.timeout(std::time::Duration::from_secs(20))
+            .args(["code-style", sub, "--plugin-root", &self.plugin_root()])
             .args(["--project-dir", &self.project_dir()]);
         for lang in langs {
             cmd.args(["--lang", lang]);
@@ -550,8 +551,10 @@ fn tree(dir: &Path) -> Vec<(std::path::PathBuf, std::time::SystemTime, Vec<u8>)>
         } else if kind.is_dir() {
             found.extend(tree(&path));
             Vec::new()
-        } else {
+        } else if kind.is_file() {
             std::fs::read(&path).unwrap()
+        } else {
+            b"neither a file nor a folder".to_vec()
         };
         found.push((path, meta.modified().unwrap(), content));
     }
@@ -720,6 +723,7 @@ fn a_folder_without_permission_stops_every_command() {
         let is_root = std::fs::symlink_metadata(&record).is_ok();
         set_mode(&folder, 0o755);
         if is_root {
+            eprintln!("skipped: permissions do not stop root");
             return;
         }
         let without_permission = |run: &mut dyn FnMut()| {
@@ -993,6 +997,7 @@ fn giving_the_permission_the_error_asks_for_makes_the_commands_work_again() {
         let checked = fx.cmd("check", &[]).output().unwrap();
         set_mode(&denied, mode);
         if is_root {
+            eprintln!("skipped: permissions do not stop root");
             return;
         }
         assert_eq!(checked.status.code(), Some(2), "{denied}");
@@ -1081,6 +1086,14 @@ fn with_two_languages() -> Fixture {
     fx
 }
 
+fn pipe(path: &str) {
+    let made = std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(made.success());
+}
+
 fn swap_for_link(fx: &Fixture, path: &str, target: &str) {
     std::fs::rename(path, fx.at("kept")).unwrap();
     link(target, path);
@@ -1141,7 +1154,77 @@ const BROKEN: &[(&str, &str, Change)] = &[
             &fx.at("outside/other.md"),
         )
     }),
+    (
+        "the folder is a link to itself",
+        "following it fails",
+        |fx| swap_for_link(fx, &go_folder(fx), "go"),
+    ),
+    ("a folder", "is a folder, not a file", |fx| {
+        let copy = fx.copy("go", "go-errors.md");
+        std::fs::rename(&copy, fx.at("kept")).unwrap();
+        write(&format!("{copy}/inside.md"), "mine\n");
+    }),
+    ("a link to a folder", "is a folder, not a file", |fx| {
+        swap_for_link(fx, &fx.copy("go", "go-errors.md"), &fx.at("outside"))
+    }),
+    ("a link to itself", "following it fails", |fx| {
+        swap_for_link(fx, &fx.copy("go", "go-errors.md"), "go-errors.md")
+    }),
+    ("a link to a device", "is not a regular file", |fx| {
+        swap_for_link(fx, &fx.copy("go", "go-errors.md"), "/dev/null")
+    }),
+    ("a link through a file", "is not a folder", |fx| {
+        swap_for_link(
+            fx,
+            &fx.copy("go", "go-errors.md"),
+            &fx.at("outside/other.md/x.md"),
+        )
+    }),
+    ("a link with a long name", "following it fails", |fx| {
+        swap_for_link(fx, &fx.copy("go", "go-errors.md"), &"x".repeat(300))
+    }),
+    ("a pipe", "is not a regular file", |fx| {
+        let copy = fx.copy("go", "go-errors.md");
+        std::fs::rename(&copy, fx.at("kept")).unwrap();
+        pipe(&copy);
+    }),
+    ("a link to a pipe", "is not a regular file", |fx| {
+        pipe(&fx.at("outside/pipe"));
+        swap_for_link(fx, &fx.copy("go", "go-errors.md"), &fx.at("outside/pipe"));
+    }),
 ];
+
+/// Each way permissions hide a rule of `go`: how to set it up, and what is
+/// denied with which mode.
+const DENIED: &[(Change, &str, u32)] = &[
+    (|_| {}, "project/.claude/rules/atelier/code-style/go", 0o400),
+    (|_| {}, "project/.claude/rules/atelier/code-style/go", 0o000),
+    (|_| {}, "project/.claude/rules/atelier/code-style/go", 0o300),
+    (
+        |_| {},
+        "project/.claude/rules/atelier/code-style/go/go-errors.md",
+        0o000,
+    ),
+    (
+        |fx| {
+            let copy = fx.copy("go", "go-errors.md");
+            put_kept_behind(fx, &copy, &fx.at("private/x.md"));
+        },
+        "private",
+        0o000,
+    ),
+    (
+        |fx| put_kept_behind(fx, &go_folder(fx), &fx.at("private/go")),
+        "private",
+        0o000,
+    ),
+];
+
+/// Moves `path` to `target` and leaves a link in its place.
+fn put_kept_behind(fx: &Fixture, path: &str, target: &str) {
+    swap_for_link(fx, path, target);
+    put_kept_at(fx, target);
+}
 
 #[test]
 fn a_rule_that_cannot_be_read_stops_every_command_that_needs_it() {
@@ -1543,4 +1626,222 @@ fn a_project_dir_that_is_not_a_folder_is_not_to_be_moved_away() {
             assert_eq!(tree(fx.tmp.path()), before, "{dir}: {sub} {args:?}");
         }
     }
+}
+
+#[test]
+fn a_rule_that_permissions_hide_stops_every_command_that_needs_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut wrong = Vec::new();
+    for (prepare, denied, mode) in DENIED {
+        let fx = with_two_languages();
+        prepare(&fx);
+        let path = fx.at(denied);
+        let usual = std::fs::metadata(&path).unwrap().permissions();
+        let deny = || {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(*mode)).unwrap();
+        };
+        let allow = || std::fs::set_permissions(&path, usual.clone()).unwrap();
+        deny();
+        let is_root = std::fs::read(fx.copy("go", "go-errors.md")).is_ok()
+            && std::fs::File::open(&path).is_ok();
+        allow();
+        if is_root {
+            eprintln!("skipped: permissions do not stop root");
+            return;
+        }
+        let around = |run: &mut dyn FnMut()| {
+            deny();
+            run();
+            allow();
+        };
+        let reason = format!("no permission to read {path}");
+        for call in commands_that_went_on(&fx, GO_CALLS, &reason, around) {
+            wrong.push(format!("{denied} {mode:o}: {call}"));
+        }
+
+        around(&mut || {
+            let stopped = fx.cmd("check", &[]).assert().code(2);
+            let stderr = String::from_utf8(stopped.get_output().stderr.clone()).unwrap();
+            let advice =
+                "Give your user permission to read and write it, and to open it if it is a folder";
+            assert!(stderr.contains(advice), "{denied}: {stderr}");
+            assert!(!stderr.contains("old record"), "{denied}: {stderr}");
+            if path == go_folder(&fx) {
+                let whole = format!("cannot read the rules of go: {reason}");
+                assert!(stderr.contains(&whole), "{denied}: {stderr}");
+            }
+        });
+        assert_works_and_leaves_the_rule_out(&fx);
+        fx.cmd("check", &[])
+            .assert()
+            .stdout(predicate::str::contains("go/go-errors.md=OK"));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+fn place_of(fx: &Fixture, state: &str) -> String {
+    if state.starts_with("the folder") {
+        go_folder(fx)
+    } else {
+        fx.copy("go", "go-errors.md")
+    }
+}
+
+#[test]
+fn removing_what_the_rule_error_names_always_works() {
+    for (state, _, make) in BROKEN {
+        let blocked = || {
+            let fx = with_two_languages();
+            make(&fx);
+            let stopped = fx.cmd("check", &[]).assert().code(2);
+            let stderr = String::from_utf8(stopped.get_output().stderr.clone()).unwrap();
+            (fx, stderr)
+        };
+        let is_link = |path: &str| std::fs::symlink_metadata(path).unwrap().is_symlink();
+
+        let (fx, stderr) = blocked();
+        let place = place_of(&fx, state);
+        assert!(
+            stderr.contains(&format!(": {place} is ")),
+            "{state}: {stderr}"
+        );
+        assert_eq!(stderr.lines().count(), 1, "{state}: {stderr}");
+        assert!(!stderr.contains("record in it"), "{state}: {stderr}");
+        if is_link(&place) {
+            assert!(
+                stderr.contains("ix the link, then re-run."),
+                "{state}: {stderr}"
+            );
+            assert!(
+                stderr.contains(" Or remove the link: "),
+                "{state}: {stderr}"
+            );
+            let target = std::fs::read_link(&place).unwrap();
+            let shown = format!("symbolic link to {}", target.display());
+            assert!(stderr.contains(&shown), "{state}: {stderr}");
+        } else {
+            assert!(
+                stderr.contains(" Move it away and put the f"),
+                "{state}: {stderr}"
+            );
+            assert!(
+                stderr.contains(" Or only move it away: "),
+                "{state}: {stderr}"
+            );
+        }
+        assert!(
+            stderr.contains("left out, and restore --rule "),
+            "{state}: {stderr}"
+        );
+
+        move_away(&fx, &place);
+        assert_works_and_leaves_the_rule_out(&fx);
+        fx.cmd("check", &[])
+            .assert()
+            .stdout(predicate::str::contains("go/go-errors.md=EXCLUDED"));
+        fx.cmd("restore", &[])
+            .args(["--rule", "go/go-errors.md"])
+            .assert()
+            .success();
+        fx.cmd("check", &[])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("go/go-errors.md=OK"));
+
+        let (fx, _) = blocked();
+        move_away(&fx, &place_of(&fx, state));
+        put_kept_at(&fx, &place_of(&fx, state));
+        assert_works_and_leaves_the_rule_out(&fx);
+        fx.cmd("check", &[])
+            .assert()
+            .stdout(predicate::str::contains("go/go-errors.md=OK"));
+    }
+}
+
+#[test]
+fn what_is_not_a_rule_is_passed_over_whatever_it_is() {
+    let fx = with_two_languages();
+    let calls = || {
+        for (sub, args) in [
+            ("check", &[][..]),
+            ("update", &[]),
+            ("install", &["--lang", "go"]),
+            ("restore", &["--rule", "go/go-errors.md"]),
+        ] {
+            fx.cmd(sub, &[]).args(args).assert().success();
+        }
+        let checked = fx.cmd("check", &[]).assert().success();
+        String::from_utf8(checked.get_output().stdout.clone()).unwrap()
+    };
+    let usual = calls();
+    for name in ["notes.txt", "own.md"] {
+        std::fs::create_dir(fx.copy("go", &format!("folder-{name}"))).unwrap();
+        pipe(&fx.copy("go", &format!("pipe-{name}")));
+        link("gone", &fx.copy("go", &format!("broken-{name}")));
+        let looped = format!("loop-{name}");
+        link(&looped, &fx.copy("go", &looped));
+        link("/dev/null", &fx.copy("go", &format!("device-{name}")));
+    }
+    assert_eq!(calls(), usual);
+    fx.cmd("uninstall", &["go"]).assert().success();
+    for kind in ["folder", "pipe", "broken", "loop", "device"] {
+        for name in ["notes.txt", "own.md"] {
+            let path = fx.copy("go", &format!("{kind}-{name}"));
+            assert!(std::fs::symlink_metadata(&path).is_ok(), "{path}");
+        }
+    }
+}
+
+#[test]
+fn uninstall_tells_a_link_that_works_from_one_that_does_not() {
+    for (place, target, code) in [
+        ("go", "outside/go", 0),
+        ("go", "outside/gone", 2),
+        ("go", "outside/other.md", 2),
+        ("go", "project/.claude/rules/atelier/code-style/go", 2),
+        ("go/go-errors.md", "outside/x.md", 0),
+        ("go/go-errors.md", "outside/gone.md", 2),
+        ("go/go-errors.md", "outside", 2),
+    ] {
+        for args in [&["go"][..], &["go", "rust"]] {
+            let fx = with_two_languages();
+            let path = fx.at(&format!("{INSTALL_DIR}/{place}"));
+            swap_for_link(&fx, &path, &fx.at(target));
+            if code == 0 {
+                put_kept_at(&fx, &fx.at(target));
+            }
+            let before = tree(fx.tmp.path());
+            let output = fx.cmd("uninstall", args).output().unwrap();
+            let case = format!("{place} -> {target}, {args:?}: {output:?}");
+            assert_eq!(output.status.code(), Some(code), "{case}");
+            assert_eq!(tree(fx.tmp.path()) == before, code == 2, "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_link_to_a_folder_without_permission_is_named_with_its_target() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fx = with_two_languages();
+    let target = fx.at("outside/go");
+    put_kept_behind(&fx, &go_folder(&fx), &target);
+    let set_mode = |mode| {
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set_mode(0o400);
+    let is_root = std::fs::read(fx.copy("go", "go-errors.md")).is_ok();
+    let output = fx.cmd("check", &[]).output().unwrap();
+    set_mode(0o755);
+    if is_root {
+        eprintln!("skipped: permissions do not stop root");
+        return;
+    }
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let said = format!(
+        "cannot read the rules of go: {} is a symbolic link to {target}, \
+         which your user has no permission to read. Give your user permission",
+        go_folder(&fx)
+    );
+    assert!(stderr.contains(&said), "{stderr}");
 }

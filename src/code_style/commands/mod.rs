@@ -171,8 +171,11 @@ impl<'w> Workspace<'w> {
         if !self.deps.fs.is_dir(&dir) {
             return Ok(BTreeSet::new());
         }
-        for file in self.deps.fs.list_dir(&dir)?.broken_links {
-            if self.knows(group, &file) || self.sources(group)?.contains(&file) {
+        let sources = self.sources(group)?;
+        let entries = self.deps.fs.list_dir(&dir)?;
+        let names = [entries.files, entries.dirs, entries.others].concat();
+        for file in names {
+            if self.knows(group, &file) || sources.contains(&file) {
                 self.require_readable_rule(group, &file)?;
             }
         }
@@ -202,10 +205,9 @@ impl<'w> Workspace<'w> {
         } else {
             format!(": the rules of {name} then count as new, and install brings them in")
         };
-        match obstacle.for_rules(&dir, &once_gone) {
-            Some(problem) => Err(format!("cannot read the rules of {name}: {problem}")),
-            None => Ok(()),
-        }
+        let link = self.deps.fs.link_target(&dir);
+        let problem = obstacle.for_rules(&dir, link.as_deref(), &once_gone);
+        Err(format!("cannot read the rules of {name}: {problem}"))
     }
 
     fn require_readable_rule(&self, group: &Group, file: &str) -> Result<(), String> {
@@ -221,10 +223,9 @@ impl<'w> Workspace<'w> {
         } else {
             ": the rule then counts as new, and install brings it in".to_string()
         };
-        match obstacle.for_rules(&copy, &once_gone) {
-            Some(problem) => Err(format!("cannot read the rule {rule}: {problem}")),
-            None => Ok(()),
-        }
+        let link = self.deps.fs.link_target(&copy);
+        let problem = obstacle.for_rules(&copy, link.as_deref(), &once_gone);
+        Err(format!("cannot read the rule {rule}: {problem}"))
     }
 
     fn copy_path(&self, group: &Group, file: &str) -> String {

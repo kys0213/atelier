@@ -3,6 +3,9 @@ use std::fs;
 use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 
+const GIVE_PERMISSION: &str =
+    "Give your user permission to read and write it, and to open it if it is a folder";
+
 /// Why a file or a folder cannot be read although something is in its place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Obstacle {
@@ -11,7 +14,10 @@ pub enum Obstacle {
         target: PathBuf,
         missing: Missing,
     },
-    NotAFile(PathBuf),
+    NotAFile {
+        path: PathBuf,
+        is_folder: bool,
+    },
     NotAFolder(PathBuf),
     Denied(PathBuf),
     Failed {
@@ -62,31 +68,73 @@ impl Obstacle {
         })
     }
 
-    /// What to tell about the rule or the folder of rules at `place`, where
-    /// `once_gone` is what taking the obstacle away leads to. `None` for an
-    /// obstacle that counts as a missing rule.
-    pub fn for_rules(&self, place: &str, once_gone: &str) -> Option<String> {
-        let (repair, take_away) = match self {
-            Obstacle::BrokenLink { missing, .. } => (
-                match missing {
-                    Missing::File(_) => "Put the file back there or fix the link",
-                    Missing::Folder(_) => "Put the folder back with what was in it or fix the link",
-                },
-                "Or remove the link",
-            ),
-            Obstacle::NotAFolder(path) if path == Path::new(place) => (
-                "Move it away and put the folder back with what was in it",
-                "Or only move it away",
-            ),
-            Obstacle::NotAFolder(_)
-            | Obstacle::NotAFile(_)
-            | Obstacle::Denied(_)
-            | Obstacle::Failed { .. } => return None,
+    /// What to tell about the rule or the folder of rules at `place`. `link` is
+    /// where `place` points when it is a symbolic link, and `once_gone` is what
+    /// taking `place` away leads to.
+    pub fn for_rules(&self, place: &str, link: Option<&str>, once_gone: &str) -> String {
+        if let Obstacle::BrokenLink { missing, .. } = self {
+            let repair = match missing {
+                Missing::File(_) => "Put the file back there or fix the link",
+                Missing::Folder(_) => "Put the folder back with what was in it or fix the link",
+            };
+            let cause = self.cause();
+            return format!("{cause}. {repair}, then re-run. Or remove the link{once_gone}.");
+        }
+        match link {
+            Some(target) => self.behind_link(place, target, once_gone),
+            None => self.in_place(place, once_gone),
+        }
+    }
+
+    fn behind_link(&self, place: &str, target: &str, once_gone: &str) -> String {
+        let end = match self {
+            Obstacle::NotAFile {
+                is_folder: true, ..
+            } => "which is a folder, not a file".to_string(),
+            Obstacle::NotAFile { .. } => "which is not a regular file".to_string(),
+            Obstacle::NotAFolder(path) if path == Path::new(place) => {
+                "which is not a folder".to_string()
+            }
+            Obstacle::Denied(path) if path == Path::new(place) => {
+                "which your user has no permission to read".to_string()
+            }
+            Obstacle::Failed { message, .. } => format!("and following it fails: {message}"),
+            _ => format!("and {}", self.cause()),
         };
-        let cause = self.cause();
-        Some(format!(
-            "{cause}. {repair}, then re-run. {take_away}{once_gone}."
-        ))
+        let repair = match self {
+            Obstacle::Denied(_) => format!("{GIVE_PERMISSION}, or fix the link"),
+            _ => "Fix the link".to_string(),
+        };
+        format!(
+            "{} is a symbolic link to {}, {end}. {repair}, then re-run. \
+             Or remove the link{once_gone}.",
+            escape_unprintable(place),
+            escape_unprintable(target)
+        )
+    }
+
+    fn in_place(&self, place: &str, once_gone: &str) -> String {
+        let put_back = match self {
+            Obstacle::NotAFile { .. } => "put the file back",
+            Obstacle::NotAFolder(path) if path == Path::new(place) => {
+                "put the folder back with what was in it"
+            }
+            Obstacle::Denied(_) => {
+                return format!("{}. {GIVE_PERMISSION}, then re-run.", self.cause())
+            }
+            _ => return format!("{}. Check that path, then re-run.", self.cause()),
+        };
+        let cause = match self {
+            Obstacle::NotAFile {
+                path,
+                is_folder: true,
+            } => format!("{} is a folder, not a file", shown(path)),
+            _ => self.cause(),
+        };
+        format!(
+            "{cause}. Move it away and {put_back}, then re-run. \
+             Or only move it away{once_gone}."
+        )
     }
 
     fn cause(&self) -> String {
@@ -107,7 +155,7 @@ impl Obstacle {
                     shown(path)
                 )
             }
-            Obstacle::NotAFile(path) => format!("{} is not a regular file", shown(path)),
+            Obstacle::NotAFile { path, .. } => format!("{} is not a regular file", shown(path)),
             Obstacle::NotAFolder(path) => format!("{} is not a folder", shown(path)),
             Obstacle::Denied(path) => format!("no permission to read {}", shown(path)),
             Obstacle::Failed { path, message } => format!("{}: {message}", shown(path)),
@@ -121,7 +169,7 @@ impl Obstacle {
                 "{}. Check that --project-dir is the folder of the project, then re-run.",
                 self.cause()
             )),
-            Obstacle::NotAFile(_) | Obstacle::Denied(_) | Obstacle::Failed { .. } => None,
+            Obstacle::NotAFile { .. } | Obstacle::Denied(_) | Obstacle::Failed { .. } => None,
         }
     }
 
@@ -141,7 +189,7 @@ impl Obstacle {
                 "Put the folder back with the record in it or fix the link, then re-run. \
                  Or remove the link and run install."
             }
-            Obstacle::NotAFile(_) => {
+            Obstacle::NotAFile { .. } => {
                 "Move it away and put the record back, then re-run. \
                  Or move it away and run install."
             }
@@ -149,10 +197,7 @@ impl Obstacle {
                 "Move it away and put the folder back with the record in it, then re-run. \
                  Or move it away and run install."
             }
-            Obstacle::Denied(_) => {
-                "Give your user permission to read and write it, \
-                 and to open it if it is a folder, then re-run."
-            }
+            Obstacle::Denied(_) => &format!("{GIVE_PERMISSION}, then re-run."),
             Obstacle::Failed { .. } => "Fix that path so that it leads to the record, then re-run.",
         };
         let cause = self.cause();
