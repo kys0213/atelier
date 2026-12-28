@@ -18,7 +18,7 @@ script, hook, 자동화, 스킬이 `atelier` 를 불러요. 무엇이 고정이�
    | `git reviews`, `git setup guard` 의 출력 | `camelCase` |
 
 4. **읽는 쪽은 모르는 필드를 무시해요** — `atelier` 가 출력하는 모든 JSON 에 해당해요. 새 버전이 필드를 더할 수 있어요. 모르는 필드가 있다고 실패하면 업데이트한 것만으로 멈춰요. 모르는 **값**을 어떻게 다루는지는 그 JSON 의 spec 이 정해요. `check due` 는 [점검](check.md#due-의-json)에 있어요.
-5. **쓰는 쪽은 모르는 필드를 보존해요** — `atelier` 가 읽고 다시 쓰는 파일의 규칙이에요. `~/.atelier` 의 설정, 설치 기록, 처리 기록과 Claude Code 의 `settings.json` 에서 모르는 필드를 지우지 않아요. 더 새 버전이나 사용자가 쓴 것일 수 있어요.
+5. **쓰는 쪽은 모르는 필드를 보존해요** — `atelier` 가 읽고 다시 쓰는 파일의 규칙이에요. `~/.atelier` 의 설정, 설치 기록, 처리 기록, `code-style` 의 `installed.json`, Claude Code 의 `settings.json` 에서 모르는 필드를 지우지 않아요. 더 새 버전이나 사용자가 쓴 것일 수 있어요.
 
 4번과 5번은 다른 일이에요. 4번은 출력을 받는 프로그램이 그 필드를 건너뛰어도 된다는 뜻이고, 5번은 `atelier` 가 파일에서 그 필드를 지우면 안 된다는 뜻이에요.
 
