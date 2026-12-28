@@ -1077,12 +1077,11 @@ fn a_repo_without_a_baseline_gets_it_from_a_later_install() {
         &["check baseline intake"],
     );
     assert_says(&apply(&world, &[], None), 1, &["check baseline intake"]);
-    let marks = "지금 있는 이슈를 확인한 것으로 표시";
-    assert_says(&shown(&world, &[], None), 0, &[marks]);
+    assert_says(&shown(&world, &[], None), 0, &[MARKS]);
 
     *world.ends.borrow_mut() = Box::new(|_, _| exited(0));
     world.changes();
-    assert_says(&apply(&world, &[], None), 0, &[marks]);
+    assert_says(&apply(&world, &[], None), 0, &[MARKS]);
     assert_eq!(world.changes(), ["baseline intake"]);
     assert!(world.automations.borrow()[0].prompt.starts_with('x'));
     assert_says(&apply(&world, &[], None), 0, &["바꿀 것이 없습니다"]);
@@ -1093,7 +1092,7 @@ fn a_repo_without_a_baseline_gets_it_from_a_later_install() {
         ledger["scopes"]["new.issue"][REPO]["memo"] = memo;
         world.write("state/intake.json", ledger);
         world.changes();
-        assert_says(&apply(&world, &[], None), 0, &[marks]);
+        assert_says(&apply(&world, &[], None), 0, &[MARKS]);
         assert_eq!(world.changes(), ["baseline intake"]);
     }
 }
@@ -1279,6 +1278,24 @@ fn a_refused_start_is_tried_again() {
     world.recover();
     assert_says(&apply(&world, &[], None), 0, &[]);
     assert_eq!(enabled(&world), on([true, true]));
+}
+
+#[test]
+fn issues_that_were_marked_before_are_not_told_as_marked_again() {
+    let world = World::new();
+    assert_says(&shown(&world, &[REPO], None), 0, &[MARKS]);
+    world.fail_on("on auto-1", Fault::Refused);
+    assert_says(&apply(&world, &[REPO], None), 1, &[MARKS]);
+    world.recover();
+    let plan = shown(&world, &[], None);
+    assert_says(&plan, 0, &["atelier/intake: 시험한 뒤에 켬"]);
+    assert_says(&shown(&world, &[OTHER], None), 0, &[MARKS]);
+    world.changes();
+    let said = apply(&world, &[], None);
+    assert_says(&said, 0, &["시험하고 켰습니다"]);
+    assert!(!said.out.contains(MARKS), "{}", said.out);
+    let changes = ["baseline intake", "run intake", "on auto-1"];
+    assert_eq!(world.changes(), changes);
 }
 
 #[test]

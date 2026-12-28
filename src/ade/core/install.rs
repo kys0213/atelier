@@ -49,6 +49,7 @@ pub struct JobPlan<'a> {
     pub blocked: Option<Blocked>,
     other_bot: bool,
     reads_issues: bool,
+    lacks_baseline: bool,
     /// Marks the issues of repos without a baseline for an automation that is
     /// not turned on here, which would mark them too.
     baseline: bool,
@@ -240,6 +241,7 @@ impl<'a> JobPlan<'a> {
             Err(error) => Some(Blocked::GitHub(error.clone())),
             Ok(_) => None,
         };
+        let lacks_baseline = facts.lacks_baseline(job, settings);
         JobPlan {
             job,
             bot: bot.filter(|_| needs_bot),
@@ -250,7 +252,8 @@ impl<'a> JobPlan<'a> {
             baseline: reads_issues
                 && !needs_bot
                 && !matches!(install, Install::Gone(_))
-                && facts.lacks_baseline(job, settings),
+                && lacks_baseline,
+            lacks_baseline,
             install,
             copies: copies(job, &facts.record, &facts.automations),
         }
@@ -270,9 +273,10 @@ impl<'a> JobPlan<'a> {
         matches!(&self.install, Install::Continue(found) if found.next == Next::Try)
     }
 
-    /// Whether issues that are there now are marked as seen.
+    /// Whether issues that are there now are marked as seen. A baseline is also
+    /// taken when every repo has one, and then marks none.
     pub fn marks_issues(&self) -> bool {
-        self.baseline || self.arms() && self.reads_issues
+        self.lacks_baseline && (self.baseline || self.arms() && self.reads_issues)
     }
 
     pub fn has_changes(&self) -> bool {
@@ -284,7 +288,7 @@ impl<'a> JobPlan<'a> {
             }
             Install::Gone(_) | Install::Stop(_) => false,
         };
-        found || self.arms() || self.tries() || self.marks_issues()
+        found || self.arms() || self.tries() || self.baseline
     }
 
     pub fn standing(&self) -> JobReport {
@@ -302,11 +306,11 @@ impl<'a> JobPlan<'a> {
                 }
                 match found.next {
                     Next::LeaveOff => events.push(Event::LeftOff),
+                    Next::LeaveTold => events.push(Event::LeftTold),
                     Next::LeaveCut => events.push(Event::LeftCut(found.automation.id.clone())),
                     Next::Hold(Hold::TextEdited) => events.push(Event::HeldForText),
                     Next::Hold(Hold::OtherBot) if !self.undecided => {
                         events.push(Event::OtherBot { held: true });
-                    Next::LeaveTold => events.push(Event::LeftTold),
                     }
                     _ => {}
                 }
@@ -745,7 +749,9 @@ impl Work<'_> {
                 stdout,
                 stderr,
             } => {
-                self.tell(Event::Baselined);
+                if self.plan.marks_issues() {
+                    self.tell(Event::Baselined);
+                }
                 self.pass_on(Action::Baseline, stdout + &stderr);
                 Ok(())
             }
