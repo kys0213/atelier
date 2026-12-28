@@ -124,6 +124,10 @@ fn describe(reason: &UnverifiedReason) -> String {
             "`claude plugin list --json` 이 {}초 안에 끝나지 않았습니다",
             limit.as_secs_f32()
         ),
+        UnverifiedReason::List(ListError::TooMuchOutput(limit)) => format!(
+            "`claude plugin list --json` 의 출력이 {} MiB 를 넘어 읽기를 멈췄습니다",
+            limit / (1024 * 1024)
+        ),
         UnverifiedReason::List(ListError::Io(detail)) => {
             format!("`claude plugin list --json` 을 실행하지 못했습니다 ({detail})")
         }
