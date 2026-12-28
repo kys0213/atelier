@@ -128,6 +128,8 @@ pub struct Runs {
     /// Orca could not start the agent.
     pub failed: usize,
     pub skipped: usize,
+    /// Orca could not start the newest one. A paused bot is one of the reasons.
+    pub is_last_refused: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,15 +147,24 @@ impl Runs {
             |is_counted: fn(&Run) -> bool| runs.iter().filter(|run| is_counted(run)).count();
         let failed = count(|run| run.status == "dispatch_failed");
         let skipped = count(|run| run.status.starts_with("skipped"));
+        let last = runs.iter().max_by_key(|run| run.created_at);
         Runs {
             started: runs.len() - failed - skipped,
             failed,
             skipped,
+            is_last_refused: last.is_some_and(|run| run.status == "skipped_unavailable"),
         }
     }
 }
 
 impl JobStatus {
+    /// Whether Orca could not start the last round. An automation that is off
+    /// has no further round that could show an end of it.
+    pub fn is_refused(&self) -> bool {
+        matches!(self.state, State::Found { enabled: true, .. })
+            && matches!(&self.runs, Some(Ok(runs)) if runs.is_last_refused)
+    }
+
     /// Whether more than one automation can do the work, or one that only the
     /// user knows about does it.
     pub fn has_rivals(&self) -> bool {

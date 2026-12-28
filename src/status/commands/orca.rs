@@ -93,6 +93,7 @@ fn job(found: &JobStatus, now: u64) -> Told {
             started,
             failed,
             skipped,
+            ..
         })) => {
             let failed = match failed {
                 0 => String::new(),
@@ -107,6 +108,11 @@ fn job(found: &JobStatus, now: u64) -> Told {
             orca_error(error)
         )),
         None => {}
+    }
+    if found.is_refused() {
+        told.todo(
+            "Orca가 최근 회차를 시작하지 못했습니다. Orca에서 봇이 멈춰 있는지, 실행 기록의 이유가 무엇인지 보세요. 고치면 다음 회차 뒤에 이 할 일이 사라집니다",
+        );
     }
     for check in &found.failing.checks {
         told.todo(format!(

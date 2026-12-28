@@ -142,7 +142,7 @@ fn map(value: Value) -> Map<String, Value> {
 
 fn run() -> Value {
     json!({"automationId": "auto-1", "status": "skipped_precheck", "trigger": "schedule",
-           "scheduledFor": 5, "startedAt": 7, "precheckResult": {"exitCode": 1}})
+           "scheduledFor": 5, "createdAt": 6, "startedAt": 7, "precheckResult": {"exitCode": 1}})
 }
 
 fn without(mut value: Value, pointer: &str) -> Value {
@@ -297,12 +297,11 @@ fn the_automations_are_read_as_they_are_stored() {
 #[test]
 fn the_last_runs_of_one_automation_are_read() {
     isolated("the_last_runs_of_one_automation_are_read", &[], || {
-        let waiting = with(run(), "/startedAt", Value::Null);
-        let unstarted = without(run(), "/startedAt");
-        let fx = Fixture::answering(json!({"runs": [run(), waiting, unstarted]}));
-        let expected = [Some(7), None, None].map(|started_at| Run {
+        let later = with(run(), "/createdAt", json!(9));
+        let fx = Fixture::answering(json!({"runs": [run(), later]}));
+        let expected = [6, 9].map(|created_at| Run {
             status: "skipped_precheck".to_string(),
-            started_at,
+            created_at,
         });
         assert_eq!(fx.orca().runs("auto-1"), Ok(expected.to_vec()));
         assert_eq!(
@@ -497,8 +496,10 @@ fn a_needed_field_is_never_filled_in() {
             let wrong = with(automation(), field, json!(3));
             cases.push((automations, automation_list(wrong)));
         }
-        cases.push((runs, json!({"runs": [without(run(), "/status")]})));
-        let text = with(run(), "/startedAt", json!("2026-12-28T00:00:00Z"));
+        for field in ["/status", "/createdAt"] {
+            cases.push((runs, json!({"runs": [without(run(), field)]})));
+        }
+        let text = with(run(), "/createdAt", json!("2026-12-28T00:00:00Z"));
         cases.push((runs, json!({"runs": [text]})));
         for (call, result) in cases {
             let shown = result.to_string();

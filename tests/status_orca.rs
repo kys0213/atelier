@@ -32,7 +32,7 @@ fn shown(world: &World) -> String {
 fn run(status: &str) -> Run {
     Run {
         status: status.to_string(),
-        started_at: None,
+        created_at: 1,
     }
 }
 
@@ -127,6 +127,44 @@ fn a_run_whose_agent_did_not_start_is_counted_apart() {
     ];
     *world.runs.borrow_mut() = statuses.map(run).to_vec();
     assert_shows(&world, &["실행 4회, 시작 실패 2회, 건너뜀 1회"]);
+}
+
+#[test]
+fn a_last_round_that_orca_could_not_start_is_told() {
+    let runs = |statuses: &[(&str, u64)]| {
+        let runs = statuses.iter().map(|(status, created_at)| Run {
+            created_at: *created_at,
+            ..run(status)
+        });
+        runs.collect::<Vec<_>>()
+    };
+    let refused = "skipped_unavailable";
+    for (statuses, todo) in [
+        (&[(refused, 3)][..], true),
+        (&[(refused, 3), ("completed", 2)], true),
+        (&[("completed", 2), (refused, 3)], true),
+        (&[(refused, 3), ("skipped_precheck", 4)], false),
+        (&[("skipped_precheck", 4), (refused, 3)], false),
+        (&[("completed", 4), (refused, 3)], false),
+        (&[("skipped_missed", 4), (refused, 3)], false),
+        (&[], false),
+    ] {
+        let world = healthy();
+        *world.runs.borrow_mut() = runs(statuses);
+        let shown = assert_shows(&world, &["atelier/intake: 켜짐", "atelier/health: 켜짐"]);
+        let told = shown.matches("할 일: Orca가 최근 회차를 시작하지 못했습니다");
+        assert_eq!(told.count(), if todo { 2 } else { 0 }, "{shown}");
+        assert_eq!(shown.contains("봇이 멈춰 있는지"), todo, "{shown}");
+        assert_eq!(shown.contains("할 일 없음"), !todo, "{shown}");
+    }
+
+    let world = healthy();
+    *world.runs.borrow_mut() = runs(&[(refused, 3)]);
+    for job in Job::ALL {
+        world.change(job, |automation| automation.enabled = false);
+    }
+    let shown = assert_shows(&world, &["건너뜀 1회", "할 일 없음"]);
+    assert!(!shown.contains("봇이 멈춰"), "{shown}");
 }
 
 #[test]
