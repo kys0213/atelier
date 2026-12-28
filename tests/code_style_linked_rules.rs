@@ -153,7 +153,11 @@ const SELECTIONS: [(&str, Option<&str>); 5] = [
 /// The command in `stderr` that installs what stays.
 fn install_of_the_rest(stderr: &[u8]) -> Option<&str> {
     let (_, rest) = text(stderr).split_once("remove that link and run ")?;
-    Some(rest.split_once(" here. ").unwrap().0)
+    Some(
+        rest.split_once(" here, which brings back any rule you left out. ")
+            .unwrap()
+            .0,
+    )
 }
 
 #[test]
@@ -171,7 +175,7 @@ fn uninstall_stops_when_a_parent_folder_leads_out_of_the_project() {
 
             let keep = install.map_or(String::new(), |install| {
                 format!(
-                    "To leave out only what you named, remove that link and run {install} here. "
+                    "To leave out only what you named, remove that link and run {install} here, which brings back any rule you left out. "
                 )
             });
             let expected = format!(

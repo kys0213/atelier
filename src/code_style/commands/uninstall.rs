@@ -145,7 +145,10 @@ fn require_rules_in_project(
     };
     let keep = match install_of_the_rest {
         Some(install) => {
-            format!("To leave out only what you named, remove that link and run {install} here. ")
+            format!(
+                "To leave out only what you named, remove that link and run {install} here, \
+                 which brings back any rule you left out. "
+            )
         }
         None => String::new(),
     };
