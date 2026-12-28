@@ -60,7 +60,8 @@ pub enum Commands {
         sub: Option<String>,
         /// positional args for the subcommand
         args: Vec<String>,
-        #[arg(long)]
+        /// register: seconds the hook may run
+        #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
         timeout: Option<i64>,
         /// register: what Claude Code does when the hook fails or times out
         #[arg(long = "on-failure", value_enum)]
@@ -271,6 +272,10 @@ pub fn run(cli: Cli) -> i32 {
                 eprintln!("Usage: atelier git hook <register|unregister|list> [args...]");
                 return 1;
             };
+            if let Err(refusal) = action.refuse_options(timeout, on_failure) {
+                eprintln!("Error: {refusal}");
+                return 2;
+            }
             if let Err(refusal) = action.refuse_extra(&args) {
                 return output::<()>(CmdResult::Err(refusal));
             }

@@ -92,7 +92,13 @@ atelier git hook list [hookType] [--project-dir=<p>]
 > - `list` 의 `[hookType]` 이 비었음. 모두 보려면 인자를 뺀다.
 > - 위에 적은 것보다 인자가 많음.
 >
-> 빈 `<command>` 로 등록된 옛 hook 은 `unregister` 로 지울 수 없다. 편집기로 지운다.
+> 틀린 옵션도 settings.json 을 읽기 전에 거절하지만 exit 2 다. stdout 은 빈다.
+> - `register` 의 `--timeout` 이 1 이상의 정수가 아님.
+> - `register` 의 옵션인 `--timeout`·`--on-failure` 를 `unregister` 나 `list` 에 줌.
+>
+> `<hookType>` 이나 `<command>` 가 빈 채로 등록된 옛 hook 은 `unregister` 로 지울 수 없다. 편집기로 `<project-dir>/.claude/settings.json` 을 열어, `hooks` 에서 이름이 빈 종류나 `command` 가 빈 항목을 지운다.
+>
+> 이미 0 이하의 `timeout` 이 든 hook 은 `atelier git setup guard --project-dir . --scope user --existing-only --dry-run` 으로 찾는다. 아무것도 바꾸지 않고, 개인 설정과 그 프로젝트의 `PreToolUse`·`PermissionRequest` 에서 찾은 것을 stdout 의 `invalidTimeouts` 와 stderr 의 `경고:` 로 알린다(다른 종류의 hook 은 보지 않는다). 편집기로 그 `timeout` 을 지우거나 1 이상으로 바꾼다.
 >
 > `--on-failure` 는 준 때만 `onFailure` 로 기록한다. hook 이 실패하거나 시간을 넘겼을 때 Claude Code 가 할 일이고, 2.1.295 부터 적용된다.
 > command 에 따옴표나 `$` 가 있으면 `"$(cat <<'EOF' … EOF)"` 형태의 heredoc 으로 넘긴다.
