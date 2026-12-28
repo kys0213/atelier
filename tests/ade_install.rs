@@ -397,6 +397,53 @@ fn without_a_usable_bot_there_is_something_to_do_first() {
 }
 
 #[test]
+fn a_paused_bot_gets_the_automations_and_is_told_until_it_goes_on() {
+    let paused = "봇이 멈춰 있어 자동화가 돌지 않습니다";
+    let pause = |world: &World, is: bool| world.bots.borrow_mut()[0].paused = is;
+    let world = World::new();
+    pause(&world, true);
+    assert_says(&shown(&world, &[REPO], None), 0, &["할 일:", paused]);
+    for told in ["시험하고 켰습니다", "atelier/health: 켜짐"] {
+        let said = apply(&world, &[REPO], None);
+        assert_says(&said, 1, &["할 일:", paused, "assistant (ID bot-1)", told]);
+        assert_eq!(said.out.matches(paused).count(), 2, "{}", said.out);
+        assert!(!said.out.contains("다시 실행하세요"), "{}", said.out);
+        assert_eq!(enabled(&world), on([true, true]));
+    }
+    let before = state(&world);
+    world.changes();
+    assert_says(&apply(&world, &[], None), 1, &[paused]);
+    assert_eq!((world.changes(), state(&world)), (vec![], before));
+
+    // One that the user turned off does not wait for the bot.
+    world.change(INTAKE, |a| a.enabled = false);
+    let said = apply(&world, &[], None);
+    assert_eq!(said.out.matches(paused).count(), 1, "{}", said.out);
+
+    pause(&world, false);
+    let said = apply(&world, &[], None);
+    assert_says(&said, 0, &[]);
+    assert!(!said.out.contains(paused), "{}", said.out);
+}
+
+#[test]
+fn only_the_bot_of_the_automation_counts_as_paused() {
+    let paused = "봇이 멈춰 있어";
+    let world = ready();
+    let mut other = bot(2, "a\u{1b}[2J");
+    other.paused = true;
+    world.bots.borrow_mut().push(other);
+    let said = apply(&world, &[], None);
+    assert_says(&said, 0, &[]);
+    assert!(!said.out.contains(paused), "{}", said.out);
+
+    world.change(HEALTH, |a| a.bot.as_mut().unwrap().id = "bot-2".to_string());
+    let said = apply(&world, &[], None);
+    assert_says(&said, 1, &["할 일:", paused, "a\\u{1b}[2J (ID bot-2)"]);
+    assert_eq!(said.out.matches(paused).count(), 1, "{}", said.out);
+}
+
+#[test]
 fn a_repo_is_added_and_never_removed() {
     let world = ready();
     let said = apply(&world, &["example-org/other", "Example-Org/App"], None);

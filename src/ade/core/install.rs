@@ -54,6 +54,7 @@ pub struct JobPlan<'a> {
     /// not turned on here, which would mark them too.
     baseline: bool,
     copies: Vec<&'a Automation>,
+    paused_bot: Option<&'a Bot>,
 }
 
 /// Why no plan could be made from the choices.
@@ -85,6 +86,19 @@ fn needs_bot(install: &Install) -> bool {
         }
         Install::Gone(_) | Install::Stop(_) => false,
     }
+}
+
+/// The bot of an automation that the user did not turn off, if it is paused.
+fn paused_bot<'a>(facts: &'a Facts, install: &Install, chosen: Option<&Bot>) -> Option<&'a Bot> {
+    let id = match install {
+        Install::Create => &chosen?.id,
+        Install::Continue(found) if !matches!(found.next, Next::LeaveOff | Next::LeaveTold) => {
+            &found.automation.bot.as_ref()?.id
+        }
+        Install::Continue(_) | Install::Gone(_) | Install::Stop(_) => return None,
+    };
+    let mut paused = facts.bots.iter().filter(|bot| bot.paused);
+    paused.find(|bot| bot.id == *id)
 }
 
 impl Facts {
@@ -254,6 +268,7 @@ impl<'a> JobPlan<'a> {
                 && !matches!(install, Install::Gone(_))
                 && lacks_baseline,
             lacks_baseline,
+            paused_bot: paused_bot(facts, &install, bot),
             install,
             copies: copies(job, &facts.record, &facts.automations),
         }
@@ -320,6 +335,7 @@ impl<'a> JobPlan<'a> {
             }
         }
         events.extend(self.blocked.clone().map(Event::Blocked));
+        events.extend(self.paused_bot.cloned().map(Event::BotPaused));
         events.extend(self.copies.iter().map(|copy| Event::Copy {
             id: copy.id.clone(),
             name: copy.name.clone(),

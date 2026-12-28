@@ -377,6 +377,11 @@ fn event(event: &Event, report: &JobReport) -> String {
         Event::OtherBot { held: false } => {
             "등록된 봇이 --bot과 다릅니다. 봇은 바꾸지 않았으니 Orca에서 바꾸세요".to_string()
         }
+        Event::BotPaused(bot) => format!(
+            "봇이 멈춰 있어 자동화가 돌지 않습니다. Orca에서 이 봇을 다시 시작하세요: {} (ID {})",
+            escape_unprintable(&bot.name),
+            escape_unprintable(&bot.id)
+        ),
         Event::Copy { id, name, enabled } => copy(id, name, *enabled),
         Event::CreateRefused { reason, bot } => {
             let next = if bot.contains(is_unprintable) {

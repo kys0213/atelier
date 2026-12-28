@@ -2,7 +2,7 @@ use super::outside::{Action, End};
 use super::plan::Stop;
 use crate::config::core::key::Job;
 use crate::sources::gh::GhError;
-use crate::sources::orca::{OrcaError, Refusal};
+use crate::sources::orca::{Bot, OrcaError, Refusal};
 
 /// What became of the automation of a job.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +68,8 @@ pub enum Event {
     OtherBot {
         held: bool,
     },
+    /// The bot that it belongs to runs nothing now.
+    BotPaused(Bot),
     /// The user made another one with the mark.
     Copy {
         id: String,
@@ -137,6 +139,7 @@ impl Event {
             | Event::TextUnexplained(_)
             | Event::LeftUntried
             | Event::OtherBot { .. }
+            | Event::BotPaused(_)
             | Event::Copy { enabled: true, .. }
             | Event::CreateRefused { .. } => Kind::Todo,
             Event::NotCreated(_)
@@ -178,6 +181,6 @@ impl JobReport {
     /// Whether another install would do more.
     pub fn is_to_repeat(&self) -> bool {
         let mut left = self.events.iter().filter(|event| !event.is_finished());
-        left.any(|event| !event.leaves_to_user())
+        left.any(|event| !event.leaves_to_user() && !matches!(event, Event::BotPaused(_)))
     }
 }
