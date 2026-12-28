@@ -2,8 +2,9 @@ use super::output::Output;
 use crate::check::core::engine::Exit;
 use crate::check::core::wake::{Alarm, Raised};
 use crate::config::core::key::Job;
-use crate::shared::clock::SystemClock;
+use crate::shared::clock::Clock;
 use crate::shared::store::{AtelierHome, StoreError};
+use std::ffi::OsString;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// How `check run` was called.
@@ -14,18 +15,17 @@ pub struct RunCall {
 
 impl RunCall {
     /// The exit code of a run that ended with `exit`.
-    pub fn settle(&self, exit: Exit, output: &mut Output) -> Exit {
-        self.settle_by(exit, output, |output| self.decide(exit, output))
-    }
-
-    /// When `decide` panics, a failure that may wake the agent wakes it.
-    pub fn settle_by(
+    /// `home` is the value of HOME. When deciding panics, a failure that may
+    /// wake the agent wakes it.
+    pub fn settle(
         &self,
         exit: Exit,
+        home: Option<OsString>,
+        clock: &dyn Clock,
         output: &mut Output,
-        decide: impl FnOnce(&mut Output) -> Exit,
     ) -> Exit {
-        catch_unwind(AssertUnwindSafe(|| decide(output))).unwrap_or_else(|_| {
+        let decide = || self.decide(exit, home, clock, output);
+        catch_unwind(AssertUnwindSafe(decide)).unwrap_or_else(|_| {
             output.say("경고: 알린 기록을 다루다 예상하지 못한 문제로 멈췄습니다");
             self.without_record(exit)
         })
@@ -43,14 +43,20 @@ impl RunCall {
         }
     }
 
-    fn decide(&self, exit: Exit, output: &mut Output) -> Exit {
-        let Ok(home) = AtelierHome::new(std::env::var_os("HOME")) else {
+    fn decide(
+        &self,
+        exit: Exit,
+        home: Option<OsString>,
+        clock: &dyn Clock,
+        output: &mut Output,
+    ) -> Exit {
+        let Ok(home) = AtelierHome::new(home) else {
             return self.without_record(exit);
         };
         let alarm = Alarm {
             home: &home,
             job: Job::parse(&self.job),
-            clock: &SystemClock,
+            clock,
         };
         if !exit.is_failure() || exit.is_told() {
             alarm.reset().iter().for_each(|error| warn(error, output));

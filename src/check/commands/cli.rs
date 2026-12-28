@@ -36,7 +36,8 @@ enum Commands {
         /// intake or health
         job: String,
         /// On failure, exit 0 to wake the agent, at most once in 50 minutes
-        /// for the same exit code
+        /// for the same job and exit code. A later version may change the 50
+        /// minutes
         #[arg(long)]
         wake_on_failure: bool,
     },
@@ -132,7 +133,7 @@ where
         guarded(
             &mut io::stdout().lock(),
             &mut io::stderr().lock(),
-            |output| call.settle(exit, output),
+            |output| call.settle(exit, std::env::var_os("HOME"), &SystemClock, output),
         )
     });
     settled.unwrap_or(exit).code().into()

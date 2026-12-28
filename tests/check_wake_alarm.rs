@@ -51,8 +51,21 @@ fn the_same_failure_is_quiet_for_fifty_minutes() {
     }
 }
 
+struct BrokenClock;
+
+impl Clock for BrokenClock {
+    fn now(&self) -> u64 {
+        panic!("the time of the alarm")
+    }
+
+    fn instant(&self) -> Instant {
+        unreachable!("an alarm reads the time of day only")
+    }
+}
+
 #[test]
 fn a_decision_that_panics_wakes_on_a_failure_only() {
+    let folder = TempDir::new().unwrap();
     let settle = |wake_on_failure, exit| {
         let call = RunCall {
             job: "intake".to_string(),
@@ -60,14 +73,16 @@ fn a_decision_that_panics_wakes_on_a_failure_only() {
         };
         let mut stderr = Vec::new();
         let settled = guarded(&mut Vec::new(), &mut stderr, |output| {
-            call.settle_by(exit, output, |_| panic!("the record of the alarm"))
+            let home = Some(folder.path().into());
+            call.settle(exit, home, &BrokenClock, output)
         });
-        assert!(String::from_utf8(stderr).unwrap().starts_with("경고: "));
-        settled.code()
+        (settled.code(), String::from_utf8(stderr).unwrap())
     };
     for exit in [Exit::BAD_CONFIG, Exit::LEDGER, Exit::FAILED] {
-        assert_eq!(settle(true, exit), 0);
-        assert_eq!(settle(false, exit), exit.code());
+        let (code, stderr) = settle(true, exit);
+        assert_eq!(code, 0);
+        assert!(stderr.starts_with("경고: "), "{stderr}");
+        assert_eq!(settle(false, exit), (exit.code(), String::new()));
     }
-    assert_eq!(settle(true, Exit::OK), 0);
+    assert_eq!(settle(true, Exit::OK), (0, String::new()));
 }
