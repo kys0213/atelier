@@ -447,6 +447,36 @@ fn a_ledger_that_breaks_twice_is_two_failures() {
 }
 
 #[test]
+fn a_ledger_that_cannot_be_read_hides_the_other_failures_until_it_can() {
+    let mut ledger = unclaimed(3, &[NOW - 2 * HOUR]);
+    ledger["gen"] = json!(9);
+    ledger["runs"]["open"] = json!({"1": {"at": NOW - HOUR}});
+    let fx = Fixture::watching(ledger.clone());
+    let before = fx.check();
+    assert_eq!(before.len(), 2);
+    fx.write(json!({"schema": 1, "scopes": 3}));
+    assert_eq!(fx.codes(), ["ledger_unreadable"]);
+    fx.write(ledger);
+    assert_eq!(fx.check(), before);
+}
+
+#[test]
+fn a_recovery_is_remembered_while_the_ledger_cannot_be_read() {
+    let fx = Fixture::watching(unclaimed(3, &[NOW - 2 * HOUR]));
+    let (first, _) = fx.only();
+    fx.write(unclaimed(1, &[NOW - 2 * HOUR]));
+    assert!(fx.check().is_empty());
+    fx.wait(MINUTE);
+    fx.write(json!({"schema": 1, "scopes": 3}));
+    assert_eq!(fx.codes(), ["ledger_unreadable"]);
+    fx.wait(MINUTE);
+    fx.write(unclaimed(3, &[NOW - 2 * HOUR]));
+    let (second, facts) = fx.only();
+    assert_ne!(first, second);
+    assert_eq!(facts["since"], NOW);
+}
+
+#[test]
 fn work_that_nobody_takes_is_told_after_three_rounds_and_an_hour() {
     let cases = [(3, HOUR - 1, false), (2, HOUR, false), (3, HOUR, true)];
     for (rounds, age, told) in cases {

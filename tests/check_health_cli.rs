@@ -186,10 +186,11 @@ fn dead_round() -> Value {
 
 #[test]
 fn a_failure_of_a_whole_job_is_told_after_its_item_is_closed() {
-    for (code, ledger) in [
-        ("round_unfinished", dead_round().to_string()),
-        ("items_unclaimed", waiting(3).to_string()),
-        ("ledger_unreadable", "{".to_string()),
+    let past = "2023-11-14 22:13 UTC부터 ";
+    for (code, ledger, since) in [
+        ("round_unfinished", dead_round().to_string(), past),
+        ("items_unclaimed", waiting(3).to_string(), past),
+        ("ledger_unreadable", "{".to_string(), " UTC부터 "),
     ] {
         let home = with_intake(ledger);
         let start = format!("이어지는 고장: intake ({code}): ");
@@ -200,7 +201,7 @@ fn a_failure_of_a_whole_job_is_told_after_its_item_is_closed() {
             let lines: Vec<_> = lines.iter().filter(|line| line.contains("고장")).collect();
             assert_eq!(lines.len(), 1, "{code}: {}", run.stderr);
             assert!(lines[0].starts_with(&start), "{}", lines[0]);
-            assert!(lines[0].contains(" UTC부터 "), "{}", lines[0]);
+            assert!(lines[0].contains(since), "{}", lines[0]);
             assert!(lines[0].contains("`atelier check "), "{}", lines[0]);
         };
         told(0);
