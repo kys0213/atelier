@@ -143,11 +143,12 @@ fn work_forgotten_with_its_repo_is_told_once() {
         home.write_ledger(&ledger);
         home.configure(json!({"schema": 1, "repos": [OTHER]}));
 
-        let quiet = home.run(&["preview", "intake"]);
-        assert_eq!((quiet.code, quiet.stderr.as_str()), (1, ""));
+        let preview = home.run(&["preview", "intake"]);
+        assert_eq!(preview.code, 1);
         let told = home.run(&[command, "intake"]);
         assert_eq!(told.code, if command == "run" { 1 } else { 0 });
         let line = "new.issue example-org/app (대기 1건, 받아 간 뒤 완료하지 않은 건 1건)";
+        assert!(preview.stderr.contains(line), "{}", preview.stderr);
         assert!(told.stderr.contains(line), "{}", told.stderr);
         assert!(!told.stderr.contains("TITLE"));
         let again = home.run(&[command, "intake"]).stderr;
@@ -266,11 +267,18 @@ fn a_repo_with_1000_open_issues_can_be_watched() {
 #[test]
 fn a_repo_with_more_than_1000_open_issues_fails_alone_and_can_be_left_out() {
     let many = |repo| (0..1001).map(|index| issue(repo, 5000 - index)).collect();
-    let home = Home::watching(&["Example-Org/Big", APP, "example-org/big-too"]);
+    let fine = ["example-org/big-ok", "example-org/big-x"];
+    let home = Home::watching(&[
+        "Example-Org/Big",
+        APP,
+        "example-org/big.x",
+        fine[0],
+        fine[1],
+    ]);
     home.lists("example-org/big", "open", &[issue("example-org/big", 11)]);
     assert_eq!(home.code(&["run", "intake"]), 0);
     let before = home.scope("example-org/big");
-    for repo in ["example-org/big", "example-org/big-too"] {
+    for repo in ["example-org/big", "example-org/big.x"] {
         let many: Vec<_> = many(repo);
         home.lists(repo, "open", &many);
     }
@@ -306,16 +314,18 @@ fn a_repo_with_more_than_1000_open_issues_fails_alone_and_can_be_left_out() {
         let ran = shell.env("PATH", &path).output().unwrap();
         assert!(ran.status.success(), "{command}");
     };
-    for (line, repo) in told.iter().zip(["Example-Org/Big", "example-org/big-too"]) {
+    for (line, repo) in told.iter().zip(["Example-Org/Big", "example-org/big.x"]) {
         assert!(line.contains(repo) && line.contains("1,000건"), "{line}");
         assert!(line.contains("1.0에서는 지원하지 않습니다"), "{line}");
+        let (first, _) = line.split_once("atelier config set").unwrap();
+        assert!(first.contains("대기 건을 먼저 처리하세요"), "{line}");
         follow(line, 0);
     }
     let repos = || {
         let config = fs::read(home.at(".atelier/config.json")).unwrap();
         serde_json::from_slice::<Value>(&config).unwrap()["repos"].take()
     };
-    assert_eq!(repos(), json!([APP]));
+    assert_eq!(repos(), json!([APP, fine[0], fine[1]]));
     follow(told[0], 1);
     assert_eq!(repos(), Value::Null);
 }
@@ -465,7 +475,7 @@ fn what_a_newer_version_wrote_is_skipped_and_kept() {
     home.write_ledger(&ledger);
 
     let run = home.run(&["run", "intake"]);
-    assert_eq!(run.code, 1);
+    assert_eq!(run.code, 3);
     for name in ["x_future", "new.discord"] {
         let warned = |line: &str| line.starts_with("경고: ") && line.contains(name);
         assert!(run.stderr.lines().any(warned), "{}", run.stderr);
@@ -693,6 +703,87 @@ fn a_baseline_that_cannot_be_read_is_made_again_without_losing_an_item() {
             .stdout
             .contains("이미 표시되어 있습니다 (기준 번호 11)"));
         assert!(!third.stderr.contains(HIDDEN), "{}", third.stderr);
+    }
+}
+
+#[test]
+fn a_baseline_made_again_is_below_every_item() {
+    let home = Home::watching(&[APP]);
+    let listed = [issue(APP, 15), issue(APP, 14), issue(APP, 12)];
+    home.lists(APP, "open", &listed);
+    home.lists(APP, "all", &listed);
+    assert_eq!(home.code(&["run", "intake"]), 0);
+    let mut ledger = home.ledger();
+    ledger["scopes"]["new.issue"][APP]["memo"] = json!({"floor": "x"});
+    home.write_ledger(&ledger);
+    assert_eq!(home.code(&["baseline", "intake"]), 0);
+    assert_eq!(home.scope(APP)["memo"], json!({"floor": "11"}));
+    assert_eq!(home.code(&["run", "intake"]), 0);
+    assert_eq!(home.urls(APP).len(), 3);
+}
+
+#[test]
+fn a_preview_tells_what_the_next_run_forgets() {
+    let home = Home::watching(&[APP, OTHER]);
+    home.lists(APP, "open", &[issue(APP, 12), issue(APP, 11)]);
+    assert_eq!(home.code(&["run", "intake"]), 0);
+    home.configure(json!({"schema": 1, "repos": [OTHER]}));
+    let before = home.snapshot();
+    for _ in 0..2 {
+        let preview = home.run(&["preview", "intake"]);
+        assert_eq!(preview.code, 1);
+        let told = "다음 `run`이나 `baseline`이 처리 기록을 지웁니다: new.issue example-org/app (대기 2건, 받아 간 뒤 완료하지 않은 건 0건)";
+        assert!(preview.stderr.contains(told), "{}", preview.stderr);
+        assert!(!preview.stderr.contains("TITLE"));
+    }
+    let after = home.snapshot();
+    let ledger = home.ledger_path();
+    assert_eq!(after[&ledger], before[&ledger]);
+}
+
+#[test]
+fn a_misspelled_key_is_named_when_there_is_nothing_to_read() {
+    let home = Home::with_config(json!({"schema": 1, "repo": [APP]}));
+    for command in ["run", "baseline", "preview", "due"] {
+        let ended = home.run(&[command, "intake"]);
+        assert_eq!(ended.code, 3);
+        let warned = r#"경고: 모르는 항목이라 건너뜁니다: "repo""#;
+        assert!(ended.stderr.contains(warned), "{}", ended.stderr);
+        assert!(ended
+            .stderr
+            .contains("오류: 새 이슈를 볼 저장소가 없습니다"));
+    }
+}
+
+#[test]
+fn a_damaged_ledger_is_described_without_what_it_holds() {
+    let home = Home::watching(&[APP]);
+    home.lists(APP, "open", &[issue(APP, 11)]);
+    assert_eq!(home.code(&["run", "intake"]), 0);
+    let whole = home.ledger();
+    let secret = "SECRET, expected TITLE";
+    for (field, value) in [
+        ("untrusted", json!(secret)),
+        ("facts", json!([secret])),
+        ("state", json!(secret)),
+        ("first", json!(secret)),
+        ("truncated", json!([{"a": secret}])),
+        ("claimed", json!(secret)),
+    ] {
+        let mut ledger = whole.clone();
+        let items = ledger["scopes"]["new.issue"][APP]["items"].as_object_mut();
+        let (key, item) = items.unwrap().iter_mut().next().unwrap();
+        item[field] = value;
+        let key = key.clone();
+        home.write_ledger(&ledger);
+        for command in ["run", "due"] {
+            let ended = home.run(&[command, "intake"]);
+            assert_eq!(ended.code, 4, "{field}");
+            assert!(!ended.stderr.contains("SECRET"), "{}", ended.stderr);
+            assert!(!ended.stderr.contains("TITLE"), "{}", ended.stderr);
+            assert!(ended.stderr.contains(&key), "{}", ended.stderr);
+            assert!(ended.stderr.contains(", expected "), "{}", ended.stderr);
+        }
     }
 }
 

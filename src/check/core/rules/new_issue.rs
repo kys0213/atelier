@@ -1,4 +1,4 @@
-use super::{item_key, CheckRule, ScanContext, Seen};
+use super::{item_key, Age, CheckRule, ScanContext, Seen};
 use crate::check::core::engine::{Failure, Found, Scan};
 use crate::config::core::checks::Rule;
 use crate::shared::text::cut;
@@ -42,6 +42,7 @@ impl CheckRule for NewIssue {
         Ok(Scan {
             found: issues.into_iter().map(|i| self.found(unit, i)).collect(),
             memo: None,
+            tells_skipped_checks: false,
         })
     }
 
@@ -127,6 +128,14 @@ impl Shortened {
             self.fields.push(field.to_string());
         }
     }
+}
+
+pub fn age(facts: &Map<String, Value>) -> Age {
+    let created_at = facts.get("created_at").and_then(Value::as_u64);
+    (
+        created_at.unwrap_or(u64::MAX),
+        number(facts).unwrap_or(u64::MAX),
+    )
 }
 
 fn number(facts: &Map<String, Value>) -> Option<u64> {

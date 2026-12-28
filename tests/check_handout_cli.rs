@@ -111,7 +111,12 @@ fn due_prints_exactly_the_documented_form() {
       "since": {since},
       "consecutive": 2
     }}
-  ]
+  ],
+  "skipped_checks": {{
+    "total": 0,
+    "names": [],
+    "truncated": false
+  }}
 }}
 "#,
         at + 3600
@@ -126,7 +131,7 @@ fn due_without_items_is_a_success_with_empty_lists() {
     let mut due = due(&home);
     assert!(due["generated_at"].as_u64().unwrap() > PAST);
     due.as_object_mut().unwrap().shift_remove("generated_at");
-    let empty = r#"{"schema":1,"job":"intake","items":[],"in_progress":0,"lease_expired":0,"pending_remaining":0,"errors":[]}"#;
+    let empty = r#"{"schema":1,"job":"intake","items":[],"in_progress":0,"lease_expired":0,"pending_remaining":0,"errors":[],"skipped_checks":{"total":0,"names":[],"truncated":false}}"#;
     assert_eq!(due.to_string(), empty);
 }
 
@@ -515,6 +520,54 @@ fn a_repo_that_left_the_settings_keeps_its_recorded_name_until_the_next_run() {
     home.run(&["run", "intake"]);
     home.configure(json!({"schema": 1, "repos": [OTHER]}));
     assert_eq!(due(&home)["items"][0]["unit"], APP);
+}
+
+#[test]
+fn issues_found_together_come_by_age_and_number() {
+    let home = Home::watching(&[APP, OTHER]);
+    let made = |repo, number, time: &str| {
+        let mut issue = issue(repo, number);
+        issue["createdAt"] = json!(time);
+        issue
+    };
+    let same = "2026-12-27T09:30:00Z";
+    let mut listed: Vec<_> = (11..21).map(|number| made(APP, number, same)).collect();
+    listed.push(made(APP, 99, "2020-01-01T00:00:00Z"));
+    home.lists(APP, "open", &listed);
+    home.lists(OTHER, "open", &[made(OTHER, 12, "2026-12-27T09:29:59Z")]);
+    assert_eq!(home.code(&["run", "intake"]), 0);
+    let preview = home.run(&["preview", "intake"]).stdout;
+    let shown: Vec<_> = preview.lines().map(str::trim).collect();
+    let by_age = [99]
+        .into_iter()
+        .chain(11..21)
+        .map(|number| url(APP, number));
+    assert_eq!(shown[1..12], by_age.collect::<Vec<_>>());
+
+    let mut ledger = home.ledger();
+    for repo in [APP, OTHER] {
+        let items = ledger["scopes"]["new.issue"][repo]["items"].as_object_mut();
+        for item in items.unwrap().values_mut() {
+            item["first"] = json!(PAST);
+            if item["facts"]["url"] == url(APP, 11) {
+                item["facts"]["created_at"] = json!("broken");
+            }
+            if item["facts"]["url"] == url(APP, 13) {
+                item["facts"].as_object_mut().unwrap().remove("created_at");
+            }
+        }
+    }
+    home.write_ledger(&ledger);
+    let mut order = Vec::new();
+    for _ in 0..2 {
+        let due = due(&home);
+        let items = due["items"].as_array().unwrap().iter();
+        order.extend(items.map(|item| item["facts"]["url"].as_str().unwrap().to_string()));
+    }
+    let app = |number| url(APP, number);
+    let mut expected = vec![app(99), url(OTHER, 12)];
+    expected.extend([12, 14, 15, 16, 17, 18, 19, 20, 11, 13].map(app));
+    assert_eq!(order, expected);
 }
 
 #[test]

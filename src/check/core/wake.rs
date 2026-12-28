@@ -44,10 +44,12 @@ impl Alarm<'_> {
     }
 
     /// After a run that ended well, the next failure wakes the agent at once.
-    /// Returns what could not be removed.
+    /// The registered command that writes `NO_ANSWER` runs `health`. Returns what
+    /// could not be removed.
     pub fn reset(&self) -> Vec<StoreError> {
         let own = FAILURES.into_iter().map(|failure| self.stamp(failure));
-        let all = own.chain([self.home.stamp("wake", NO_ANSWER)]);
+        let answers = self.job == Some(Job::Health);
+        let all = own.chain(answers.then(|| self.home.stamp("wake", NO_ANSWER)));
         all.filter_map(|stamp| stamp.remove().err()).collect()
     }
 

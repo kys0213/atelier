@@ -1,8 +1,10 @@
+use super::job::JobChecks;
 use super::output::Output;
 use super::round::{tell_round_error, tell_saved};
 use super::session::{Session, Unit};
 use crate::check::core::engine::{AckResult, Acked, Due, Exit, ScopeId};
 use crate::check::core::rules::Ongoing;
+use crate::config::core::checks::{cut_check, SkippedChecks};
 use crate::shared::text::{escape_json, escape_unprintable};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -19,6 +21,25 @@ struct DueDocument<'a> {
     lease_expired: usize,
     pending_remaining: usize,
     errors: Vec<UnitError<'a>>,
+    skipped_checks: Skipped<'a>,
+}
+
+#[derive(Serialize)]
+struct Skipped<'a> {
+    total: usize,
+    names: Vec<&'a str>,
+    truncated: bool,
+}
+
+impl<'a> Skipped<'a> {
+    fn new(checks: &'a SkippedChecks) -> Self {
+        let told = checks.told();
+        Skipped {
+            total: checks.total(),
+            names: told.iter().map(|it| cut_check(it).unwrap_or(it)).collect(),
+            truncated: !checks.are_all_told() || told.iter().any(|it| cut_check(it).is_some()),
+        }
+    }
 }
 
 /// Text that other people wrote is only in `untrusted`.
@@ -51,19 +72,14 @@ pub fn due(session: &Session, output: &mut Output) -> Exit {
     tell_saved(&round, output);
     match &round.result {
         Ok(due) => {
-            output.answer(&render(
-                session.checks.job.name(),
-                due,
-                &ongoing,
-                &session.units(),
-            ));
+            output.answer(&render(session.checks, due, &ongoing, &session.units()));
             Exit::OK
         }
         Err(error) => tell_round_error(error, output),
     }
 }
 
-fn render(job: &str, due: &Due, ongoing: &[Ongoing], units: &[Unit]) -> String {
+fn render(checks: &JobChecks, due: &Due, ongoing: &[Ongoing], units: &[Unit]) -> String {
     let items = due.items.iter().map(|item| Item {
         key: &item.key,
         rule: item.scope.rule().name(),
@@ -88,13 +104,14 @@ fn render(job: &str, due: &Due, ongoing: &[Ongoing], units: &[Unit]) -> String {
     });
     let document = DueDocument {
         schema: SCHEMA,
-        job,
+        job: checks.job.name(),
         generated_at: due.at,
         items: items.collect(),
         in_progress: due.in_progress,
         lease_expired: due.lease_expired,
         pending_remaining: due.pending_remaining,
         errors: errors.collect(),
+        skipped_checks: Skipped::new(&checks.skipped_checks),
     };
     let json = serde_json::to_string_pretty(&document).expect("every key is a string");
     escape_json(&json) + "\n"

@@ -118,6 +118,7 @@ fn holds(keys: &[&str]) -> Result<Scan, Failure> {
     Ok(Scan {
         found: found(keys),
         memo: None,
+        tells_skipped_checks: false,
     })
 }
 
@@ -172,6 +173,7 @@ impl Fixture {
             lock_wait: Duration::ZERO,
             rules,
             clock: &self.clock,
+            skips_checks: false,
         }
     }
 
@@ -241,6 +243,48 @@ fn a_slow_round_does_not_hide_the_failure_of_a_later_one() {
     }
 }
 
+/// What a round of a job with a check that no rule is for ends with.
+fn skipping(fx: &Fixture, rule: &FakeRule) -> Exit {
+    let rules: [&dyn CheckRule; 1] = [rule];
+    let runner = Runner {
+        skips_checks: true,
+        ..fx.runner(&rules)
+    };
+    Exit::of_round(&runner.run().result.unwrap().verdict)
+}
+
+fn tells(keys: &[&str]) -> Result<Scan, Failure> {
+    holds(keys).map(|scan| Scan {
+        tells_skipped_checks: true,
+        ..scan
+    })
+}
+
+#[test]
+fn a_skipped_check_is_told_only_by_a_round_that_was_stored() {
+    let fx = Fixture::new();
+    let ended = |rule: &FakeRule| {
+        let exit = skipping(&fx, rule);
+        (exit.code(), exit.is_told())
+    };
+    assert_eq!(ended(&FakeRule::new(&[APP], |_, _| holds(&[]))), (3, false));
+    let told = FakeRule::new(&[APP], |_, _| tells(&["k"]));
+    assert_eq!(ended(&told), (0, false));
+    fx.runner(&[&told]).claim().result.unwrap();
+    assert_eq!(ended(&told), (3, true));
+
+    let dropped = FakeRule::new(&[APP], |_, _| {
+        assert_eq!(ended(&told), (3, true));
+        tells(&["k"])
+    });
+    assert_eq!(ended(&dropped), (3, false));
+    let panicking = FakeRule::new(&[APP, OTHER], |unit, _| {
+        assert_eq!(unit, APP, "a defect");
+        tells(&["k"])
+    });
+    assert_eq!(ended(&panicking), (5, false));
+}
+
 #[test]
 fn a_failure_is_recorded_on_its_unit_only() {
     let fx = Fixture::new();
@@ -297,6 +341,7 @@ fn a_rule_gets_back_the_memo_it_left() {
         Ok(Scan {
             found: vec![],
             memo: Some(memo.clone()),
+            tells_skipped_checks: false,
         })
     });
     fx.run(&rule);

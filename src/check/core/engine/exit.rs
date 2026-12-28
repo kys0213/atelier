@@ -11,33 +11,50 @@ use std::collections::BTreeMap;
 /// ```
 /// ```compile_fail
 /// use atelier::check::core::engine::Exit;
-/// let no_change = Exit(1);
+/// let no_change = Exit { code: 1, is_told: false };
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Exit(u8);
+pub struct Exit {
+    code: u8,
+    is_told: bool,
+}
 
 impl Exit {
     /// A finished command; for a round, items wait to be handed out.
-    pub const OK: Exit = Exit(0);
-    pub const USAGE: Exit = Exit(2);
-    pub const BAD_CONFIG: Exit = Exit(3);
-    pub const LEDGER: Exit = Exit(4);
-    pub const FAILED: Exit = Exit(5);
+    pub const OK: Exit = Exit::new(0);
+    pub const USAGE: Exit = Exit::new(2);
+    pub const BAD_CONFIG: Exit = Exit::new(3);
+    pub const LEDGER: Exit = Exit::new(4);
+    pub const FAILED: Exit = Exit::new(5);
+
+    const fn new(code: u8) -> Self {
+        let is_told = false;
+        Exit { code, is_told }
+    }
 
     pub fn of_round(verdict: &Verdict) -> Exit {
         match verdict {
             Verdict::Pending => Exit::OK,
-            Verdict::Quiet(AllRead(())) => Exit(1),
+            Verdict::Quiet(AllRead(())) => Exit::new(1),
+            Verdict::ChecksSkipped { told } => Exit {
+                is_told: *told,
+                ..Exit::BAD_CONFIG
+            },
             Verdict::Failed => Exit::FAILED,
         }
     }
 
     pub fn code(self) -> u8 {
-        self.0
+        self.code
     }
 
     pub fn is_failure(self) -> bool {
-        self.0 > 1
+        self.code > 1
+    }
+
+    /// Whether someone has already taken the items about this failure.
+    pub fn is_told(self) -> bool {
+        self.is_told
     }
 
     /// The end of a command whose answer did not reach its reader.
