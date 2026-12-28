@@ -443,6 +443,7 @@ fn every_word_like_a_field_is_in_the_output() {
         "preview",
         "new.issue",
         "health.check",
+        "health",
     ];
     for (job, known) in [("intake", "new"), ("health", "health")] {
         let guide = guide(job);
