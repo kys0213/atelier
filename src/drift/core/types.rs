@@ -1,3 +1,5 @@
+use crate::shared::text::escape_unprintable;
+
 pub const BEGIN_MARKER: &str = "<!-- [coding-style:begin] DO NOT REMOVE THIS LINE -->";
 pub const END_MARKER: &str = "<!-- [coding-style:end] DO NOT REMOVE THIS LINE -->";
 
@@ -116,7 +118,12 @@ pub struct CheckFinding {
 impl CheckFinding {
     fn render(&self) -> String {
         match &self.detail {
-            Some(detail) => format!("{}={} ({})", self.name, self.status.as_str(), detail),
+            Some(detail) => format!(
+                "{}={} ({})",
+                self.name,
+                self.status.as_str(),
+                escape_unprintable(detail)
+            ),
             None => format!("{}={}", self.name, self.status.as_str()),
         }
     }

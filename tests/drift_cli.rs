@@ -211,6 +211,24 @@ fn drift_check_prints_one_line_with_the_status_of_each_check() {
 }
 
 #[test]
+fn drift_check_keeps_each_check_on_one_line_when_a_path_has_a_line_break() {
+    let fx = Fixture::new("body");
+    let rules_dir = fx.at("rules\nfake=OK");
+    let checked = atelier()
+        .args(["drift", "check", "--plugin-root", &fx.plugin_root()])
+        .args(["--claude-md", &fx.at("home\nfake=OK/CLAUDE.md")])
+        .args(["--user-rules-dir", &rules_dir])
+        .assert()
+        .success();
+
+    let stdout = &checked.get_output().stdout;
+    let shown = std::str::from_utf8(stdout).unwrap();
+    assert_eq!(shown.lines().count(), 2 + POLICY_RULES.len(), "{shown}");
+    assert!(shown.contains(r"home\u{a}fake=OK/CLAUDE.md)"), "{shown}");
+    assert!(shown.contains(r"rules\u{a}fake=OK/"), "{shown}");
+}
+
+#[test]
 fn drift_sync_then_check_roundtrip_leaves_backup() {
     let fx = Fixture::new("new body");
     fx.install("old body");

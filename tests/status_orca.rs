@@ -188,6 +188,7 @@ fn a_last_round_whose_agent_did_not_start_is_told_as_a_notice() {
         let notices = shown.matches("알림: Orca가 최근 회차에서 에이전트를 시작하지 못했습니다");
         assert_eq!(notices.count(), if told { 2 } else { 0 }, "{shown}");
         assert_eq!(shown.contains("실행 기록에서 이유를"), told, "{shown}");
+        assert_eq!(shown.contains("시작에 성공하면"), told, "{shown}");
         assert_eq!(shown.contains("할 일 없음"), !told, "{shown}");
         assert!(!shown.contains("할 일:"), "{shown}");
     }

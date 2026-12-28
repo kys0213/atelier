@@ -99,7 +99,7 @@ atelier status                            # Orca 자동화의 상태와, 새 CLI
 `code-style` 은 `/atelier:code-style`·`/atelier:update` 명세가 호출합니다. 룰 원본은 세 층 — `rules/code-style/base/`(언어 무관),
 `lang/<언어>/`(`--lang`), `app/<성격>/`(`--app`, 예: cli·library) — 이고, 프로젝트 `.claude/rules/atelier/code-style/` 아래에
 나란히(`base/`, `<언어>/`, `<성격>/`) 그대로 복사합니다. 같은 `<name>=<STATUS>` 형식과 exit 규칙으로 점검합니다
-(원본에서 없어진 룰은 `ORPHANED`, 프로젝트가 지운 룰은 `EXCLUDED`). 설치된 언어·앱 성격과 건넨 룰은 `installed.json` 에 기록하고,
+(원본에서 없어진 룰은 `ORPHANED`, 프로젝트가 지운 룰은 `EXCLUDED`. 설치된 언어가 없으면 `code-style=NOT_INSTALLED` 한 줄과 exit 2). 설치된 언어·앱 성격과 건넨 룰은 `installed.json` 에 기록하고,
 `restore --rule` 로 뺀 룰을, `uninstall --lang/--app` 으로 언어·앱 성격을 제어합니다. 프로젝트마다 다르고 팀과 공유돼야 해서 프로젝트 scope 에 둡니다.
 
 `push-check` 는 Stop 시점에 **열린 PR 이 있는 브랜치가 upstream 보다 ahead** 이면
