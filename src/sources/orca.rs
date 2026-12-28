@@ -1,7 +1,7 @@
 //! The edge to the `orca` executable.
 
 use crate::shared::exec::{self, Stopped};
-use crate::shared::executable::{resolve_command, LookupError};
+use crate::shared::executable::{resolve_command, LookupError, ResolvedCommand};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::Value;
@@ -169,7 +169,12 @@ impl OrcaCli {
         }
     }
 
-    fn command(&self) -> Result<Command, OrcaError> {
+    /// The path of the program that every call starts.
+    pub fn program(&self) -> Result<PathBuf, OrcaError> {
+        self.resolve().map(|resolved| resolved.program)
+    }
+
+    fn resolve(&self) -> Result<ResolvedCommand, OrcaError> {
         let path = self.path.as_deref();
         let resolved = match &self.configured {
             Some(configured) => resolve_command(configured, path),
@@ -178,10 +183,14 @@ impl OrcaCli {
                 LookupError::NoAbsoluteEntry => Err(error),
             }),
         };
-        let resolved = resolved.map_err(|error| match error {
+        resolved.map_err(|error| match error {
             LookupError::NoAbsoluteEntry => OrcaError::PathUnusable,
             LookupError::NotFound => OrcaError::NotFound,
-        })?;
+        })
+    }
+
+    fn command(&self) -> Result<Command, OrcaError> {
+        let resolved = self.resolve()?;
         let mut command = Command::new(resolved.program);
         command.current_dir(&self.folder).env("PATH", resolved.path);
         // `ORCA_ENVIRONMENT` and `ORCA_PAIRING_CODE` point `orca` at another
