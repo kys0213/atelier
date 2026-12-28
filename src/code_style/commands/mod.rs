@@ -8,12 +8,13 @@ pub mod update;
 use crate::code_style::core::record::InstallRecord;
 use crate::code_style::core::rule_fs::RuleTreeFs;
 use crate::code_style::core::types::{
-    rule_name, AppliedChange, ApplyAction, ApplyReport, CodeStylePaths, Group, InstalledError,
-    RuleFinding, RuleStatus, Selection, RULE_EXT,
+    outside_note, rule_name, AppliedChange, ApplyAction, ApplyReport, CodeStylePaths, Group,
+    InstalledError, KeptRule, RuleFinding, RuleStatus, Selection, RULE_EXT,
 };
 use crate::drift::core::artifact::BackupClock;
 use crate::drift::core::types::ArtifactContent;
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 pub struct CodeStyleDeps<'a> {
     pub fs: &'a dyn RuleTreeFs,
@@ -32,6 +33,10 @@ enum Fix {
     Install(String),
     Sync(String),
     Remove,
+    /// Leaves an orphaned rule that is really at `real`, outside the project.
+    LeaveOutside {
+        real: String,
+    },
     /// Takes away the link to a rule, with a backup of the rule.
     UnlinkRule {
         target: String,
@@ -168,6 +173,10 @@ impl<'w> Workspace<'w> {
         rule_files(self.deps, &self.paths.install_dir(group))
     }
 
+    fn folder_outside(&self, group: &Group) -> Result<Option<PathBuf>, String> {
+        outside_project(self.deps, self.paths, &self.paths.install_dir(group))
+    }
+
     fn copy_path(&self, group: &Group, file: &str) -> String {
         format!("{}/{file}", self.paths.install_dir(group))
     }
@@ -190,14 +199,27 @@ impl<'w> Workspace<'w> {
         for group in groups {
             let sources = self.sources(group)?;
             let copies = self.copies(group)?;
+            let outside = if copies.is_subset(&sources) {
+                None
+            } else {
+                self.folder_outside(group)?
+            };
             for file in sources.union(&copies) {
                 let name = rule_name(group, file);
                 let copy = self.copy_path(group, file);
                 if !sources.contains(file) {
+                    let (detail, fix) = match &outside {
+                        Some(folder) => {
+                            let real = folder.join(file).to_string_lossy().into_owned();
+                            let detail = format!("{copy} — {}", outside_note(&real));
+                            (detail, Fix::LeaveOutside { real })
+                        }
+                        None => (copy.clone(), Fix::Remove),
+                    };
                     judged.push(JudgedRule {
-                        finding: finding(name, RuleStatus::Orphaned, Some(copy.clone())),
+                        finding: finding(name, RuleStatus::Orphaned, Some(detail)),
                         copy,
-                        fix: Fix::Remove,
+                        fix,
                     });
                     continue;
                 }
@@ -309,7 +331,7 @@ fn sync(ws: &Workspace, groups: BTreeSet<Group>) -> Result<ApplyReport, String> 
         if ws.ships(group) {
             record.add(group);
             record.set_rules(group, ws.sources(group)?);
-        } else {
+        } else if ws.copies(group)?.is_empty() || ws.folder_outside(group)?.is_none() {
             record.remove(group);
         }
     }
@@ -351,6 +373,17 @@ fn load_record(
     InstallRecord::parse(&content)
         .map(Some)
         .map_err(|e| format!("{path}: {e}"))
+}
+
+/// Where `folder` really is, unless that is in the project.
+fn outside_project(
+    deps: &CodeStyleDeps,
+    paths: &CodeStylePaths,
+    folder: &str,
+) -> Result<Option<PathBuf>, String> {
+    let project = deps.fs.real_path(&paths.project_dir)?;
+    let real = deps.fs.real_path(folder)?;
+    Ok((!real.starts_with(&project)).then_some(real))
 }
 
 fn subdirs(deps: &CodeStyleDeps, dir: &str) -> Result<BTreeSet<String>, String> {
@@ -413,6 +446,7 @@ fn apply(deps: &CodeStyleDeps, judged: Vec<JudgedRule>) -> Result<ApplyReport, S
                 current: read_copy(deps, &copy)?,
                 copy,
             }),
+            Fix::LeaveOutside { real } => report.kept.push(KeptRule { path: copy, real }),
             Fix::UnlinkRule { target } => jobs.push(Job::Unlink {
                 current: Some(read_copy(deps, &copy)?),
                 target,

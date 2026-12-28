@@ -246,11 +246,34 @@ impl AppliedChange {
     }
 }
 
+/// Why an orphaned rule that is really at `real` stays.
+pub fn outside_note(real: &str) -> String {
+    format!("outside the project, so not removed — if no one needs it, delete {real} yourself")
+}
+
+/// An orphaned rule left at `path`, which is really at `real`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptRule {
+    pub path: String,
+    pub real: String,
+}
+
+impl KeptRule {
+    fn render(&self) -> String {
+        escape_unprintable(&format!(
+            "kept: {} ({})",
+            self.path,
+            outside_note(&self.real)
+        ))
+    }
+}
+
 /// What a command changed. `unchanged` counts the copies already OK,
 /// `excluded` the rules the project left out and that stayed out.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ApplyReport {
     pub changes: Vec<AppliedChange>,
+    pub kept: Vec<KeptRule>,
     pub unchanged: usize,
     pub excluded: usize,
 }
@@ -266,8 +289,16 @@ impl ApplyReport {
             out.push_str(&change.render());
             out.push('\n');
         }
+        for rule in &self.kept {
+            out.push_str(&rule.render());
+            out.push('\n');
+        }
+        let kept = match self.kept.len() {
+            0 => String::new(),
+            count => format!(", {count} kept"),
+        };
         out.push_str(&format!(
-            "→ {} installed, {} synced, {} removed, {} unchanged, {} excluded\n",
+            "→ {} installed, {} synced, {} removed, {} unchanged, {} excluded{kept}\n",
             self.count(|a| matches!(a, ApplyAction::Installed)),
             self.count(|a| matches!(a, ApplyAction::Synced { .. })),
             self.count(|a| matches!(

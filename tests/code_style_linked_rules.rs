@@ -489,25 +489,278 @@ fn install_and_update_write_through_links() {
     }
 }
 
-#[test]
-fn update_removes_an_orphaned_rule_through_a_linked_folder_with_a_backup() {
+const LINKED: [&str; 7] = [
+    ".claude",
+    ".claude/rules",
+    ".claude/rules/atelier",
+    INSTALL_DIR,
+    "go",
+    "base",
+    "common",
+];
+
+const ORPHANS: [&str; 6] = [
+    "base/gone.md",
+    "base/own.md",
+    "common/old.md",
+    "common/own.md",
+    "go/errors.md",
+    "go/own.md",
+];
+
+/// `Sandbox::new` with `ORPHANS`, some of them not in UTF-8.
+fn with_orphans() -> Sandbox {
     let sb = Sandbox::new();
-    sb.swap_for_link(&sb.installed("go"), &sb.at("outside/go"));
+    write(&sb.source("base/gone.md"), "# base/gone.md\n");
+    assert_eq!(sb.run("update").status.code(), Some(0));
+    std::fs::remove_file(sb.source("base/gone.md")).unwrap();
     std::fs::remove_file(sb.source("lang/go/errors.md")).unwrap();
+    write(&sb.installed("common/old.md"), "# common/old.md\n");
+    for own in ["base/own.md", "common/own.md", "go/own.md"] {
+        std::fs::write(sb.installed(own), "# own\n").unwrap();
+    }
+    let path = sb.installed("installed.json");
+    let record = std::fs::read_to_string(&path).unwrap();
+    let mut record: serde_json::Value = serde_json::from_str(&record).unwrap();
+    record["langs"]
+        .as_array_mut()
+        .unwrap()
+        .push("common".into());
+    record["rules"]
+        .as_array_mut()
+        .unwrap()
+        .push("common/old.md".into());
+    write(&path, &record.to_string());
+    sb
+}
+
+fn linked_path(sb: &Sandbox, linked: &str) -> PathBuf {
+    if linked.starts_with('.') {
+        sb.at("project").join(linked)
+    } else {
+        sb.installed(linked)
+    }
+}
+
+fn rules(dir: &Path) -> Vec<(PathBuf, SystemTime, Vec<u8>)> {
+    let mut found = tree(dir);
+    found.retain(|(path, ..)| path.extension().is_some_and(|kind| kind == "md"));
+    found
+}
+
+fn advice(folder: &Path, file: &str) -> String {
+    format!(
+        "outside the project, so not removed — if no one needs it, delete {} yourself",
+        std::fs::canonicalize(folder).unwrap().join(file).display()
+    )
+}
+
+#[test]
+fn install_and_update_keep_the_rules_outside_the_project() {
+    let mut wrong = Vec::new();
+    for args in ["install --lang go", "update"] {
+        for linked in LINKED {
+            for has_record in [true, false] {
+                let sb = with_orphans();
+                if !has_record {
+                    std::fs::remove_file(sb.installed("installed.json")).unwrap();
+                }
+                std::fs::write(sb.installed("go/own.md"), [0xff]).unwrap();
+                sb.swap_for_link(&linked_path(&sb, linked), &sb.at("outside/shared"));
+                if linked == "base" || linked == "common" {
+                    write(&sb.installed("go/own.md"), "# own\n");
+                }
+                let before = rules(&sb.at("outside"));
+
+                let output = sb.run(args);
+
+                let case = format!("{args}, {linked}, record: {has_record}");
+                if output.status.code() != Some(0) || rules(&sb.at("outside")) != before {
+                    wrong.push(format!("{case}: {output:?}"));
+                    continue;
+                }
+                let stdout = text(&output.stdout);
+                for orphan in ORPHANS {
+                    let (group, file) = orphan.split_once('/').unwrap();
+                    let is_outside = linked.starts_with('.') || linked == group;
+                    let is_handled = args == "update" || group != "common";
+                    let line = format!(
+                        "kept: {} ({})\n",
+                        sb.installed(orphan).display(),
+                        advice(&sb.installed(group), file)
+                    );
+                    if stdout.contains(&line) != (is_outside && is_handled) {
+                        wrong.push(format!("{case}: {orphan}: {stdout}"));
+                    }
+                    if is_gone(&sb.installed(orphan)) != (!is_outside && is_handled) {
+                        wrong.push(format!("{case}: {orphan} removed or left: {stdout}"));
+                    }
+                }
+                let kept = stdout.lines().filter(|line| line.starts_with("kept: "));
+                let summary = match kept.count() {
+                    0 => " excluded\n".to_string(),
+                    kept => format!(" excluded, {kept} kept\n"),
+                };
+                if !stdout.ends_with(&summary) {
+                    wrong.push(format!("{case}: {stdout}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_kept_group_stays_reported_until_its_rules_are_deleted() {
+    for linked in [INSTALL_DIR, "common"] {
+        let sb = with_orphans();
+        sb.swap_for_link(&linked_path(&sb, linked), &sb.at("outside/shared"));
+        let is_reported = || {
+            let (code, stdout) = sb.check();
+            assert_eq!(code, Some(1), "{linked}: {stdout}");
+            for file in ["old.md", "own.md"] {
+                let line = format!(
+                    "code-style/common/{file}=ORPHANED ({} — {})\n",
+                    sb.installed("common").join(file).display(),
+                    advice(&sb.installed("common"), file)
+                );
+                assert!(stdout.contains(&line), "{linked}: {stdout}");
+            }
+        };
+        is_reported();
+        let before = rules(&sb.at("outside"));
+
+        for _ in 0..2 {
+            let output = sb.run("update");
+            assert_eq!(output.status.code(), Some(0), "{linked}: {output:?}");
+            assert_eq!(rules(&sb.at("outside")), before, "{linked}");
+            assert_eq!(
+                sb.recorded("langs"),
+                serde_json::json!(["common", "go", "rust"]),
+                "{linked}"
+            );
+            is_reported();
+        }
+
+        for orphan in ORPHANS {
+            let _ = std::fs::remove_file(sb.installed(orphan));
+        }
+        let (code, stdout) = sb.check();
+        assert_eq!(code, Some(0), "{linked}: {stdout}");
+        assert_eq!(sb.run("update").status.code(), Some(0), "{linked}");
+        assert_eq!(
+            sb.recorded("langs"),
+            serde_json::json!(["go", "rust"]),
+            "{linked}"
+        );
+        assert_eq!(sb.check().0, Some(0), "{linked}");
+    }
+}
+
+#[test]
+fn update_removes_an_orphaned_rule_through_a_linked_folder_in_the_project_with_a_backup() {
+    for linked in LINKED {
+        let sb = with_orphans();
+        sb.swap_for_link(&linked_path(&sb, linked), &sb.at("project/kept/shared"));
+
+        let output = sb.run("update");
+
+        assert_eq!(output.status.code(), Some(0), "{linked}: {output:?}");
+        assert!(
+            text(&output.stdout)
+                .ends_with("→ 0 installed, 0 synced, 6 removed, 4 unchanged, 0 excluded\n"),
+            "{linked}: {output:?}"
+        );
+        for orphan in ORPHANS {
+            let copy = sb.installed(orphan);
+            assert!(is_gone(&copy), "{linked}: {orphan}");
+            let backup = format!("{}.bak-", copy.display());
+            let left = tree(copy.parent().unwrap().canonicalize().unwrap().as_path());
+            let name = Path::new(&backup).file_name().unwrap().to_str().unwrap();
+            assert!(
+                left.iter()
+                    .any(|(path, ..)| path.to_str().unwrap().contains(name)),
+                "{linked}: {left:?}"
+            );
+        }
+        assert_eq!(sb.check().0, Some(0), "{linked}");
+    }
+}
+
+#[test]
+fn update_removes_orphaned_rules_when_the_project_itself_is_a_link() {
+    let sb = with_orphans();
+    link(&sb.at("project"), &sb.at("alias"));
+
+    let output = sb.run_in(&sb.at("alias"), "update");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(text(&output.stdout).ends_with(" 6 removed, 4 unchanged, 0 excluded\n"));
+    assert!(ORPHANS.iter().all(|orphan| is_gone(&sb.installed(orphan))));
+}
+
+#[test]
+fn update_keeps_the_rules_of_a_neighbour_whose_name_starts_like_the_project() {
+    let sb = with_orphans();
+    sb.swap_for_link(&sb.at("project/.claude"), &sb.at("project2/.claude"));
+    let before = rules(&sb.at("project2"));
 
     let output = sb.run("update");
 
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert!(is_gone(&sb.at("outside/go/errors.md")));
-    let left = tree(&sb.at("outside/go"));
-    assert!(
-        left.iter().any(
-            |(path, _, content)| path.to_str().unwrap().contains("errors.md.bak-")
-                && content == b"# lang/go/errors.md\n"
-        ),
-        "{left:?}"
-    );
-    assert!(std::fs::symlink_metadata(sb.installed("go"))
-        .unwrap()
-        .is_symlink());
+    assert_eq!(rules(&sb.at("project2")), before);
+    assert!(text(&output.stdout).ends_with(" 0 excluded, 6 kept\n"));
+}
+
+#[test]
+fn update_removes_only_the_link_to_an_orphaned_rule_in_a_folder_of_the_project() {
+    let sb = with_orphans();
+    let copy = sb.installed("go/errors.md");
+    sb.swap_for_link(&copy, &sb.at("outside/errors.md"));
+    let before = tree(&sb.at("outside"));
+
+    let output = sb.run("update");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let line = format!("removed: {0} (backup: {0}.bak-", copy.display());
+    assert!(text(&output.stdout).contains(&line), "{output:?}");
+    assert!(is_gone(&copy));
+    assert_eq!(tree(&sb.at("outside")), before);
+}
+
+#[test]
+fn update_still_writes_rules_outside_the_project_beside_the_kept_ones() {
+    let sb = with_orphans();
+    sb.swap_for_link(&sb.installed("go"), &sb.at("outside/go"));
+    write(&sb.at("outside/go/naming.md"), "old\n");
+    write(&sb.source("lang/go/new.md"), "# new\n");
+
+    let output = sb.run("update");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(text(&output.stdout)
+        .ends_with("→ 1 installed, 1 synced, 4 removed, 3 unchanged, 0 excluded, 2 kept\n"));
+    let read = |file: &str| std::fs::read_to_string(sb.at("outside/go").join(file)).unwrap();
+    assert_eq!(read("naming.md"), "# lang/go/naming.md\n");
+    assert_eq!(read("new.md"), "# new\n");
+    assert_eq!(read("own.md"), "# own\n");
+}
+
+#[test]
+fn a_kept_rule_is_one_line_when_its_real_path_has_a_line_break() {
+    let sb = with_orphans();
+    sb.swap_for_link(&sb.installed("go"), &sb.at("out\nside"));
+
+    for (args, start) in [
+        ("check", "code-style/go/own.md=ORPHANED ("),
+        ("update", "kept: "),
+    ] {
+        let output = sb.run(args);
+        let lines: Vec<&str> = text(&output.stdout)
+            .lines()
+            .filter(|line| line.contains(r"out\u{a}side/own.md yourself)"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{args}: {output:?}");
+        assert!(lines[0].starts_with(start), "{args}: {output:?}");
+    }
 }

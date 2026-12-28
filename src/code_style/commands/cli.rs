@@ -24,7 +24,8 @@ pub enum Commands {
         args: StyleArgs,
     },
     /// Back up and overwrite drifted copies, install new rules, back up and
-    /// remove orphaned copies; excluded rules stay out
+    /// remove orphaned copies; excluded rules stay out, and orphaned copies
+    /// outside the project stay where they are
     Update {
         #[command(flatten)]
         args: StyleArgs,

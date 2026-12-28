@@ -51,7 +51,8 @@ atelier code-style check --plugin-root "${CLAUDE_PLUGIN_ROOT}" --project-dir "${
 
 - exit 2 이고 stdout 에 `code-style=NOT_INSTALLED` 로 시작하는 줄이 있으면 설치된 언어가 없는 것입니다. `install` 로 진행합니다.
 - 그 밖의 exit 2 는 점검하지 못한 것입니다. 아래 에러 처리를 따릅니다.
-- `DRIFTED`·`NEW`·`ORPHANED` 가 있으면 `update` 로 진행합니다.
+- `ORPHANED` 줄에 `outside the project, so not removed` 가 있으면 프로젝트 바깥에 있는 룰입니다. update 는 이 룰을 지우지 않습니다. 줄마다 원문의 안내와 실제 경로를 사용자에게 전합니다. 다른 프로젝트가 함께 쓰는 룰일 수 있으므로 직접 지우지 않습니다.
+- 그 밖의 `DRIFTED`·`NEW`·`ORPHANED` 가 있으면 `update` 로 진행합니다. 바깥이라 남는 `ORPHANED` 만 있으면 갱신을 묻지 않고, `update` 도 실행하지 않고 끝냅니다. exit 1 은 사용자가 그 룰을 지울 때까지 그대로입니다.
 - 모두 `OK`·`EXCLUDED` 면 최신 상태임을 알리고 끝냅니다. `EXCLUDED` 가 있으면 그 룰 이름을 함께 보여 줍니다. 다른 언어·앱 성격을 추가하고 싶은지 AskUserQuestion 으로 묻고, 원하면 `install` 로 진행합니다.
 
 ## Step 2a — install
@@ -68,16 +69,17 @@ atelier code-style check --plugin-root "${CLAUDE_PLUGIN_ROOT}" --project-dir "${
 ## Step 2b — update
 
 1. Step 1 의 `check` 결과를 사용자에게 보여 줍니다.
-2. `DRIFTED` 나 `ORPHANED` 가 있으면 AskUserQuestion 으로 확인합니다. 프로젝트에서 의도적으로 고친 룰일 수 있습니다:
+2. `DRIFTED` 나, 바깥이라 남는 것이 아닌 `ORPHANED` 가 있으면 AskUserQuestion 으로 확인합니다. 프로젝트에서 의도적으로 고친 룰일 수 있습니다:
    - 질문: "프로젝트의 코드 스타일 룰이 플러그인 원본과 다릅니다. 원본으로 갱신할까요? (바뀐 파일은 백업 후 덮어쓰고, 원본에서 없어진 룰은 백업 후 지웁니다)"
    - 선택지: `[갱신 (백업 후 적용)]` `[건너뛰기 (현재 상태 유지)]`
    - 질문할 수 없는 컨텍스트(자동화·headless)에서는 **묻지 않고 건너뛰기**로 처리합니다.
-3. `NEW` 만 있으면 묻지 않고 진행합니다. 덮어쓸 파일이 없습니다.
+3. 바깥이라 남는 `ORPHANED` 를 빼고 `NEW` 만 있으면 묻지 않고 진행합니다. 덮어쓸 파일이 없습니다.
 4. 갱신을 고르면 실행합니다:
    ```bash
    atelier code-style update --plugin-root "${CLAUDE_PLUGIN_ROOT}" --project-dir "${CLAUDE_PROJECT_DIR:-.}"
    ```
    `--lang`·`--app` 을 둘 다 생략하면 설치된 언어·앱 성격 전부를 갱신합니다. 지정하면 그것과 base 만 갱신합니다. `EXCLUDED` 룰은 되살리지 않습니다.
+5. 출력에 `kept:` 줄이 있으면 바깥이라 지우지 않은 룰입니다. 원문의 안내를 전하고 `update` 를 되풀이하지 않습니다.
 
 이전 버전으로 설치한 프로젝트(`common/` 디렉토리가 있고 `installed.json` 이 없음)는 첫 update 에서 `common/*` 이 `ORPHANED`, `base/*` 가 `NEW` 로 나옵니다. 공통 룰이 `base/` 로 옮겨졌기 때문이며 정상입니다. 갱신하면 `common/` 사본은 백업 후 지워지고 `base/` 가 설치되며 기록 파일이 생깁니다.
 
@@ -118,7 +120,7 @@ atelier code-style restore --plugin-root "${CLAUDE_PLUGIN_ROOT}" --project-dir "
 
 - check: exit `0` 갱신할 것 없음 (`OK`·`EXCLUDED` 만) / `1` `DRIFTED`·`NEW`·`ORPHANED` 발견 / `2` 설치된 언어가 없거나(`NOT_INSTALLED`) CLI 오류.
 - install·update·restore·uninstall: exit `0` 성공 / `2` CLI 오류.
-- **exit 1 은 실패가 아니라 update 의 입력입니다.**
+- **exit 1 은 실패가 아니라 update 의 입력입니다.** 바깥이라 남는 `ORPHANED` 만 있을 때는 예외입니다 (Step 1 참고).
 
 ## 에러 처리
 
