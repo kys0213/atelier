@@ -825,3 +825,51 @@ fn a_kept_rule_in_the_folder_of_another_group_is_not_offered_for_deletion() {
     assert!(stdout.contains("the plugin has this rule too, so do not delete it)"));
     assert!(!stdout.contains(" yourself)"), "{stdout}");
 }
+
+#[test]
+fn a_rule_named_in_another_case_is_backed_up_once_before_it_changes() {
+    let probe = tempfile::TempDir::new().unwrap();
+    std::fs::write(probe.path().join("probe"), "").unwrap();
+    if !probe.path().join("PROBE").exists() {
+        eprintln!("skipped: names that differ only in case are two files on this volume");
+        return;
+    }
+    let mut wrong = Vec::new();
+    for args in ["update", "install --lang go", "restore --rule go/errors.md"] {
+        for is_outside in [true, false] {
+            for has_record in [true, false] {
+                let sb = Sandbox::new();
+                let record = sb.installed("installed.json");
+                let written = std::fs::read_to_string(&record).unwrap();
+                std::fs::remove_file(&record).unwrap();
+                if has_record {
+                    write(&record, &written.replace("\"go/errors.md\",", ""));
+                }
+                std::fs::remove_file(sb.installed("go/errors.md")).unwrap();
+                write(&sb.installed("go/Errors.md"), "mine\n");
+                if is_outside {
+                    sb.swap_for_link(&sb.installed("go"), &sb.at("outside/go"));
+                }
+
+                let output = sb.run(args);
+
+                let folder = std::fs::canonicalize(sb.installed("go")).unwrap();
+                let left = tree(&folder);
+                let backups = left.iter().filter(|(path, _, content)| {
+                    path.to_str().unwrap().contains(".bak-") && content == b"mine\n"
+                });
+                let rule = std::fs::read_to_string(sb.installed("go/errors.md")).unwrap();
+                if output.status.code() != Some(0)
+                    || backups.count() != 1
+                    || rule != "# lang/go/errors.md\n"
+                {
+                    wrong.push(format!(
+                        "{args}, outside: {is_outside}, record: {has_record}: {}",
+                        text(&output.stdout)
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

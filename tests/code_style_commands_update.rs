@@ -1,6 +1,6 @@
 mod code_style_mocks;
 
-use atelier::code_style::commands::{check, update, CodeStyleDeps};
+use atelier::code_style::commands::{check, install, restore, update, CodeStyleDeps};
 use atelier::code_style::core::types::{ApplyReport, CodeStylePaths};
 use atelier::drift::core::artifact::create_artifact_fs;
 use code_style_mocks::*;
@@ -311,4 +311,43 @@ fn a_rule_whose_backup_cannot_be_written_is_not_changed() {
     assert!(err.contains(&format!(".bak-{TS}")), "{err}");
     let copy = std::fs::read_to_string(disk.copy(&too_long_with_a_suffix)).unwrap();
     assert_eq!(copy, "locally edited\n");
+}
+
+#[test]
+fn a_file_already_in_the_place_of_a_new_rule_is_backed_up() {
+    type Command = fn(&MemFs) -> Result<ApplyReport, String>;
+    let commands: [(&str, Command); 3] = [
+        ("update", |fs| run(fs, &[], &[])),
+        ("install", |fs| {
+            install::run(&deps(fs, &FixedClock), &paths(), &select(&["go"], &[]))
+        }),
+        ("restore", |fs| {
+            let rules = ["go/go-naming.md".to_string()];
+            restore::run(&deps(fs, &FixedClock), &paths(), &rules)
+        }),
+    ];
+    for (name, command) in commands {
+        let naming = copy("go", "go-naming.md");
+        let with_file = |bytes: &[u8]| {
+            let fs = MemFs::installed(&["go"]);
+            let rules = ["base/cohesion.md", "base/comments.md", "go/go-errors.md"];
+            fs.insert(&record_path(), &record_json(&["go"], &[], &rules));
+            fs.insert_bytes(&naming, bytes);
+            fs.unlisted.borrow_mut().insert(naming.clone());
+            fs
+        };
+
+        let fs = with_file(b"mine\n");
+        let report = command(&fs).unwrap().render();
+        let backup = format!("{naming}.bak-{TS}");
+        let line = format!("synced: {naming} (backup: {backup})\n");
+        assert!(report.contains(&line), "{name}: {report}");
+        assert_eq!(fs.content(&backup).as_deref(), Some("mine\n"), "{name}");
+        assert_eq!(fs.content(&naming), Some(body("go", "go-naming.md")));
+
+        let fs = with_file(&[0xff]);
+        let err = command(&fs).unwrap_err();
+        assert!(err.contains("is not valid UTF-8"), "{name}: {err}");
+        assert_eq!(fs.mutation_count(), 0, "{name}");
+    }
 }

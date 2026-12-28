@@ -427,6 +427,8 @@ fn rule_files(deps: &CodeStyleDeps, dir: &str) -> Result<BTreeSet<String>, Strin
 enum Job {
     Install {
         copy: String,
+        /// What is in the way, unless an earlier job removes it.
+        current: Option<String>,
         content: String,
     },
     Sync {
@@ -454,7 +456,18 @@ fn apply(deps: &CodeStyleDeps, judged: Vec<JudgedRule>) -> Result<ApplyReport, S
         match fix {
             Fix::Keep if finding.status == RuleStatus::Excluded => report.excluded += 1,
             Fix::Keep => report.unchanged += 1,
-            Fix::Install(content) => jobs.push(Job::Install { copy, content }),
+            Fix::Install(content) => {
+                let current = if deps.fs.exists(&copy) {
+                    Some(read_copy(deps, &copy)?)
+                } else {
+                    None
+                };
+                jobs.push(Job::Install {
+                    copy,
+                    current,
+                    content,
+                });
+            }
             Fix::Sync(content) => jobs.push(Job::Sync {
                 current: read_copy(deps, &copy)?,
                 content,
@@ -481,12 +494,19 @@ fn apply(deps: &CodeStyleDeps, judged: Vec<JudgedRule>) -> Result<ApplyReport, S
     let stamp = deps.clock.backup_timestamp();
     for job in jobs {
         let change = match job {
-            Job::Install { copy, content } => {
+            Job::Install {
+                copy,
+                current,
+                content,
+            } => {
+                let action = match current.filter(|_| deps.fs.exists(&copy)) {
+                    Some(current) => ApplyAction::Synced {
+                        backup: backup(deps, &copy, &current, &stamp)?,
+                    },
+                    None => ApplyAction::Installed,
+                };
                 deps.fs.write_creating_parents(&copy, &content)?;
-                AppliedChange {
-                    path: copy,
-                    action: ApplyAction::Installed,
-                }
+                AppliedChange { path: copy, action }
             }
             Job::Sync {
                 copy,
