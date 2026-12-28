@@ -573,6 +573,18 @@ fn link(target: &str, path: &str) {
     std::os::unix::fs::symlink(target, path).unwrap();
 }
 
+type Call = (&'static str, &'static [&'static str]);
+
+/// Calls that all need the record.
+const CALLS: &[Call] = &[
+    ("check", &[]),
+    ("check", &["--lang", "go"]),
+    ("install", &["--lang", "rust"]),
+    ("update", &[]),
+    ("restore", &["--rule", "base/comments.md"]),
+    ("uninstall", &["--lang", "go"]),
+];
+
 /// Runs every command, and names those that did not stop with 2, said that
 /// nothing is installed, gave no `reason`, or changed a file in or around the
 /// project.
@@ -582,17 +594,10 @@ fn commands_that_went_on(
     around: impl Fn(&mut dyn FnMut()),
 ) -> Vec<String> {
     let mut wrong = Vec::new();
-    for (sub, args) in [
-        ("check", &[][..]),
-        ("check", &["--lang", "go"]),
-        ("install", &["--lang", "rust"]),
-        ("update", &[]),
-        ("restore", &["--rule", "base/comments.md"]),
-        ("uninstall", &["--lang", "go"]),
-    ] {
+    for (sub, args) in CALLS {
         let before = tree(fx.tmp.path());
         let mut output = None;
-        around(&mut || output = Some(fx.cmd(sub, &[]).args(args).output().unwrap()));
+        around(&mut || output = Some(fx.cmd(sub, &[]).args(*args).output().unwrap()));
         let output = output.unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();
         let has_stopped = output.status.code() == Some(2)
@@ -766,10 +771,11 @@ fn an_install_without_a_record_is_still_read_from_its_folders() {
 
 const LOSS: &str = "Without the old record, rules you left out on purpose come back.";
 
-/// `go` installed with `comments.md` left out, and `moved` put aside as `kept`.
-fn with_a_part_put_aside(moved: &str) -> Fixture {
+/// `go` and `apps` installed with `comments.md` left out, and `moved` put
+/// aside as `kept`.
+fn with_a_part_put_aside(moved: &str, apps: &[&str]) -> Fixture {
     let fx = Fixture::new();
-    fx.cmd("install", &["go"]).assert().success();
+    fx.cmd("install", &["go"]).args(apps).assert().success();
     std::fs::remove_file(fx.copy("base", "comments.md")).unwrap();
     std::fs::rename(fx.at(moved), fx.at("kept")).unwrap();
     fx
@@ -928,14 +934,17 @@ fn doing_what_the_error_says_makes_the_commands_work_again() {
             left: Without::Install,
         },
     ];
-    for case in cases {
-        let fx = with_a_part_put_aside(&case.moved);
+    for (case, apps) in cases
+        .iter()
+        .flat_map(|case| [(case, &[][..]), (case, &["--app", "cli"])])
+    {
+        let fx = with_a_part_put_aside(&case.moved, apps);
         (case.block)(&fx);
         assert_stops_with(&fx, &(case.message)(&fx));
         (case.put_back)(&fx);
         assert_works_and_leaves_the_rule_out(&fx);
 
-        let fx = with_a_part_put_aside(&case.moved);
+        let fx = with_a_part_put_aside(&case.moved, apps);
         (case.block)(&fx);
         (case.clear)(&fx);
         let (code, answer) = match case.left {
@@ -945,12 +954,17 @@ fn doing_what_the_error_says_makes_the_commands_work_again() {
         fx.cmd("check", &[])
             .assert()
             .code(code)
-            .stdout(predicate::str::contains(answer));
-        fx.cmd("install", &["go"]).assert().success();
-        fx.cmd("check", &[])
+            .stdout(predicate::str::contains(answer))
+            .stdout(predicate::str::contains("ORPHANED").not());
+        fx.cmd("install", &["go"]).args(apps).assert().success();
+        let checked = fx
+            .cmd("check", &[])
             .assert()
             .success()
             .stdout(predicate::str::contains("base/comments.md=OK"));
+        if !apps.is_empty() {
+            checked.stdout(predicate::str::contains("cli/cli-output.md=OK"));
+        }
     }
 }
 
@@ -966,7 +980,7 @@ fn giving_the_permission_the_error_asks_for_makes_the_commands_work_again() {
         ("project/.claude/rules".to_string(), 0o700, false),
         ("outside".to_string(), 0o700, true),
     ] {
-        let fx = with_a_part_put_aside(&format!("{INSTALL_DIR}/installed.json"));
+        let fx = with_a_part_put_aside(&format!("{INSTALL_DIR}/installed.json"), &[]);
         if is_linked {
             put_kept_at(&fx, &fx.at("outside/record.json"));
             link(&fx.at("outside/record.json"), &record_of(&fx));
@@ -1051,4 +1065,73 @@ fn a_first_install_works_whatever_empty_folders_are_there() {
             );
         }
     }
+}
+
+#[test]
+fn apps_stay_apps_when_the_unreadable_record_is_removed() {
+    for (sub, args) in [
+        (
+            "install",
+            &["--lang", "go", "--lang", "rust", "--app", "cli"][..],
+        ),
+        ("install", &["--lang", "go"]),
+        ("update", &[]),
+    ] {
+        let fx = Fixture::new();
+        fx.cmd("install", &["go", "rust"])
+            .args(["--app", "cli"])
+            .assert()
+            .success();
+        std::fs::remove_file(record_of(&fx)).unwrap();
+        link("gone.json", &record_of(&fx));
+        fx.cmd("check", &[]).assert().code(2);
+        std::fs::remove_file(record_of(&fx)).unwrap();
+
+        fx.cmd(sub, &[]).args(args).assert().success();
+        let record: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(record_of(&fx)).unwrap()).unwrap();
+        let case = format!("{sub} {args:?}");
+        assert_eq!(record["langs"], serde_json::json!(["go", "rust"]), "{case}");
+        assert_eq!(record["apps"], serde_json::json!(["cli"]), "{case}");
+        let is_kept = || {
+            fx.cmd("check", &[])
+                .assert()
+                .success()
+                .stdout(predicate::str::contains("cli/cli-output.md=OK"));
+        };
+        is_kept();
+        fx.cmd("update", &[]).assert().success();
+        is_kept();
+    }
+}
+
+#[test]
+fn an_app_without_a_record_is_not_a_language() {
+    let without_a_record = || {
+        let fx = Fixture::new();
+        fx.cmd("install", &["go"])
+            .args(["--app", "cli"])
+            .assert()
+            .success();
+        std::fs::remove_file(record_of(&fx)).unwrap();
+        fx
+    };
+
+    let fx = without_a_record();
+    fx.cmd("uninstall", &["cli"]).assert().code(2);
+    fx.cmd("uninstall", &[])
+        .args(["--app", "cli"])
+        .assert()
+        .success();
+    assert!(!Path::new(&fx.copy("cli", "cli-output.md")).exists());
+    fx.cmd("check", &[]).assert().success();
+
+    let fx = without_a_record();
+    fx.cmd("uninstall", &["go"]).assert().success();
+    assert!(!Path::new(&fx.copy("cli", "cli-output.md")).exists());
+
+    let fx = Fixture::new();
+    write(&fx.copy("cli", "cli-output.md"), "# cli/cli-output.md\n");
+    let checked = fx.cmd("check", &[]).output().unwrap();
+    assert!(status_line_says_not_installed(&checked), "{checked:?}");
 }

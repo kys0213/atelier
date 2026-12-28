@@ -64,7 +64,13 @@ impl<'w> Workspace<'w> {
             None => subdirs(deps, &paths.install_root())?
                 .into_iter()
                 .filter(|dir| dir != Group::Base.name())
-                .map(Group::Lang)
+                .map(|dir| {
+                    if apps.contains(&dir) {
+                        Group::App(dir)
+                    } else {
+                        Group::Lang(dir)
+                    }
+                })
                 .collect(),
         };
         Ok(Workspace {
