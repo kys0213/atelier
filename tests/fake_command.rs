@@ -21,6 +21,12 @@ pub fn add_command(program: &Path, body: &str) {
     symlink(shared_executable(RUN_BODY, Path::new("/")), program).unwrap();
 }
 
+/// Whether [`add_command`] made `program`.
+pub fn is_fake(program: &Path) -> bool {
+    let shared = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::read_link(program).is_ok_and(|target| target.parent() == Some(shared))
+}
+
 /// A command whose interpreter is the `node` found in `interpreters`.
 pub fn add_node_script(program: &Path, interpreters: &Path) {
     let shared = shared_executable("#!/usr/bin/env node\n", interpreters);

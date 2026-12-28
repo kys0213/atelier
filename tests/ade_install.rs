@@ -355,6 +355,24 @@ fn without_a_repo_or_a_login_only_health_is_turned_on() {
 }
 
 #[test]
+fn a_gh_that_cannot_run_is_told_apart_from_none() {
+    for (error, told, other) in [
+        (GhError::NotFound, "찾지 못했습니다", "실행할 수 없습니다: "),
+        (
+            GhError::CannotRun("/opt/a\u{1b}b/gh".into()),
+            "실행할 수 없습니다: /opt/a\\u{1b}b/gh",
+            "찾지 못했습니다",
+        ),
+    ] {
+        let world = World::new();
+        *world.login.borrow_mut() = Err(error);
+        let said = apply(&world, &[REPO], None);
+        assert_says(&said, 1, &["할 일:", told, "atelier config set paths.gh"]);
+        assert!(!said.out.contains(other), "{}", said.out);
+    }
+}
+
+#[test]
 fn a_repo_is_asked_for_when_none_is_known() {
     let world = World::new();
     let given = ["not a repo", REPO, "y"];

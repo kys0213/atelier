@@ -1,5 +1,5 @@
 use crate::config::commands::{ConfigError, ConfigService};
-use crate::config::core::checks::Rule;
+use crate::config::core::checks::{cut_check, Rule};
 use crate::config::core::key::{Job, Key};
 use crate::config::core::settings::{Problem, Setting, Settings, SCHEMA};
 use crate::shared::store::AtelierHome;
@@ -150,7 +150,11 @@ fn execute(service: &ConfigService, command: Commands) -> Result<i32, ConfigErro
                 }
             }
             for check in updated.value.forgotten {
-                say(&format!("경고: {name}: 모르는 점검 {check:?}도 지웠습니다"));
+                let shown = match cut_check(&check) {
+                    Some(start) => format!("{start:?}…"),
+                    None => format!("{check:?}"),
+                };
+                say(&format!("경고: {name}: 모르는 점검 {shown}도 지웠습니다"));
             }
             for problem in updated.value.remaining {
                 let problem = in_file(&problem, service.path());

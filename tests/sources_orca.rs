@@ -1,4 +1,5 @@
 mod fake_command;
+mod orca_inside;
 
 use atelier::shared::exec;
 use atelier::sources::orca::{
@@ -6,6 +7,7 @@ use atelier::sources::orca::{
     Precheck, Refusal, Run, Runtime, APP_PATH, CALL_LIMIT, STATUS_CALL_LIMIT,
 };
 use fake_command::add_command;
+use orca_inside::assert_inside;
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::io::ErrorKind;
@@ -87,13 +89,18 @@ impl Fixture {
     }
 
     fn orca(&self) -> OrcaCli {
-        OrcaCli {
+        self.only_inside(OrcaCli {
             configured: None,
             path: Some(OsString::from(self.text("bin") + ":/usr/bin:/bin")),
             app: self.text("app/orca"),
             folder: self.at("folder"),
             limit: Duration::from_secs(60),
-        }
+        })
+    }
+
+    fn only_inside(&self, orca: OrcaCli) -> OrcaCli {
+        assert_inside(self.home.path(), &orca);
+        orca
     }
 
     fn args(&self) -> Vec<String> {
@@ -516,12 +523,12 @@ fn the_settings_come_before_path_and_path_before_the_app() {
         add_command(&fx.at("folder/orca"), PLACE);
         std::fs::write(fx.at("plain"), "").unwrap();
         let ask = |configured: Option<&str>, path: Option<&str>, app: &str| {
-            let orca = OrcaCli {
+            let orca = fx.only_inside(OrcaCli {
                 configured: configured.map(|name| fx.text(name)),
                 path: path.map(OsString::from),
                 app: fx.text(app),
                 ..fx.orca()
-            };
+            });
             orca.runtime().map(|runtime| runtime.app_version)
         };
         let bin = fx.text("bin");
@@ -574,6 +581,7 @@ fn orca_does_not_see_variables_that_change_its_target() {
         let mut path = OsString::from("relative:");
         path.push(orca.path.unwrap());
         orca.path = Some(path);
+        let orca = fx.only_inside(orca);
         for call in every_call() {
             let _ = std::fs::remove_file(fx.at("bin/orca.env"));
             assert_eq!(call(&orca), Err(OrcaError::Refused(None)));
@@ -589,5 +597,58 @@ fn orca_does_not_see_variables_that_change_its_target() {
             let folder = std::fs::canonicalize(fx.at("folder")).unwrap();
             assert_eq!(fx.read("bin/orca.pwd").trim_end(), folder.to_str().unwrap());
         }
+    });
+}
+
+#[test]
+fn a_program_outside_the_test_is_refused_before_it_starts() {
+    let name = "a_program_outside_the_test_is_refused_before_it_starts";
+    isolated(name, &[], || {
+        let outside = Fixture::answering(status());
+        let fx = Fixture::new(ANSWER);
+        std::os::unix::fs::symlink(outside.at("bin/orca"), fx.at("folder/orca")).unwrap();
+        let theirs = Some(outside.text("bin/orca"));
+        let ours = || OrcaCli {
+            path: Some("/nonexistent".into()),
+            ..fx.orca()
+        };
+        let climbing = fx.text("missing/../../orca");
+        let refused = [
+            OrcaCli {
+                configured: theirs.clone(),
+                ..ours()
+            },
+            OrcaCli {
+                configured: Some(fx.text("folder/orca")),
+                ..ours()
+            },
+            OrcaCli {
+                configured: Some(climbing),
+                ..ours()
+            },
+            OrcaCli {
+                path: Some(outside.text("bin").into()),
+                ..ours()
+            },
+            OrcaCli {
+                path: Some(fx.text("folder").into()),
+                ..ours()
+            },
+            OrcaCli {
+                app: theirs.unwrap(),
+                ..ours()
+            },
+            OrcaCli {
+                app: APP_PATH.to_string(),
+                ..ours()
+            },
+        ];
+        for orca in refused {
+            let found = orca.program().unwrap();
+            let checked = std::panic::catch_unwind(|| assert_inside(fx.home.path(), &orca));
+            assert!(checked.is_err(), "{}", found.display());
+        }
+        assert!(!outside.at("bin/orca.args").exists());
+        fx.only_inside(ours());
     });
 }

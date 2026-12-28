@@ -236,7 +236,7 @@ impl<'a> JobPlan<'a> {
         let blocked = match &facts.login {
             _ if !(needs_bot && reads_issues) => None,
             _ if settings.values(Key::Repos).is_empty() => Some(Blocked::NoRepos),
-            Err(error) => Some(Blocked::GitHub(*error)),
+            Err(error) => Some(Blocked::GitHub(error.clone())),
             Ok(_) => None,
         };
         JobPlan {
@@ -313,7 +313,7 @@ impl<'a> JobPlan<'a> {
                 }
             }
         }
-        events.extend(self.blocked.map(Event::Blocked));
+        events.extend(self.blocked.clone().map(Event::Blocked));
         events.extend(self.copies.iter().map(|copy| Event::Copy {
             id: copy.id.clone(),
             name: copy.name.clone(),

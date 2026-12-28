@@ -1,7 +1,7 @@
 pub mod cli;
 mod guide;
 mod handout;
-mod hints;
+pub mod hints;
 mod job;
 pub mod output;
 pub mod round;

@@ -1,14 +1,13 @@
+use super::code::{Class, Code};
 use super::exit::{AllRead, Exit};
 use super::ledger::{
     Baseline, Content, DoneRun, Fail, Item, Ledger, OpenRun, RecordedClass, Scope, ScopeId, State,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 pub(super) const LEASE: u64 = 60 * 60;
-/// The code of a unit that was not tried because the time ended.
-pub(super) const OUT_OF_TIME: &str = "budget_exhausted";
 const KEEP_DONE: u64 = 30 * 24 * 60 * 60;
 const KEEP_OPEN: u64 = 24 * 60 * 60;
 
@@ -86,45 +85,32 @@ pub struct Found {
     pub truncated: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Class {
-    /// Stays until someone fixes it.
-    Fix,
-    /// May pass by itself.
-    Transient,
-}
-
-impl Class {
-    /// A code this version does not know has to be fixed.
-    pub fn of(code: &str) -> Self {
-        match code {
-            "timeout" | "network" | "rate_limited" | "server_error" | "budget_exhausted" => {
-                Class::Transient
-            }
-            _ => Class::Fix,
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Class::Fix => "fix",
-            Class::Transient => "transient",
-        }
-    }
-}
-
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Failure {
-    pub code: String,
-    pub class: Class,
+    pub code: Code,
+    pub program: Option<Program>,
+}
+
+/// Why a program did not run. Only for the lines to the user: it is never
+/// recorded or handed out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Program {
+    Missing,
+    CannotRun(PathBuf),
 }
 
 impl Failure {
-    pub fn new(code: &str) -> Self {
+    pub fn new(code: Code) -> Self {
         Failure {
-            code: code.to_string(),
-            class: Class::of(code),
+            code,
+            program: None,
+        }
+    }
+
+    pub fn of_program(code: Code, program: Program) -> Self {
+        Failure {
+            code,
+            program: Some(program),
         }
     }
 }
@@ -191,6 +177,7 @@ pub struct CommitReport {
 pub struct UnitFailure {
     pub scope: ScopeId,
     pub code: String,
+    pub program: Option<Program>,
 }
 
 impl Ledger {
@@ -254,14 +241,14 @@ impl Ledger {
         let mut failures = Vec::new();
         for before in &ticket.scopes {
             let outcome = outcomes.remove(&before.id);
-            let code = match &outcome {
+            let failure = match &outcome {
                 Some(Outcome::Complete(_)) => None,
                 Some(
                     Outcome::Failed(failure)
                     | Outcome::NotTried(failure)
                     | Outcome::NoBaseline(failure),
-                ) => Some(failure.code.clone()),
-                None => Some("unknown".to_string()),
+                ) => Some(failure.clone()),
+                None => Some(Failure::new(Code::Unknown)),
             };
             let mut scope = self.scopes.known.get_mut(&before.id);
             let current = scope
@@ -276,10 +263,13 @@ impl Ledger {
                 }
                 added += scope.apply(outcome, now);
             }
-            let left = || Some(scope?.fail.as_ref()?.code.clone());
-            failures.extend(code.or_else(left).map(|code| UnitFailure {
+            let failure = failure.map(|it| (it.code.name().to_string(), it.program));
+            let left = || Some((scope?.fail.as_ref()?.code.clone(), None));
+            let failure = failure.or_else(left);
+            failures.extend(failure.map(|(code, program)| UnitFailure {
                 scope: before.id.clone(),
                 code,
+                program,
             }));
         }
 
@@ -439,16 +429,16 @@ impl Scope {
 
     fn record_failure(&mut self, failure: Failure, now: u64) {
         let fail = self.fail.get_or_insert_with(|| Fail {
-            code: failure.code.clone(),
-            class: RecordedClass::Known(failure.class),
+            code: failure.code.name().to_string(),
+            class: RecordedClass::Known(failure.code.class()),
             since: now,
             count: 0,
             extra: Map::new(),
         });
         fail.count = fail.count.saturating_add(1);
-        if failure.class == Class::Fix || fail.code == OUT_OF_TIME {
-            fail.code = failure.code;
-            fail.class = RecordedClass::Known(failure.class);
+        if failure.code.class() == Class::Fix || fail.code == Code::BudgetExhausted.name() {
+            fail.code = failure.code.name().to_string();
+            fail.class = RecordedClass::Known(failure.code.class());
         }
     }
 
