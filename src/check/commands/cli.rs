@@ -1,15 +1,17 @@
 use super::handout::{ack, due};
+use super::hints::hint;
 use super::job::JobChecks;
 use super::output::{guarded, hide_panic_messages, Output};
 use super::round::{conclude, tell_round_error, tell_saved};
 use super::session::{code_of, Session};
 use crate::check::core::engine::{AckResult, BaselineMark, Exit, MarkedUnit, Runner};
 use crate::check::core::rules::CheckRule;
+use crate::config::core::key::Job;
 use crate::shared::clock::SystemClock;
 use crate::shared::store::LOCK_WAIT;
 use crate::shared::text::escape_unprintable;
 use clap::{Parser, Subcommand, ValueEnum};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::io;
 
 #[derive(Parser)]
@@ -153,6 +155,7 @@ fn run(session: &Session, output: &mut Output) -> Exit {
             report.failures.len()
         ));
         session.tell_failures(&report.failures, output);
+        session.tell_ongoing(output);
     }
     exit
 }
@@ -173,14 +176,31 @@ fn preview(session: &Session, output: &mut Output) -> Exit {
             pending.len(),
             failed.unwrap_or_default()
         );
-        let urls = pending.iter().filter_map(|facts| facts.get("url"));
-        for url in urls.filter_map(Value::as_str) {
-            answer += &format!("  {}\n", escape_unprintable(url));
+        for line in pending.into_iter().filter_map(describe) {
+            answer += &format!("  {}\n", escape_unprintable(&line));
         }
     }
     output.answer(&answer);
     session.tell_failures(failures, output);
     Exit::of_round(&preview.report.verdict)
+}
+
+/// An item in a line, without text that other people wrote.
+fn describe(facts: &Map<String, Value>) -> Option<String> {
+    let text = |name| facts.get(name).and_then(Value::as_str);
+    if let Some(url) = text("url") {
+        return Some(url.to_string());
+    }
+    let (job, code) = (Job::parse(text("job")?)?, text("code")?);
+    let unit = text("failed_unit");
+    let failed = match (text("rule"), unit) {
+        (Some(rule), Some(unit)) => format!("{rule} {unit}"),
+        _ => job.name().to_string(),
+    };
+    Some(format!(
+        "{failed} ({code}): {}",
+        hint(code, job, unit.unwrap_or_default())
+    ))
 }
 
 fn baseline(session: &Session, output: &mut Output) -> Exit {
@@ -190,6 +210,13 @@ fn baseline(session: &Session, output: &mut Output) -> Exit {
         Ok(marked) => marked,
         Err(error) => return tell_round_error(&error, output),
     };
+    if marked.is_empty() {
+        output.answer(&format!(
+            "{}에는 기준이 필요한 점검이 없습니다\n",
+            session.checks.job.name()
+        ));
+        return Exit::OK;
+    }
     let remade = |unit: &MarkedUnit| matches!(unit.result, Ok((BaselineMark::Remade, _)));
     if round.created.is_some() || marked.iter().any(remade) {
         output.say(

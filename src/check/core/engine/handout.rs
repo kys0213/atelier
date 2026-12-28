@@ -85,6 +85,17 @@ impl Ledger {
             }
         });
         let items = items.collect();
+        Due {
+            at: now,
+            items,
+            in_progress,
+            lease_expired,
+            pending_remaining,
+            failing: self.failing(),
+        }
+    }
+
+    pub(super) fn failing(&self) -> Vec<FailingUnit> {
         let scopes = self.scopes.known.iter();
         let failing = scopes.filter_map(|(id, scope)| {
             let fail = scope.fail.as_ref()?;
@@ -96,14 +107,7 @@ impl Ledger {
                 consecutive: fail.count,
             })
         });
-        Due {
-            at: now,
-            items,
-            in_progress,
-            lease_expired,
-            pending_remaining,
-            failing: failing.collect(),
-        }
+        failing.collect()
     }
 
     /// Every known item becomes done, whatever its state.

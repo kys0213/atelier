@@ -163,6 +163,18 @@ impl Runner<'_> {
         self.change(|ledger, now| ledger.ack(keys, result, now))
     }
 
+    /// The memos in the ledger now.
+    pub fn memos(&self) -> Result<BTreeMap<ScopeId, Value>, RoundError> {
+        let scopes = self.scopes()?;
+        let document = self.ledger.read()?.unwrap_or_default();
+        let ledger = self.decode(document, self.clock.now())?;
+        let memos = scopes.into_iter().filter_map(|scope| {
+            let memo = ledger.memo(&scope)?.clone();
+            Some((scope, memo))
+        });
+        Ok(memos.collect())
+    }
+
     fn change<T>(&self, change: impl FnOnce(&mut Ledger, u64) -> T) -> Round<T> {
         match self.update(|ledger, now| Ok(change(ledger, now))) {
             Ok(changed) => Round {

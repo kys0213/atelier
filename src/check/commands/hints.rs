@@ -33,6 +33,24 @@ pub fn hint(code: &str, job: Job, unit: &str) -> String {
                 job.name()
             )
         }
+        "round_unfinished" => {
+            return format!(
+                "실행이 10분 안에 끝나지 않았습니다. `atelier check run {}`를 직접 실행해 끝나는지 확인하세요",
+                job.name()
+            )
+        }
+        "ledger_unreadable" => {
+            return format!(
+                "처리 기록을 읽을 수 없습니다. `atelier check preview {}`가 알려 주는 원인을 확인하세요",
+                job.name()
+            )
+        }
+        "items_unclaimed" => {
+            return format!(
+                "대기 건을 아무도 가져가지 않습니다. `atelier check due {}`를 부르는 자동화가 도는지 확인하세요. 직접 실행하면 건을 받아 갑니다",
+                job.name()
+            )
+        }
         _ => "원인을 구분하지 못했습니다. `gh issue list --repo github.com/<owner/repo>`를 직접 실행해 확인하세요",
     };
     text.to_string()

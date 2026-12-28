@@ -80,7 +80,7 @@ impl NewIssue {
         let author = shortened.text("author", issue.author, MAX_AUTHOR);
         let labels = shortened.labels(issue.labels);
         Found {
-            key: item_key(Rule::NewIssue, unit, &identity),
+            key: item_key(Rule::NewIssue, unit, &[&identity]),
             facts: Map::from_iter([
                 ("url".to_string(), issue.url.into()),
                 ("author_is_owner".to_string(), by_owner.into()),
