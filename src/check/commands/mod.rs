@@ -5,4 +5,4 @@ mod job;
 pub mod output;
 pub mod round;
 mod session;
-mod wake;
+pub mod wake;
