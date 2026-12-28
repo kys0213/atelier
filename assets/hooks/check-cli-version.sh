@@ -59,7 +59,7 @@ end_cli() {
     kill -9 "$pid" 2>/dev/null || true
   fi
 }
-trap 'end_cli; exit 0' HUP INT TERM
+trap '[[ -n "$pid" ]] || read -r -t 1 pid || true; end_cli; exit 0' HUP INT TERM
 {
   read -r pid || true
   status=0

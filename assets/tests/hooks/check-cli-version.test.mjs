@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -51,7 +52,7 @@ function checkVersion(path, timeout) {
     env: { HOME: home, PATH: path },
     input: '{}',
   })
-  return { code: run.status, stdout: run.stdout, stderr: run.stderr }
+  return { code: run.error ? run.error.code : run.status, stdout: run.stdout, stderr: run.stderr }
 }
 
 describe('check-cli-version.sh of an older plugin', () => {
@@ -205,6 +206,13 @@ describe('check-cli-version.sh with a CLI that leaves processes behind', () => {
     for (const pid of recordedPids()) if (pid > 1 && isAlive(pid)) process.kill(pid, 'SIGKILL')
   })
 
+  async function assertAllEnded(processes) {
+    const pids = recordedPids()
+    assert.equal(pids.length, processes, 'the fake CLI ran')
+    for (let tries = 0; tries < 50 && pids.some(isAlive); tries += 1) await sleep(20)
+    assert.deepEqual(pids.filter(isAlive), [])
+  }
+
   const hang = output => [record('$$'), output, 'exec /bin/sleep 25'].join('\n')
   const child = () => `/bin/sleep 25 &\n${record('$!')}`
 
@@ -222,10 +230,23 @@ describe('check-cli-version.sh with a CLI that leaves processes behind', () => {
       const run = checkVersion(`${installDir}:${SYSTEM_PATH}`, 20000)
 
       assert.deepEqual(run, { code: 0, stdout, stderr: '' })
-      const pids = recordedPids()
-      assert.equal(pids.length, processes, 'the fake CLI ran')
-      for (let tries = 0; tries < 50 && pids.some(isAlive); tries += 1) await sleep(20)
-      assert.deepEqual(pids.filter(isAlive), [])
+      await assertAllEnded(processes)
     })
   }
+
+  test('leaves no process when the hook is told to stop', async () => {
+    installScript([record('$$'), child(), 'wait'].join('\n'))
+    const hook = spawn(join(plugin, 'hooks/check-cli-version.sh'), [], {
+      cwd: root,
+      env: { HOME: home, PATH: `${installDir}:${SYSTEM_PATH}` },
+      stdio: ['ignore', 'ignore', 'ignore'],
+    })
+    const ended = once(hook, 'exit')
+    for (let tries = 0; tries < 200 && recordedPids().length < 2; tries += 1) await sleep(20)
+
+    hook.kill('SIGTERM')
+
+    assert.deepEqual(await ended, [0, null])
+    await assertAllEnded(2)
+  })
 })
