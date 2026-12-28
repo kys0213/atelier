@@ -1,0 +1,492 @@
+//! `code-style` when symbolic links lie on the way to the installed rules.
+
+use assert_cmd::Command;
+use predicates::prelude::*;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+use std::time::SystemTime;
+
+const INSTALL_DIR: &str = ".claude/rules/atelier/code-style";
+const PARENTS: [&str; 4] = [
+    ".claude",
+    ".claude/rules",
+    ".claude/rules/atelier",
+    INSTALL_DIR,
+];
+
+struct Sandbox {
+    tmp: tempfile::TempDir,
+}
+
+impl Sandbox {
+    /// `go`, `rust` and `cli` installed in `project`.
+    fn new() -> Self {
+        let sb = Sandbox {
+            tmp: tempfile::TempDir::new().unwrap(),
+        };
+        for rule in [
+            "lang/go/errors.md",
+            "lang/go/naming.md",
+            "lang/rust/naming.md",
+            "base/comments.md",
+            "app/cli/output.md",
+        ] {
+            write(&sb.source(rule), &format!("# {rule}\n"));
+        }
+        std::fs::create_dir(sb.at("project")).unwrap();
+        let installed = sb.run("install --lang go --lang rust --app cli");
+        assert_eq!(installed.status.code(), Some(0), "{installed:?}");
+        sb
+    }
+
+    fn at(&self, rel: &str) -> PathBuf {
+        self.tmp.path().join(rel)
+    }
+
+    fn source(&self, rel: &str) -> PathBuf {
+        self.at("plugin/rules/code-style").join(rel)
+    }
+
+    fn installed(&self, rel: &str) -> PathBuf {
+        self.at("project").join(INSTALL_DIR).join(rel)
+    }
+
+    fn run(&self, args: &str) -> Output {
+        self.run_in(&self.at("project"), args)
+    }
+
+    fn run_in(&self, project: &Path, args: &str) -> Output {
+        Command::cargo_bin("atelier")
+            .unwrap()
+            .env("HOME", self.at("home"))
+            .arg("code-style")
+            .args(args.split(' '))
+            .arg("--plugin-root")
+            .arg(self.at("plugin"))
+            .arg("--project-dir")
+            .arg(project)
+            .output()
+            .unwrap()
+    }
+
+    fn check(&self) -> (Option<i32>, String) {
+        let checked = self.run("check");
+        (
+            checked.status.code(),
+            String::from_utf8(checked.stdout).unwrap(),
+        )
+    }
+
+    /// Moves `path` to `target` and leaves a link in its place.
+    fn swap_for_link(&self, path: &Path, target: &Path) {
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::rename(path, target).unwrap();
+        link(target, path);
+    }
+
+    fn recorded(&self, kind: &str) -> serde_json::Value {
+        let record = std::fs::read_to_string(self.installed("installed.json")).unwrap();
+        serde_json::from_str::<serde_json::Value>(&record).unwrap()[kind].clone()
+    }
+}
+
+fn write(path: &Path, content: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, content).unwrap();
+}
+
+fn link(target: &Path, path: &Path) {
+    std::os::unix::fs::symlink(target, path).unwrap();
+}
+
+fn is_gone(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err()
+}
+
+/// Every path under `dir` with when it was written and the content or the
+/// target it has.
+fn tree(dir: &Path) -> Vec<(PathBuf, SystemTime, Vec<u8>)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        let content = if meta.is_symlink() {
+            let target = std::fs::read_link(&path).unwrap();
+            target.to_str().unwrap().as_bytes().to_vec()
+        } else if meta.is_dir() {
+            found.extend(tree(&path));
+            Vec::new()
+        } else {
+            std::fs::read(&path).unwrap()
+        };
+        found.push((path, meta.modified().unwrap(), content));
+    }
+    found.sort();
+    found
+}
+
+const NOTHING: [PathBuf; 0] = [];
+
+fn rules_and_record(dir: &Path) -> Vec<PathBuf> {
+    let paths = tree(dir).into_iter().map(|(path, ..)| path);
+    paths
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|kind| kind == "md" || kind == "json")
+        })
+        .collect()
+}
+
+fn text(bytes: &[u8]) -> &str {
+    std::str::from_utf8(bytes).unwrap()
+}
+
+const SELECTIONS: [&str; 5] = [
+    "uninstall --lang go",
+    "uninstall --lang go --app cli",
+    "uninstall --app cli",
+    "uninstall --lang go --lang rust",
+    "uninstall --lang go --lang rust --app cli",
+];
+
+#[test]
+fn uninstall_stops_when_a_parent_folder_leads_out_of_the_project() {
+    let mut wrong = Vec::new();
+    for parent in PARENTS {
+        for args in SELECTIONS {
+            let sb = Sandbox::new();
+            let link = sb.at("project").join(parent);
+            sb.swap_for_link(&link, &sb.at("outside/shared"));
+            let real = std::fs::canonicalize(sb.installed("")).unwrap();
+            let before = tree(sb.tmp.path());
+
+            let output = sb.run(args);
+
+            let expected = format!(
+                "Error: the rules are outside the project, so nothing was changed: {} is a symbolic link, and the rules are really in {}. To detach only this project, remove that link yourself; whatever else it leads to is detached too. To remove the rules for everyone who uses them, delete what is in {} yourself.\n",
+                link.display(),
+                real.display(),
+                real.display()
+            );
+            if output.status.code() != Some(2)
+                || !output.stdout.is_empty()
+                || text(&output.stderr) != expected
+                || tree(sb.tmp.path()) != before
+            {
+                wrong.push(format!("{parent}, {args}: {output:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn what_the_error_says_detaches_the_project_or_removes_the_rules() {
+    for parent in PARENTS {
+        let shared = || {
+            let sb = Sandbox::new();
+            let link = sb.at("project").join(parent);
+            sb.swap_for_link(&link, &sb.at("other").join(parent));
+            let real = std::fs::canonicalize(sb.at("other")).unwrap();
+            let stopped = sb.run("uninstall --lang go --lang rust");
+            assert_eq!(stopped.status.code(), Some(2), "{parent}: {stopped:?}");
+            let there = format!(
+                "yourself, or run uninstall with --project-dir {}.\n",
+                real.display()
+            );
+            assert!(text(&stopped.stderr).ends_with(&there), "{stopped:?}");
+            (sb, link, real)
+        };
+        let is_not_installed = |sb: &Sandbox| {
+            let (code, stdout) = sb.check();
+            assert_eq!(code, Some(2), "{parent}: {stdout}");
+            assert!(stdout.starts_with("code-style=NOT_INSTALLED"), "{stdout}");
+        };
+
+        let (sb, link, _) = shared();
+        let outside = tree(&sb.at("other"));
+        std::fs::remove_file(&link).unwrap();
+        is_not_installed(&sb);
+        assert_eq!(tree(&sb.at("other")), outside, "{parent}");
+
+        let (sb, _, real) = shared();
+        let there = sb.run_in(&real, "uninstall --lang go --lang rust");
+        assert_eq!(there.status.code(), Some(0), "{parent}: {there:?}");
+        assert_eq!(
+            rules_and_record(&real.join(INSTALL_DIR)),
+            NOTHING,
+            "{parent}"
+        );
+
+        let (sb, _, real) = shared();
+        std::fs::remove_dir_all(real.join(INSTALL_DIR)).unwrap();
+        std::fs::create_dir(real.join(INSTALL_DIR)).unwrap();
+        is_not_installed(&sb);
+    }
+}
+
+#[test]
+fn a_neighbour_whose_name_starts_like_the_project_is_outside() {
+    let sb = Sandbox::new();
+    sb.swap_for_link(&sb.at("project/.claude"), &sb.at("project2/.claude"));
+    let before = tree(sb.tmp.path());
+
+    let output = sb.run("uninstall --lang go");
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(tree(sb.tmp.path()), before);
+}
+
+#[test]
+fn the_error_names_the_link_that_leaves_the_project() {
+    let sb = Sandbox::new();
+    sb.swap_for_link(&sb.at("project/.claude/rules"), &sb.at("out\nside"));
+    sb.swap_for_link(&sb.at("project/.claude"), &sb.at("project/inside"));
+
+    let output = sb.run("uninstall --lang go");
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let named = format!(
+        "{} is a symbolic link",
+        sb.at("project/.claude/rules").display()
+    );
+    let stderr = text(&output.stderr);
+    assert!(stderr.contains(&named), "{stderr}");
+    assert!(stderr.contains(r"out\u{a}side"), "{stderr}");
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+}
+
+#[test]
+fn uninstall_works_as_usual_when_the_links_stay_in_the_project() {
+    type Prepare = fn(&Sandbox) -> PathBuf;
+    let mut cases: Vec<(String, Prepare, Option<&str>)> = vec![
+        ("no link".into(), |sb| sb.at("project"), None),
+        (
+            "the project is a link".into(),
+            |sb| {
+                link(&sb.at("project"), &sb.at("alias"));
+                sb.at("alias")
+            },
+            None,
+        ),
+        (
+            "a link before the project".into(),
+            |sb| {
+                std::fs::create_dir(sb.at("deep")).unwrap();
+                link(sb.tmp.path(), &sb.at("deep/back"));
+                sb.at("deep/back/project")
+            },
+            None,
+        ),
+    ];
+    for parent in PARENTS {
+        cases.push((parent.into(), |sb| sb.at("project"), Some(parent)));
+    }
+    for (case, prepare, parent) in cases {
+        let sb = Sandbox::new();
+        if let Some(parent) = parent {
+            sb.swap_for_link(&sb.at("project").join(parent), &sb.at("project/kept/here"));
+        }
+        let project = prepare(&sb);
+
+        let output = sb.run_in(&project, "uninstall --lang go");
+
+        assert_eq!(output.status.code(), Some(0), "{case}: {output:?}");
+        let copy = project.join(INSTALL_DIR).join("go/errors.md");
+        let stdout = text(&output.stdout);
+        assert!(
+            stdout.contains(&format!("removed: {0} (backup: {0}.bak-", copy.display())),
+            "{case}: {stdout}"
+        );
+        assert!(stdout.ends_with("→ 0 installed, 0 synced, 2 removed, 0 unchanged, 0 excluded\n"));
+        assert!(is_gone(&sb.installed("go/errors.md")), "{case}");
+        assert_eq!(sb.recorded("langs"), serde_json::json!(["rust"]), "{case}");
+        assert_eq!(sb.check().0, Some(0), "{case}");
+    }
+}
+
+#[test]
+fn uninstall_removes_only_the_link_to_a_group() {
+    for (target, shown) in [
+        ("outside/shared", None),
+        ("project/kept/shared", None),
+        ("outside/shared", Some("../../../../../outside/shared")),
+        ("outside/shared", Some("../../../../../hop")),
+    ] {
+        for (group, args, langs, apps) in [
+            ("go", "uninstall --lang go", Some(["rust"].as_slice()), 1),
+            ("cli", "uninstall --app cli", Some(&["go", "rust"]), 0),
+            ("go", "uninstall --lang go --lang rust", None, 0),
+            ("base", "uninstall --lang go --lang rust", None, 0),
+            ("cli", "uninstall --lang go --lang rust", None, 0),
+        ] {
+            let sb = Sandbox::new();
+            let folder = sb.installed(group);
+            let target = sb.at(target);
+            sb.swap_for_link(&folder, &target);
+            std::fs::write(target.join("notes.txt"), [0xff]).unwrap();
+            std::fs::write(target.join("own.md"), [0xff]).unwrap();
+            let shown = match shown {
+                Some(relative) => {
+                    link(&target, &sb.at("hop"));
+                    std::fs::remove_file(&folder).unwrap();
+                    link(Path::new(relative), &folder);
+                    PathBuf::from(relative)
+                }
+                None => target.clone(),
+            };
+            let before = tree(&target);
+            let case = format!("{group} -> {}, {args}", shown.display());
+
+            let output = sb.run(args);
+
+            assert_eq!(output.status.code(), Some(0), "{case}: {output:?}");
+            let line = format!(
+                "removed: {} (only the link to {})\n",
+                folder.display(),
+                shown.display()
+            );
+            let stdout = text(&output.stdout);
+            assert!(stdout.contains(&line), "{case}: {stdout}");
+            assert_eq!(tree(&target), before, "{case}");
+            assert!(is_gone(&folder), "{case}");
+            match langs {
+                Some(langs) => {
+                    assert_eq!(sb.recorded("langs"), serde_json::json!(langs), "{case}");
+                    let left = sb.recorded("apps").as_array().unwrap().len();
+                    assert_eq!(left, apps, "{case}");
+                    assert!(stdout.contains(", 1 removed, "), "{case}: {stdout}");
+                    assert_eq!(sb.check().0, Some(0), "{case}");
+                }
+                None => {
+                    assert_eq!(rules_and_record(&sb.installed("")), NOTHING, "{case}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_group_linked_to_another_group_leaves_that_group_alone() {
+    let sb = Sandbox::new();
+    std::fs::rename(sb.installed("go"), sb.at("kept")).unwrap();
+    link(Path::new("rust"), &sb.installed("go"));
+
+    let output = sb.run("uninstall --lang go");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(sb.installed("rust/naming.md").is_file());
+    assert_eq!(sb.check().0, Some(0));
+}
+
+#[test]
+fn uninstall_removes_only_the_link_to_a_rule() {
+    for (rule, args) in [
+        ("go/errors.md", "uninstall --lang go"),
+        ("cli/output.md", "uninstall --app cli"),
+        ("base/comments.md", "uninstall --lang go --lang rust"),
+    ] {
+        let sb = Sandbox::new();
+        let copy = sb.installed(rule);
+        let target = sb.at("outside/rule.md");
+        sb.swap_for_link(&copy, &target);
+        let before = tree(&sb.at("outside"));
+
+        let output = sb.run(args);
+
+        assert_eq!(output.status.code(), Some(0), "{rule}: {output:?}");
+        let line = format!(
+            "removed: {0} (only the link to {1}, backup: {0}.bak-",
+            copy.display(),
+            target.display()
+        );
+        let stdout = text(&output.stdout);
+        assert!(stdout.contains(&line), "{rule}: {stdout}");
+        assert_eq!(tree(&sb.at("outside")), before, "{rule}");
+        assert!(is_gone(&copy), "{rule}");
+        let backups = tree(copy.parent().unwrap());
+        let backup = format!("{}.bak-", copy.display());
+        assert!(
+            backups.iter().any(
+                |(path, _, content)| path.to_str().unwrap().starts_with(&backup)
+                    && *content == std::fs::read(&target).unwrap()
+            ),
+            "{rule}: {backups:?}"
+        );
+    }
+}
+
+#[test]
+fn one_group_that_cannot_be_removed_keeps_every_group() {
+    let sb = Sandbox::new();
+    sb.swap_for_link(&sb.installed("cli"), &sb.at("outside/cli"));
+    sb.swap_for_link(&sb.installed("go/errors.md"), &sb.at("outside/errors.md"));
+    std::fs::write(sb.installed("rust/naming.md"), [0xff]).unwrap();
+    let before = tree(sb.tmp.path());
+
+    for args in [
+        "uninstall --lang rust --app cli",
+        "uninstall --lang go --lang rust",
+    ] {
+        let output = sb.run(args);
+        assert_eq!(output.status.code(), Some(2), "{args}: {output:?}");
+        assert!(text(&output.stderr).contains("is not valid UTF-8"));
+        assert_eq!(tree(sb.tmp.path()), before, "{args}");
+    }
+}
+
+#[test]
+fn install_and_update_write_through_links() {
+    for args in ["install --lang go", "update"] {
+        for linked in [PARENTS.as_slice(), &["go", "go/errors.md"]].concat() {
+            let sb = Sandbox::new();
+            let path = if linked.starts_with('.') {
+                sb.at("project").join(linked)
+            } else {
+                sb.installed(linked)
+            };
+            sb.swap_for_link(&path, &sb.at("outside/shared"));
+            let copy = std::fs::canonicalize(sb.installed("go/errors.md")).unwrap();
+            write(&copy, "old\n");
+
+            let output = sb.run(args);
+
+            let case = format!("{args}, {linked}");
+            assert_eq!(output.status.code(), Some(0), "{case}: {output:?}");
+            let stdout = text(&output.stdout);
+            assert!(
+                predicate::str::contains("synced: ").eval(stdout),
+                "{case}: {stdout}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&copy).unwrap(),
+                "# lang/go/errors.md\n",
+                "{case}"
+            );
+            assert!(std::fs::symlink_metadata(&path).unwrap().is_symlink());
+        }
+    }
+}
+
+#[test]
+fn update_removes_an_orphaned_rule_through_a_linked_folder_with_a_backup() {
+    let sb = Sandbox::new();
+    sb.swap_for_link(&sb.installed("go"), &sb.at("outside/go"));
+    std::fs::remove_file(sb.source("lang/go/errors.md")).unwrap();
+
+    let output = sb.run("update");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(is_gone(&sb.at("outside/go/errors.md")));
+    let left = tree(&sb.at("outside/go"));
+    assert!(
+        left.iter().any(
+            |(path, _, content)| path.to_str().unwrap().contains("errors.md.bak-")
+                && content == b"# lang/go/errors.md\n"
+        ),
+        "{left:?}"
+    );
+    assert!(std::fs::symlink_metadata(sb.installed("go"))
+        .unwrap()
+        .is_symlink());
+}

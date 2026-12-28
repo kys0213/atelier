@@ -4,6 +4,7 @@
 //! verbatim-copy judgement drift already owns is reused unchanged.
 
 use crate::drift::core::artifact::{ArtifactFs, RealArtifactFs};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DirEntries {
@@ -18,7 +19,12 @@ pub trait RuleTreeFs: ArtifactFs {
     fn list_dir(&self, path: &str) -> Result<DirEntries, String>;
     /// Writes `content`, creating any missing parent directories first.
     fn write_creating_parents(&self, path: &str, content: &str) -> Result<(), String>;
+    /// Removes a file, or a symbolic link and not what it leads to.
     fn remove_file(&self, path: &str) -> Result<(), String>;
+    /// Where the symbolic link at `path` points, as it is written there.
+    fn link_target(&self, path: &str) -> Option<String>;
+    /// `path` with every symbolic link on it followed.
+    fn real_path(&self, path: &str) -> Result<PathBuf, String>;
 }
 
 impl RuleTreeFs for RealArtifactFs {
@@ -52,5 +58,14 @@ impl RuleTreeFs for RealArtifactFs {
 
     fn remove_file(&self, path: &str) -> Result<(), String> {
         std::fs::remove_file(path).map_err(|e| format!("{path}: {e}"))
+    }
+
+    fn link_target(&self, path: &str) -> Option<String> {
+        let target = std::fs::read_link(path).ok()?;
+        Some(target.to_string_lossy().into_owned())
+    }
+
+    fn real_path(&self, path: &str) -> Result<PathBuf, String> {
+        std::fs::canonicalize(path).map_err(|e| format!("{path}: {e}"))
     }
 }
