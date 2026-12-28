@@ -1,6 +1,8 @@
 mod check_engine_mocks;
 
-use atelier::check::core::engine::{BaselineMark, Class, Exit, Ledger, Outcome, Scan, Verdict};
+use atelier::check::core::engine::{
+    BaselineMark, Class, Exit, Ledger, Outcome, Scan, UnknownRound, Verdict,
+};
 use check_engine_mocks::*;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -72,8 +74,11 @@ fn an_issue_only_a_dropped_round_saw_is_left_for_the_next_round() {
             memo: Some(json!({"cursor": cursor})),
         })
     };
-    let newer_rounds = [(read(&[], 4), 1), (failed("network", Class::Transient), 5)];
-    for (outcome, exit) in newer_rounds {
+    let newer_rounds = [
+        (read(&[], 4), 1, vec![]),
+        (failed("network", Class::Transient), 5, vec!["network"]),
+    ];
+    for (outcome, exit, left) in newer_rounds {
         let mut ledger = with_items(json!({}));
         round(&mut ledger, read(&[], 4), NOW);
         let older = ledger.begin(&[scope(APP)], NOW);
@@ -81,8 +86,11 @@ fn an_issue_only_a_dropped_round_saw_is_left_for_the_next_round() {
         commit(&mut ledger, &newer, outcome, NOW);
         let applied = at(&json_of(&ledger), APP).clone();
 
-        let dropped = commit(&mut ledger, &older, read(&["issue-5"], 5), NOW);
-        assert_eq!(Exit::of_round(&dropped).code(), exit);
+        let outcomes = BTreeMap::from([(scope(APP), read(&["issue-5"], 5))]);
+        let dropped = ledger.commit(&older, outcomes, NOW).unwrap();
+        assert_eq!(Exit::of_round(&dropped.verdict).code(), exit);
+        let codes = dropped.failures.iter().map(|failure| &failure.code);
+        assert_eq!(codes.collect::<Vec<_>>(), left);
         let document = json_of(&ledger);
         assert_eq!(at(&document, APP), &applied);
         assert_eq!(
@@ -245,6 +253,26 @@ fn every_unit_gets_its_turn_when_a_round_can_only_read_one() {
 }
 
 #[test]
+fn a_real_failure_is_not_hidden_by_the_time_that_ended_before() {
+    let timeout = || failed("timeout", Class::Transient);
+    let later = || failed("a_later_code", Class::Fix);
+    for (outcomes, code, class) in [
+        ([not_tried(), timeout()], "timeout", "transient"),
+        ([timeout(), not_tried()], "timeout", "transient"),
+        ([not_tried(), later()], "a_later_code", "fix"),
+        ([later(), not_tried()], "a_later_code", "fix"),
+        ([not_tried(), not_tried()], "budget_exhausted", "transient"),
+    ] {
+        let mut ledger = load(json!({"schema": 1}), NOW);
+        for (outcome, now) in outcomes.into_iter().zip([NOW, NOW + HOUR]) {
+            round(&mut ledger, outcome, now);
+        }
+        let fail = json!({"code": code, "class": class, "since": NOW, "count": 2});
+        assert_eq!(at(&json_of(&ledger), APP)["fail"], fail);
+    }
+}
+
+#[test]
 fn a_round_that_did_not_try_a_unit_outdates_nothing() {
     let start = with_items(json!({"k": item(json!({"state": "pending"}))}));
 
@@ -281,7 +309,8 @@ fn a_baseline_is_marked_once_and_outdates_rounds_already_reading() {
     assert_eq!(marked["baseline"], json!({"at": NOW}));
     assert_eq!(marked["fail"], Value::Null);
     let done = json_of(&ledger)["runs"]["done"].clone();
-    ledger.finish_baseline(&first);
+    ledger.finish_baseline(&first).unwrap();
+    assert_eq!(ledger.finish_baseline(&first), Err(UnknownRound));
     let runs = &json_of(&ledger)["runs"];
     assert_eq!((&runs["open"]["3"], &runs["done"]), (&Value::Null, &done));
 
@@ -510,7 +539,7 @@ fn a_repo_spelled_another_way_is_the_same_unit() {
 
     let outcomes = BTreeMap::from([(respelled, complete(&["p", "c", "d"]))]);
     let report = ledger.commit(&ticket, outcomes, NOW).unwrap();
-    assert_eq!((report.added, report.failed), (0, 0));
+    assert_eq!((report.added, report.failures), (0, vec![]));
     let document = json_of(&ledger);
     let units = document["scopes"]["new.issue"].as_object().unwrap();
     assert_eq!(units.keys().collect::<Vec<_>>(), [APP]);

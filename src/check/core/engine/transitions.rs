@@ -7,6 +7,8 @@ use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 pub(super) const LEASE: u64 = 60 * 60;
+/// The code of a unit that was not tried because the time ended.
+pub(super) const OUT_OF_TIME: &str = "budget_exhausted";
 const KEEP_DONE: u64 = 30 * 24 * 60 * 60;
 const KEEP_OPEN: u64 = 24 * 60 * 60;
 
@@ -16,6 +18,16 @@ pub struct Ticket {
     gen: u64,
     at: u64,
     scopes: Vec<TicketScope>,
+    forgotten: Vec<Forgotten>,
+}
+
+/// Work that nobody finished in a scope that left the settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Forgotten {
+    pub scope: ScopeId,
+    pub pending: usize,
+    /// Handed out, also when the lease has ended.
+    pub claimed: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -29,6 +41,10 @@ impl Ticket {
     /// The longest unread scope comes first.
     pub fn scopes(&self) -> &[TicketScope] {
         &self.scopes
+    }
+
+    pub(super) fn into_forgotten(self) -> Vec<Forgotten> {
+        self.forgotten
     }
 }
 
@@ -83,6 +99,9 @@ pub enum Outcome {
     Failed(Failure),
     /// Never tried. The scope keeps its turn in the next round.
     NotTried(Failure),
+    /// Not tried before its baseline is marked. The scope keeps its turn in the
+    /// next baseline.
+    NoBaseline(Failure),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,14 +130,28 @@ pub struct CommitReport {
     pub verdict: Verdict,
     pub added: usize,
     pub pending: usize,
-    pub failed: usize,
+    pub failures: Vec<UnitFailure>,
+}
+
+/// A unit that the round could not read to its end, and the code of the reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitFailure {
+    pub scope: ScopeId,
+    pub code: String,
 }
 
 impl Ledger {
     /// Starts a round over `units`, the scopes in the settings. Scopes of known
     /// rules outside `units` are forgotten.
     pub fn begin(&mut self, units: &[ScopeId], now: u64) -> Ticket {
-        self.scopes.known.retain(|id, _| units.contains(id));
+        let mut forgotten = Vec::new();
+        self.scopes.known.retain(|id, scope| {
+            let stays = units.contains(id);
+            if !stays {
+                forgotten.extend(scope.unfinished(id));
+            }
+            stays
+        });
         for id in units {
             self.scopes.known.entry(id.clone()).or_default();
         }
@@ -143,6 +176,7 @@ impl Ledger {
             gen: self.gen,
             at: now,
             scopes: scopes.collect(),
+            forgotten,
         }
     }
 
@@ -156,27 +190,38 @@ impl Ledger {
     ) -> Result<CommitReport, UnknownRound> {
         self.expect_open(ticket)?;
         let all_read = AllRead::prove(&ticket.scopes, &outcomes);
-        let (mut added, mut failed) = (0, 0);
+        let mut added = 0;
+        let mut failures = Vec::new();
         for before in &ticket.scopes {
             let outcome = outcomes.remove(&before.id);
-            let read = matches!(outcome, Some(Outcome::Complete(_)));
+            let code = match &outcome {
+                Some(Outcome::Complete(_)) => None,
+                Some(
+                    Outcome::Failed(failure)
+                    | Outcome::NotTried(failure)
+                    | Outcome::NoBaseline(failure),
+                ) => Some(failure.code.clone()),
+                None => Some("unknown".to_string()),
+            };
             let mut scope = self.scopes.known.get_mut(&before.id);
             let current = scope
                 .as_mut()
                 .filter(|scope| ticket.gen > scope.gen && before.baseline == scope.baseline);
             if let (Some(scope), Some(outcome)) = (current, outcome) {
-                if !matches!(outcome, Outcome::NotTried(_)) {
+                if matches!(outcome, Outcome::Complete(_) | Outcome::Failed(_)) {
                     scope.gen = ticket.gen;
                 }
                 added += scope.apply(outcome, now);
             }
-            if !read || scope.is_some_and(|scope| scope.fail.is_some()) {
-                failed += 1;
-            }
+            let left = || Some(scope?.fail.as_ref()?.code.clone());
+            failures.extend(code.or_else(left).map(|code| UnitFailure {
+                scope: before.id.clone(),
+                code,
+            }));
         }
 
         let pending = self.count(|state| *state == State::Pending);
-        let verdict = match all_read.filter(|_| failed == 0) {
+        let verdict = match all_read.filter(|_| failures.is_empty()) {
             _ if pending > 0 => Verdict::Pending,
             Some(proof) => Verdict::Quiet(proof),
             None => Verdict::Failed,
@@ -197,7 +242,7 @@ impl Ledger {
             verdict,
             added,
             pending,
-            failed,
+            failures,
         })
     }
 
@@ -226,9 +271,38 @@ impl Ledger {
         Ok(BaselineMark::Marked)
     }
 
+    /// Puts a scope whose baseline could not be read behind the others.
+    pub fn pass_turn(&mut self, ticket: &Ticket, id: &ScopeId) -> Result<(), UnknownRound> {
+        self.expect_open(ticket)?;
+        if let Some(scope) = self.scopes.known.get_mut(id) {
+            scope.gen = scope.gen.max(ticket.gen);
+        }
+        Ok(())
+    }
+
     /// Ends a round that only marked baselines.
-    pub fn finish_baseline(&mut self, ticket: &Ticket) {
+    pub fn finish_baseline(&mut self, ticket: &Ticket) -> Result<(), UnknownRound> {
+        self.expect_open(ticket)?;
         self.runs.open.remove(&ticket.gen);
+        Ok(())
+    }
+
+    pub fn memo(&self, id: &ScopeId) -> Option<&Value> {
+        self.scopes.known.get(id)?.memo.as_ref()
+    }
+
+    /// The verified facts of the items that wait in a scope, in the order they
+    /// are handed out.
+    pub fn pending_facts(&self, id: &ScopeId) -> Vec<&Map<String, Value>> {
+        let items = self.scopes.known.get(id).map(|scope| &scope.items);
+        let mut pending: Vec<_> = items
+            .into_iter()
+            .flatten()
+            .filter(|(_, item)| item.state == State::Pending)
+            .collect();
+        pending.sort_by_key(|(key, item)| (item.first, *key));
+        let facts = pending.into_iter().map(|(_, item)| &item.content.facts);
+        facts.collect()
     }
 
     fn expect_open(&self, ticket: &Ticket) -> Result<(), UnknownRound> {
@@ -243,10 +317,25 @@ impl Ledger {
 }
 
 impl Scope {
+    fn unfinished(&self, id: &ScopeId) -> Option<Forgotten> {
+        let count = |matching: fn(&State) -> bool| {
+            let items = self.items.values();
+            items.filter(|item| matching(&item.state)).count()
+        };
+        let forgotten = Forgotten {
+            scope: id.clone(),
+            pending: count(|state| matches!(state, State::Pending)),
+            claimed: count(|state| matches!(state, State::Claimed { .. })),
+        };
+        (forgotten.pending + forgotten.claimed > 0).then_some(forgotten)
+    }
+
     /// Returns the number of items not seen before.
     fn apply(&mut self, outcome: Outcome, now: u64) -> usize {
         match outcome {
-            Outcome::Failed(failure) | Outcome::NotTried(failure) => {
+            Outcome::Failed(failure)
+            | Outcome::NotTried(failure)
+            | Outcome::NoBaseline(failure) => {
                 self.record_failure(failure, now);
                 0
             }
@@ -267,7 +356,7 @@ impl Scope {
             extra: Map::new(),
         });
         fail.count = fail.count.saturating_add(1);
-        if failure.class == Class::Fix {
+        if failure.class == Class::Fix || fail.code == OUT_OF_TIME {
             fail.code = failure.code;
             fail.class = RecordedClass::Known(failure.class);
         }

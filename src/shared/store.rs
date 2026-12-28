@@ -132,6 +132,10 @@ impl AtelierHome {
         })
     }
 
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     /// `name` is a path of at most one folder. `schema` is the highest version
     /// this binary understands.
     pub fn document(&self, name: &str, schema: u64) -> Document {

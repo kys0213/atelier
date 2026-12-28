@@ -629,3 +629,46 @@ fn a_refusal_names_the_overlap_to_fix_first() {
     assert_eq!(first_overlap.code, 3);
     assert!(!first_overlap.stderr.contains(hint));
 }
+
+#[test]
+fn only_characters_that_would_change_the_screen_are_escaped() {
+    let escaped = [
+        '\0', '\n', '\u{1b}', '\u{7f}', '\u{85}', '\u{9f}', '\u{61c}', '\u{200e}', '\u{200f}',
+        '\u{2028}', '\u{202e}', '\u{2066}', '\u{2069}',
+    ];
+    let shown = [
+        ' ', '~', '\u{a0}', '한', '\u{200d}', '\u{2010}', '\u{2027}', '\u{202f}', '\u{2065}',
+        '\u{206a}',
+    ];
+    let names: Vec<String> = escaped.iter().chain(&shown).map(char::to_string).collect();
+    let home = Home::with_config(json!({"schema": 1, "jobs": {"intake": {"checks": names}}}));
+
+    let codes = escaped.map(|c| format!("\\u{{{:x}}}\n", u32::from(c)));
+    let texts = shown.map(|c| format!("{c}\n"));
+    let expected = codes.concat() + &texts.concat();
+    assert_eq!(home.run(&["get", "jobs.intake.checks"]).stdout, expected);
+}
+
+#[test]
+fn saved_repos_are_followed_by_the_job_that_needs_a_baseline() {
+    let hint = |job: &str| format!("`atelier check baseline {job}`");
+    let home = Home::new();
+    let set = home.run(&["set", "repos", "example-org/app"]);
+    assert_eq!(set.code, 0);
+    assert!(set.stderr.contains(&hint("intake")), "{}", set.stderr);
+
+    for args in [
+        &["set", "account", "octocat"][..],
+        &["set", "--unset", "repos"],
+    ] {
+        assert!(!home.run(args).stderr.contains("baseline"), "{args:?}");
+    }
+
+    let moved = Home::with_config(json!({"schema": 1, "jobs":
+        {"intake": {"checks": ["health"]}, "health": {"checks": ["new"]}}}));
+    let set = moved.run(&["set", "repos", "example-org/app"]);
+    assert!(set.stderr.contains(&hint("health")), "{}", set.stderr);
+    let unwatched = Home::with_config(json!({"schema": 1, "jobs": {"intake": {"checks": []}}}));
+    let set = unwatched.run(&["set", "repos", "example-org/app"]);
+    assert!(!set.stderr.contains("baseline"), "{}", set.stderr);
+}

@@ -164,12 +164,14 @@ impl Settings {
         &self.warnings
     }
 
-    fn values(&self, key: Key) -> Vec<String> {
+    /// Empty when there is no value.
+    pub fn values(&self, key: Key) -> Vec<String> {
         self.get(key)
             .map_or_else(Vec::new, |setting| setting.values().to_vec())
     }
 
-    fn rules(&self, job: Job) -> Vec<Rule> {
+    /// The known rules of a job.
+    pub fn rules(&self, job: Job) -> Vec<Rule> {
         let checks = self.values(Key::Checks(job));
         let mut rules = Vec::new();
         for rule in checks.iter().filter_map(|check| rules_of(check)).flatten() {

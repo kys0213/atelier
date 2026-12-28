@@ -24,6 +24,10 @@ impl Job {
         }
     }
 
+    pub fn parse(name: &str) -> Option<Job> {
+        Job::ALL.into_iter().find(|job| job.name() == name)
+    }
+
     fn default_check(self) -> &'static str {
         match self {
             Job::Intake => "new",

@@ -9,3 +9,4 @@ pub mod process;
 pub mod replace;
 pub mod shell;
 pub mod store;
+pub mod text;

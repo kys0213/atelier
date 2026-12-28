@@ -1,7 +1,9 @@
 use crate::config::commands::{ConfigError, ConfigService};
-use crate::config::core::key::Key;
+use crate::config::core::checks::Rule;
+use crate::config::core::key::{Job, Key};
 use crate::config::core::settings::{Problem, Setting, Settings, SCHEMA};
 use crate::shared::store::AtelierHome;
+use crate::shared::text::escape_unprintable;
 use clap::{CommandFactory as _, Parser, Subcommand};
 use std::io::{self, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
@@ -93,7 +95,8 @@ pub fn run(cli: Cli) -> i32 {
     }
 }
 
-fn error_lines(error: &ConfigError, file: &Path) -> Vec<String> {
+/// The lines for the user. `file` is the settings file.
+pub fn error_lines(error: &ConfigError, file: &Path) -> Vec<String> {
     match error {
         ConfigError::Store(error) => vec![error.line()],
         ConfigError::Invalid(problems) => problems
@@ -167,6 +170,14 @@ fn execute(service: &ConfigService, command: Commands) -> Result<i32, ConfigErro
                 "저장했습니다"
             };
             say(&format!("{name}: {done}"));
+            if key == Key::Repos && !values.is_empty() {
+                if let Some(job) = job_with(service, Rule::NewIssue) {
+                    say(&format!(
+                        "처음 넣은 저장소가 있으면 `atelier check baseline {}`로 지금 있는 이슈를 확인한 것으로 표시하세요",
+                        job.name()
+                    ));
+                }
+            }
             Ok(OK)
         }
         Commands::List => {
@@ -177,6 +188,13 @@ fn execute(service: &ConfigService, command: Commands) -> Result<i32, ConfigErro
             Ok(print(&lines(&Key::ALL.map(|key| describe(&settings, key)))))
         }
     }
+}
+
+/// `None` when no job has the rule or the settings have mistakes.
+fn job_with(service: &ConfigService, rule: Rule) -> Option<Job> {
+    let settings = service.settings().ok()?;
+    let mut jobs = Job::ALL.into_iter();
+    jobs.find(|job| settings.rules(*job).contains(&rule))
 }
 
 fn describe(settings: &Settings, key: Key) -> String {
@@ -197,21 +215,6 @@ fn cannot_run(path: &str) -> Option<&'static str> {
         Ok(_) => None,
         Err(_) => Some("파일이 없습니다"),
     }
-}
-
-/// Shows characters that would move the cursor or reorder the text as `\u{…}`.
-fn escape_unprintable(text: &str) -> String {
-    let mut shown = String::new();
-    for c in text.chars() {
-        let hidden = c.is_control()
-            || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-        if hidden {
-            shown.extend(c.escape_unicode());
-        } else {
-            shown.push(c);
-        }
-    }
-    shown
 }
 
 fn lines(items: &[String]) -> String {
