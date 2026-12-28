@@ -367,6 +367,27 @@ fn uninstall_removes_only_the_link_to_a_group() {
 }
 
 #[test]
+fn nothing_behind_a_link_is_removed_without_a_record() {
+    for linked in [PARENTS.as_slice(), &["go", "cli", "base"]].concat() {
+        for args in ["--lang go", "--lang go --lang rust --lang cli"] {
+            let sb = Sandbox::new();
+            std::fs::remove_file(sb.installed("installed.json")).unwrap();
+            let (path, code) = match linked.strip_prefix('.') {
+                Some(_) => (sb.at("project").join(linked), 2),
+                None => (sb.installed(linked), 0),
+            };
+            sb.swap_for_link(&path, &sb.at("outside/shared"));
+            let before = tree(&sb.at("outside"));
+
+            let output = sb.run(&format!("uninstall {args}"));
+
+            assert_eq!(output.status.code(), Some(code), "{linked}: {output:?}");
+            assert_eq!(tree(&sb.at("outside")), before, "{linked}, {args}");
+        }
+    }
+}
+
+#[test]
 fn a_group_linked_to_another_group_leaves_that_group_alone() {
     let sb = Sandbox::new();
     std::fs::rename(sb.installed("go"), sb.at("kept")).unwrap();
