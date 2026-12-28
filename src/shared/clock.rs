@@ -21,6 +21,32 @@ impl Clock for SystemClock {
     }
 }
 
+/// The date and time in the time zone of this computer, without the date when
+/// it is the one of `now`. Both are seconds since the epoch.
+pub fn local_time(at: u64, now: u64) -> String {
+    let (Some(then), Some(today)) = (local(at), local(now)) else {
+        return format!("epoch {at}");
+    };
+    let date = |time: &libc::tm| (time.tm_year, time.tm_mon, time.tm_mday);
+    let clock = format!("{:02}:{:02}", then.tm_hour, then.tm_min);
+    if date(&then) == date(&today) {
+        return clock;
+    }
+    let (year, month, day) = date(&then);
+    format!("{}-{:02}-{day:02} {clock}", year + 1900, month + 1)
+}
+
+fn local(seconds: u64) -> Option<libc::tm> {
+    let seconds = libc::time_t::try_from(seconds).ok()?;
+    let mut time = std::mem::MaybeUninit::uninit();
+    // SAFETY: both pointers are valid, and `localtime_r` fills `time` unless it
+    // gives null.
+    unsafe {
+        let filled = libc::localtime_r(&seconds, time.as_mut_ptr());
+        (!filled.is_null()).then(|| time.assume_init())
+    }
+}
+
 /// Seconds since the epoch as `2026-12-27 09:30 UTC`.
 pub fn utc_minute(seconds: u64) -> String {
     let (days, minutes) = (seconds / 86_400, seconds % 86_400 / 60);

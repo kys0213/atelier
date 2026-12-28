@@ -17,7 +17,7 @@ pub struct AtelierCli {
 
 #[derive(clap::Subcommand)]
 pub enum AtelierCommand {
-    /// Automations in Orca that run the checks (plugin install)
+    /// Automations in Orca that run the checks (plugin install / uninstall)
     #[command(disable_help_flag = true)]
     Ade {
         /// Arguments forwarded verbatim to the ade subsystem

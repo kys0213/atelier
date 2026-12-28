@@ -1,22 +1,21 @@
-use super::install::{self, Call, Mode, Options};
+use super::dialog::{Mode, FAILED, USAGE};
+use super::install::{self, Options};
 use super::output::Output;
-use crate::ade::core::facts::Files;
+use super::place::{points_elsewhere, Place};
+use super::uninstall;
 use crate::ade::core::install::Installer;
 use crate::ade::core::outside::{Installed, Outside};
+use crate::ade::core::uninstall::Uninstaller;
 use crate::config::core::key::Key;
-use crate::config::core::settings::Settings;
 use crate::shared::clock::SystemClock;
 use crate::shared::panic::hide_panic_messages;
-use crate::shared::store::{AtelierHome, StoreError, LOCK_WAIT};
+use crate::shared::store::{AtelierHome, LOCK_WAIT};
 use crate::sources::gh::Gh;
-use crate::sources::orca::{OrcaCli, APP_PATH, CALL_LIMIT};
+use crate::sources::orca::CALL_LIMIT;
 use clap::{Args, Parser, Subcommand};
 use std::ffi::OsString;
 use std::io::{self, IsTerminal as _};
 use std::path::PathBuf;
-
-const FAILED: i32 = 1;
-const USAGE: i32 = 2;
 
 #[derive(Parser)]
 #[command(
@@ -44,6 +43,9 @@ enum PluginCommands {
     /// Register the automations, or go on with what is left to do (exit 0:
     /// done or only shown, 1: failed or something is left for you, 2: usage)
     Install(InstallArgs),
+    /// Remove the automations, and only turn off the ones you changed (exit 0:
+    /// done or only shown, 1: failed or something is left for you, 2: usage)
+    Uninstall(UninstallArgs),
 }
 
 #[derive(Args)]
@@ -58,12 +60,39 @@ struct InstallArgs {
     /// Add a repo to the ones watched for new issues; repeat it for more
     #[arg(long = "repo", value_name = "OWNER/REPO", value_parser = parse_repo)]
     repos: Vec<String>,
+    #[command(flatten)]
+    consent: Consent,
+}
+
+#[derive(Args)]
+struct UninstallArgs {
+    /// Remove them from Orca
+    #[arg(long, required = true)]
+    orca: bool,
+    #[command(flatten)]
+    consent: Consent,
+}
+
+#[derive(Args)]
+struct Consent {
     /// Apply the plan without asking
     #[arg(long)]
     yes: bool,
     /// Only show the plan, also with --yes
     #[arg(long)]
     dry_run: bool,
+}
+
+impl Consent {
+    fn mode(&self) -> Mode {
+        let in_terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
+        match (self.dry_run, self.yes) {
+            (true, _) => Mode::Show,
+            (false, true) => Mode::Apply,
+            (false, false) if in_terminal => Mode::Ask,
+            (false, false) => Mode::Show,
+        }
+    }
 }
 
 fn parse_repo(repo: &str) -> Result<String, String> {
@@ -79,23 +108,28 @@ where
     T: Into<OsString> + Clone,
 {
     hide_panic_messages();
-    let Commands::Plugin {
-        command: PluginCommands::Install(args),
-    } = Cli::parse_from(argv).command;
-    let in_terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
-    let options = Options {
-        mode: match (args.dry_run, args.yes) {
-            (true, _) => Mode::Show,
-            (false, true) => Mode::Apply,
-            (false, false) if in_terminal => Mode::Ask,
-            (false, false) => Mode::Show,
-        },
-        bot: args.bot,
-        repos: args.repos,
-    };
+    let Commands::Plugin { command } = Cli::parse_from(argv).command;
     let (mut stdout, mut stderr) = (io::stdout().lock(), io::stderr().lock());
     let mut output = Output::new(&mut stdout, &mut stderr);
-    let code = install(options, &mut output);
+    let code = match command {
+        PluginCommands::Install(args) => {
+            let options = Options {
+                mode: args.consent.mode(),
+                bot: args.bot,
+                repos: args.repos,
+            };
+            let (mode, command) = (options.mode, options.command_line());
+            on_this_computer(mode, &command, &mut output, |place, output| {
+                install_in(place, options, output)
+            })
+        }
+        PluginCommands::Uninstall(args) => {
+            let mode = args.consent.mode();
+            on_this_computer(mode, uninstall::COMMAND, &mut output, |place, output| {
+                uninstall_in(place, mode, output)
+            })
+        }
+    };
     if output.lost {
         code.max(FAILED)
     } else {
@@ -103,18 +137,14 @@ where
     }
 }
 
-/// `ORCA_ENVIRONMENT=local` is this computer.
-fn points_elsewhere() -> Vec<&'static str> {
-    let given = |name: &&str| match std::env::var_os(name) {
-        Some(value) if *name == "ORCA_ENVIRONMENT" => !value.is_empty() && value != "local",
-        Some(value) => !value.is_empty(),
-        None => false,
-    };
-    let names = ["ORCA_ENVIRONMENT", "ORCA_PAIRING_CODE"];
-    names.into_iter().filter(given).collect()
-}
-
-fn install(options: Options, output: &mut Output) -> i32 {
+/// Runs `act` when the environment is right, under the lock when it can change
+/// something. `command` is the one to run again.
+fn on_this_computer(
+    mode: Mode,
+    command: &str,
+    output: &mut Output,
+    act: impl FnOnce(&Place, &mut Output) -> i32,
+) -> i32 {
     let elsewhere = points_elsewhere();
     if !elsewhere.is_empty() {
         output.say(&format!(
@@ -122,8 +152,7 @@ fn install(options: Options, output: &mut Output) -> i32 {
             elsewhere.join(", ")
         ));
         output.say(&format!(
-            "두 값을 빼고 다시 실행하세요: env -u ORCA_ENVIRONMENT -u ORCA_PAIRING_CODE {}",
-            options.command_line()
+            "두 값을 빼고 다시 실행하세요: env -u ORCA_ENVIRONMENT -u ORCA_PAIRING_CODE {command}"
         ));
         return USAGE;
     }
@@ -135,53 +164,32 @@ fn install(options: Options, output: &mut Output) -> i32 {
             return USAGE;
         }
     };
-    let lock = match options.mode {
-        Mode::Show => None,
-        Mode::Ask | Mode::Apply => match folder.lock("ade-install", LOCK_WAIT) {
-            Ok(lock) => Some(lock),
-            Err(error) => return fail(&error, output),
-        },
+    let locked = match mode {
+        Mode::Show => Ok(None),
+        Mode::Ask | Mode::Apply => folder.lock("ade-install", LOCK_WAIT).map(Some),
     };
-    let code = install_in(
-        PathBuf::from(home.unwrap_or_default()),
-        &folder,
-        options,
-        output,
+    let _lock = match locked {
+        Ok(lock) => lock,
+        Err(error) => {
+            output.say(&error.line());
+            return FAILED;
+        }
+    };
+    let home = PathBuf::from(home.unwrap_or_default());
+    let place = Place::new(&folder, home, std::env::var_os("PATH"));
+    act(&place, output)
+}
+
+fn install_in(place: &Place, options: Options, output: &mut Output) -> i32 {
+    let (orca, folder) = (place.orca(CALL_LIMIT), place.folder.clone());
+    let gh = Gh::new(
+        place.configured(Key::GhPath),
+        place.path.clone(),
+        folder.clone(),
     );
-    drop(lock);
-    code
-}
-
-fn fail(error: &StoreError, output: &mut Output) -> i32 {
-    output.say(&error.line());
-    FAILED
-}
-
-fn install_in(home: PathBuf, folder: &AtelierHome, options: Options, output: &mut Output) -> i32 {
-    let files = Files::of(folder);
-    // A file with mistakes is told about before either program is started.
-    let configured = |key| {
-        let document = files.config.read().ok().flatten().unwrap_or_default();
-        let settings = Settings::from_document(&document).ok()?;
-        settings.values(key).into_iter().next()
-    };
-    let path = std::env::var_os("PATH");
-    let run_in = if folder.folder().is_dir() {
-        folder.folder().to_path_buf()
-    } else {
-        home.clone()
-    };
-    let gh = Gh::new(configured(Key::GhPath), path.clone(), run_in.clone());
-    let orca = OrcaCli {
-        configured: configured(Key::OrcaPath),
-        path,
-        app: APP_PATH.to_string(),
-        folder: run_in.clone(),
-        limit: CALL_LIMIT,
-    };
     let program = Installed {
-        home,
-        folder: run_in,
+        home: place.home.clone(),
+        folder,
     };
     let outside = Outside {
         orca: &orca,
@@ -189,14 +197,26 @@ fn install_in(home: PathBuf, folder: &AtelierHome, options: Options, output: &mu
         program: &program,
         clock: &SystemClock,
     };
-    let call = Call {
+    let call = install::Call {
         installer: Installer {
             outside: &outside,
-            files: &files,
+            files: &place.files,
         },
         gh: gh.program().ok(),
         orca: orca.program().ok(),
         options,
     };
     install::run(&call, &mut io::stdin().lock(), output)
+}
+
+fn uninstall_in(place: &Place, mode: Mode, output: &mut Output) -> i32 {
+    let orca = place.orca(CALL_LIMIT);
+    let call = uninstall::Call {
+        uninstaller: Uninstaller {
+            orca: &orca,
+            files: &place.files,
+        },
+        mode,
+    };
+    uninstall::run(&call, &mut io::stdin().lock(), output)
 }

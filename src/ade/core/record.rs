@@ -1,8 +1,10 @@
 use crate::config::core::key::Job;
+use crate::shared::store::{Document, StoreError};
 use crate::sources::orca::Automation;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use std::time::Duration;
 
 /// Before each digest. Another way to make one, or other values in it, needs
 /// another version.
@@ -135,6 +137,24 @@ impl InstallRecord {
         })
     }
 
+    /// Changes the record in `document` under its lock.
+    pub fn update(
+        document: &Document,
+        wait: Duration,
+        change: impl FnOnce(&mut InstallRecord),
+    ) -> Result<(), StoreError> {
+        let updated = document.update(wait, |fields| {
+            let read = InstallRecord::from_document(std::mem::take(fields));
+            let mut record = read.map_err(|_| StoreError::FileChanged {
+                path: document.path().to_path_buf(),
+            })?;
+            change(&mut record);
+            *fields = record.into_document();
+            Ok(())
+        });
+        updated.map(|_| ())
+    }
+
     pub fn into_document(self) -> Map<String, Value> {
         let mut jobs = self.foreign_jobs;
         for (job, entry) in self.entries {
@@ -219,6 +239,11 @@ impl Registration {
 
     pub fn is_armed(&self) -> bool {
         self.armed_at.is_some()
+    }
+
+    /// Since when it can be on, when this program turned it on or found it on.
+    pub fn on_since(&self) -> Option<u64> {
+        self.armed_at.or(self.arming_at)
     }
 
     /// Whether it may have been turned on without a record of it.

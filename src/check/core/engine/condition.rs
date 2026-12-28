@@ -8,6 +8,7 @@ pub struct Condition {
     pub open: Vec<OpenRound>,
     /// The latest `run` that ended; 0 before the first.
     pub last_ended: u64,
+    pub last_check: Option<LastCheck>,
     /// Rounds in a row that left work waiting without anyone taking it.
     pub unclaimed: u64,
     /// When the item that waits the longest was found.
@@ -23,6 +24,14 @@ pub struct OpenRound {
     pub at: u64,
 }
 
+/// The round that was the last to save its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastCheck {
+    pub at: u64,
+    /// The code of its [`Exit`](super::Exit).
+    pub exit: u8,
+}
+
 impl Ledger {
     pub fn condition(&self) -> Condition {
         let open = self.runs.open.iter();
@@ -36,6 +45,10 @@ impl Ledger {
                 })
                 .collect(),
             last_ended: self.runs.done.as_ref().map_or(0, |done| done.gen),
+            last_check: self.runs.done.as_ref().map(|done| LastCheck {
+                at: done.end,
+                exit: done.exit,
+            }),
             unclaimed: self.runs.unclaimed,
             oldest_pending: pending.map(|item| item.first).min(),
             has_unfinished: self.count(|state| !matches!(state, State::Done { .. })) > 0,

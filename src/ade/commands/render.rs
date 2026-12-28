@@ -462,7 +462,7 @@ fn event(event: &Event, report: &JobReport) -> String {
     }
 }
 
-fn turn_on(id: &str) -> String {
+pub fn turn_on(id: &str) -> String {
     format!(
         "켜려면 Orca에서 직접 켜세요{}",
         edit_command(id, "--enabled")
@@ -470,7 +470,7 @@ fn turn_on(id: &str) -> String {
 }
 
 /// Nothing to paste when escaping would make it another ID.
-fn edit_command(id: &str, flag: &str) -> String {
+pub fn edit_command(id: &str, flag: &str) -> String {
     if id.contains(is_unprintable) {
         return String::new();
     }
@@ -478,7 +478,7 @@ fn edit_command(id: &str, flag: &str) -> String {
     format!(". 명령으로는: orca automations edit {id} {flag}")
 }
 
-fn stopped(stop: &Stop) -> String {
+pub fn stopped(stop: &Stop) -> String {
     match stop {
         Stop::NotOurs(id) => format!(
             "atelier의 표시가 있지만 직접 고쳤거나 기록이 없는 자동화가 있어 만들지 않았습니다. 새로 만들려면 Orca에서 먼저 지우세요: {}",
@@ -497,7 +497,7 @@ fn stopped(stop: &Stop) -> String {
     }
 }
 
-fn listed(ids: &[String]) -> String {
+pub(super) fn listed(ids: &[String]) -> String {
     let ids: Vec<_> = ids.iter().map(|id| escape_unprintable(id)).collect();
     ids.join(", ")
 }
@@ -537,7 +537,7 @@ fn indented(said: &str) -> String {
         .collect()
 }
 
-fn because(error: Option<&OrcaError>) -> String {
+pub(super) fn because(error: Option<&OrcaError>) -> String {
     error.map_or(String::new(), |error| format!(": {}", orca_error(error)))
 }
 
@@ -548,7 +548,7 @@ fn refusal(reason: Option<&Refusal>) -> String {
     })
 }
 
-fn orca_error(error: &OrcaError) -> String {
+pub fn orca_error(error: &OrcaError) -> String {
     match error {
         OrcaError::PathUnusable => "PATH에 `/usr/bin` 같은 절대 경로를 넣으세요".to_string(),
         OrcaError::NotFound => "`orca`를 찾을 수 없거나 실행할 수 없습니다".to_string(),

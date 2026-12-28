@@ -3,12 +3,10 @@
 //! `#![allow(dead_code)]` because each test binary uses only a subset.
 #![allow(dead_code)]
 
-use crate::fake_command::is_fake;
-use atelier::ade::core::facts::Files;
-use atelier::config::core::key::Key;
-use atelier::config::core::settings::Settings;
+use super::fake_command::is_fake;
+use atelier::ade::commands::place::Place;
 use atelier::shared::store::AtelierHome;
-use atelier::sources::orca::{OrcaCli, APP_PATH, CALL_LIMIT};
+use atelier::sources::orca::{OrcaCli, CALL_LIMIT};
 use serde_json::json;
 use std::fs;
 use std::path::{Component, Path};
@@ -38,17 +36,8 @@ pub fn assert_command_inside(root: &Path, command: &Command) {
     let home = given("HOME").expect("a HOME of the test");
     // Without a usable HOME it ends before it looks for `orca`.
     if let Ok(own) = AtelierHome::new(Some(home.clone())) {
-        let config = Files::of(&own).config.read().ok().flatten();
-        let settings = Settings::from_document(&config.unwrap_or_default());
-        let configured = settings.map(|settings| settings.values(Key::OrcaPath));
-        let orca = OrcaCli {
-            configured: configured.unwrap_or_default().into_iter().next(),
-            path: given("PATH"),
-            app: APP_PATH.to_string(),
-            folder: home.into(),
-            limit: CALL_LIMIT,
-        };
-        assert_inside(root, &orca);
+        let place = Place::new(&own, home.into(), given("PATH"));
+        assert_inside(root, &place.orca(CALL_LIMIT));
     }
 }
 

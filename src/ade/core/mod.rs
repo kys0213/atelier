@@ -6,3 +6,4 @@ pub mod plan;
 pub mod record;
 pub mod report;
 pub mod texts;
+pub mod uninstall;

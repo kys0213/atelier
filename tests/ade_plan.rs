@@ -2,7 +2,7 @@ mod ade_support;
 
 use ade_support::*;
 use atelier::ade::core::plan::{
-    created, install, uninstall, Continue, Created, Hold, Install, Next, RecordFile, Stop,
+    created, install, uninstall, Continue, Created, Hold, Install, Kept, Next, RecordFile, Stop,
     TextStep, Uninstall, UninstallStep, Why,
 };
 use atelier::ade::core::record::{Field, InstallRecord};
@@ -92,9 +92,25 @@ fn assert_installs(job: Job, record: InstallRecord, own: &[Automation], expected
 
 fn step(step: UninstallStep, forgets: bool, needs_user: bool) -> Uninstall {
     Uninstall {
-        step,
+        steps: vec![step],
         forgets,
         needs_user,
+    }
+}
+
+fn no_step(forgets: bool, needs_user: bool) -> Uninstall {
+    Uninstall {
+        steps: Vec::new(),
+        forgets,
+        needs_user,
+    }
+}
+
+fn kept(automation: &Automation, why: Why) -> Kept {
+    Kept {
+        id: id(automation),
+        name: automation.name.clone(),
+        why,
     }
 }
 
@@ -107,7 +123,7 @@ fn without_a_record_or_an_automation_there_is_one_to_create_and_none_to_remove()
     for job in Job::ALL {
         assert_installs(job, nothing(), &[], &Install::Create);
         assert!(!Install::Create.needs_user());
-        let none = step(UninstallStep::Nothing, false, false);
+        let none = no_step(false, false);
         deciding_uninstall(job, &file(nothing()), &[], &none);
     }
 }
@@ -120,11 +136,11 @@ fn a_marked_automation_without_a_record_belongs_to_the_user() {
         for (automation, left) in [(on(stored(job)), false), (stored(job), true)] {
             let own = [automation];
             assert_installs(job, nothing(), &own, &stop);
-            let (id, why) = (id(&own[0]), Why::Unrecorded);
+            let kept = kept(&own[0], Why::Unrecorded);
             let kept = if left {
-                UninstallStep::LeaveOff { id, why }
+                UninstallStep::LeaveOff(kept)
             } else {
-                UninstallStep::TurnOff { id, why }
+                UninstallStep::TurnOff(kept)
             };
             deciding_uninstall(job, &file(nothing()), &own, &step(kept, false, false));
         }
@@ -135,7 +151,7 @@ fn a_marked_automation_without_a_record_belongs_to_the_user() {
 fn a_claim_without_an_automation_is_taken_up_again_or_forgotten() {
     for job in Job::ALL {
         assert_installs(job, claimed(job), &[], &Install::Create);
-        let forget = step(UninstallStep::Nothing, true, false);
+        let forget = no_step(true, false);
         deciding_uninstall(job, &file(claimed(job)), &[], &forget);
     }
 }
@@ -185,12 +201,9 @@ fn a_claimed_automation_with_other_texts_belongs_to_the_user() {
 fn a_claimed_automation_is_turned_off_but_never_removed() {
     for job in Job::ALL {
         for automation in [stored(job), changed(job, |a| a.prompt.insert(0, 'x'))] {
-            let (id, why) = (id(&automation), Why::Unrecorded);
-            let off = UninstallStep::LeaveOff {
-                id: id.clone(),
-                why: why.clone(),
-            };
-            let turn_off = UninstallStep::TurnOff { id, why };
+            let kept = kept(&automation, Why::Unrecorded);
+            let off = UninstallStep::LeaveOff(kept.clone());
+            let turn_off = UninstallStep::TurnOff(kept);
             let record = file(claimed(job));
             deciding_uninstall(
                 job,
@@ -236,9 +249,14 @@ fn an_automation_that_the_user_removed_is_not_made_again() {
         let gone = Install::Gone(id(&stored(job)));
         assert!(!gone.needs_user());
         for record in [registered(job, &stored(job)), armed(job, &stored(job))] {
-            for own in [vec![], vec![copy(job)], vec![namesake(job)]] {
+            let copied = UninstallStep::LeaveOff(kept(&copy(job), Why::Unrecorded));
+            let named = UninstallStep::LeaveSameName(vec![id(&namesake(job))]);
+            for (own, forget) in [
+                (vec![], no_step(true, false)),
+                (vec![copy(job)], step(copied, true, false)),
+                (vec![namesake(job)], step(named, true, false)),
+            ] {
                 assert_installs(job, record.clone(), &own, &gone);
-                let forget = step(UninstallStep::Nothing, true, false);
                 deciding_uninstall(job, &file(record.clone()), &own, &forget);
             }
         }
@@ -262,7 +280,12 @@ fn only_an_automation_that_was_never_armed_is_armed() {
             assert_installs(job, record.clone(), &own, &expected);
 
             let remove = UninstallStep::Remove { id: id(automation) };
-            deciding_uninstall(job, &file(record), &own, &step(remove, true, false));
+            let copied = UninstallStep::LeaveOff(kept(&own[1], Why::Unrecorded));
+            let expected = Uninstall {
+                steps: vec![remove, copied],
+                ..no_step(true, false)
+            };
+            deciding_uninstall(job, &file(record), &own, &expected);
         }
     }
 }
@@ -427,8 +450,8 @@ fn an_automation_that_was_taken_over_is_turned_off_instead_of_removed() {
             &[stored(job)],
             &keeps(&stored(job), Next::Arm),
         );
-        let (id, why) = (id(&stored(job)), Why::Unrecorded);
-        let off = step(UninstallStep::TurnOff { id, why }, true, false);
+        let off = kept(&stored(job), Why::Unrecorded);
+        let off = step(UninstallStep::TurnOff(off), true, false);
         deciding_uninstall(job, &file(record), &[on(stored(job))], &off);
     }
 }
@@ -439,12 +462,9 @@ fn an_automation_that_the_user_changed_is_turned_off_instead_of_removed() {
         for (field, change) in CHANGES {
             let now = changed(job, change);
             for record in [registered(job, &stored(job)), armed(job, &stored(job))] {
-                let (id, why) = (id(&now), Why::Changed(vec![field]));
-                let off = UninstallStep::LeaveOff {
-                    id: id.clone(),
-                    why: why.clone(),
-                };
-                let turn_off = UninstallStep::TurnOff { id, why };
+                let kept = kept(&now, Why::Changed(vec![field]));
+                let off = UninstallStep::LeaveOff(kept.clone());
+                let turn_off = UninstallStep::TurnOff(kept);
                 let record = file(record);
                 deciding_uninstall(
                     job,
@@ -595,12 +615,9 @@ fn a_record_that_cannot_be_used_changes_only_what_carries_a_mark() {
             let stopped = step(UninstallStep::Stop(Stop::NewerRecord), false, true);
             deciding_uninstall(job, &newer, listed, &stopped);
         }
-        let turn_off = UninstallStep::TurnOff {
-            id: id(&own[0]),
-            why: Why::Unrecorded,
-        };
+        let turn_off = UninstallStep::TurnOff(kept(&own[0], Why::Unrecorded));
         deciding_uninstall(job, &broken, &own, &step(turn_off, false, true));
-        let none = step(UninstallStep::Nothing, false, true);
+        let none = no_step(false, true);
         deciding_uninstall(job, &broken, &[], &none);
     }
 }
@@ -680,7 +697,7 @@ fn an_install_that_was_cut_goes_on_from_what_is_left() {
         assert_installs(job, record.clone(), &enabled, &expected);
 
         // Cut after it was removed.
-        let forget = step(UninstallStep::Nothing, true, false);
+        let forget = no_step(true, false);
         deciding_uninstall(job, &file(record.clone()), &[], &forget);
         record.forget(job);
         assert_installs(job, record, &[], &Install::Create);
