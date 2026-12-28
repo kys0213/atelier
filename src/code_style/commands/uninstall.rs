@@ -2,7 +2,7 @@ use crate::code_style::commands::{apply, join, CodeStyleDeps, Workspace};
 use crate::code_style::core::types::{
     ApplyReport, CodeStylePaths, Group, Selection, INSTALL_ROOT_REL,
 };
-use crate::shared::text::escape_unprintable;
+use crate::shared::text::{escape_unprintable, is_unprintable, shell_quote};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -107,9 +107,14 @@ fn require_rules_in_project(
         was_inside = is_inside;
     }
     let shown = |path: &Path| escape_unprintable(&path.to_string_lossy());
-    let elsewhere = match project_of(&rules) {
-        Some(other) => format!(", or run uninstall with --project-dir {}", shown(other)),
-        None => String::new(),
+    let elsewhere = match project_of(&rules).and_then(Path::to_str) {
+        Some(other) if !other.contains(is_unprintable) => {
+            format!(
+                ", or run uninstall with --project-dir {}",
+                shell_quote(other)
+            )
+        }
+        _ => String::new(),
     };
     let keep = match install_of_the_rest {
         Some(install) => {

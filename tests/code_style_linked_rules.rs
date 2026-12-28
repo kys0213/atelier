@@ -203,7 +203,7 @@ fn what_the_error_says_detaches_the_project_or_removes_the_rules() {
             let stopped = sb.run("uninstall --lang go --lang rust");
             assert_eq!(stopped.status.code(), Some(2), "{parent}: {stopped:?}");
             let there = format!(
-                "yourself, or run uninstall with --project-dir {}.\n",
+                "yourself, or run uninstall with --project-dir '{}'.\n",
                 real.display()
             );
             assert!(text(&stopped.stderr).ends_with(&there), "{stopped:?}");
@@ -302,6 +302,56 @@ fn the_error_offers_to_install_only_what_the_plugin_has() {
             install,
             "{gone}, {args}"
         );
+    }
+}
+
+#[test]
+fn the_project_named_in_the_error_can_be_pasted_into_a_shell() {
+    for name in ["my shared", "it's shared", "a $HOME `b` \"c\" \\ ;d", "-x"] {
+        let sb = Sandbox::new();
+        sb.swap_for_link(&sb.at("project/.claude"), &sb.at(name).join(".claude"));
+        let stopped = sb.run("uninstall --lang go --lang rust");
+        assert_eq!(stopped.status.code(), Some(2), "{name}: {stopped:?}");
+        let stderr = text(&stopped.stderr);
+        assert_eq!(stderr.lines().count(), 1, "{name}: {stderr}");
+        let (_, there) = stderr.split_once(", or run uninstall with ").unwrap();
+        let script = format!(
+            "\"$ATELIER\" code-style uninstall --lang go --lang rust --plugin-root \"$PLUGIN\" {}",
+            there.strip_suffix(".\n").unwrap()
+        );
+
+        let pasted = Command::new("/bin/sh")
+            .args(["-c", &script])
+            .env("HOME", sb.at("home"))
+            .env("ATELIER", assert_cmd::cargo::cargo_bin("atelier"))
+            .env("PLUGIN", sb.at("plugin"))
+            .timeout(std::time::Duration::from_secs(20))
+            .output()
+            .unwrap();
+
+        assert_eq!(pasted.status.code(), Some(0), "{script}: {pasted:?}");
+        let rules = sb.at(name).join(INSTALL_DIR);
+        assert_eq!(rules_and_record(&rules), NOTHING, "{name}");
+    }
+}
+
+#[test]
+fn the_error_names_no_project_that_cannot_be_pasted() {
+    for (name, shown) in [
+        ("two\nlines", r"two\u{a}lines"),
+        ("esc\u{1b}[31m", r"esc\u{1b}[31m"),
+        ("turned\u{202e}round", r"turned\u{202e}round"),
+    ] {
+        let sb = Sandbox::new();
+        sb.swap_for_link(&sb.at("project/.claude"), &sb.at(name).join(".claude"));
+
+        let stopped = sb.run("uninstall --lang go");
+
+        assert_eq!(stopped.status.code(), Some(2), "{stopped:?}");
+        let stderr = text(&stopped.stderr);
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(stderr.contains(shown), "{stderr}");
+        assert!(stderr.ends_with(" yourself.\n"), "{stderr}");
     }
 }
 
