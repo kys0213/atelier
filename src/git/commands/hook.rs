@@ -57,6 +57,20 @@ fn refuse_repeated_keys(path: &str, content: &str) -> Result<(), String> {
     })
 }
 
+fn refuse_blank_parts(input: &HookRegisterInput) -> Result<(), String> {
+    let is_blank = |part: &str| part.trim().is_empty();
+    let missing = match (is_blank(&input.hook_type), is_blank(&input.command)) {
+        (false, false) => return Ok(()),
+        (true, false) => "종류가",
+        (false, true) => "명령이",
+        (true, true) => "종류와 명령이",
+    };
+    Err(format!(
+        "hook 을 등록하지 않았습니다: {missing} 없거나 비었습니다.\n\
+         사용법: atelier git hook register <종류> <matcher> <명령>"
+    ))
+}
+
 /// Removes the hooks running `command`, and the groups that leaves empty.
 fn remove_command(groups: &mut Vec<Value>, command: &str) -> bool {
     let mut removed = false;
@@ -145,6 +159,7 @@ impl HookCommand<'_> {
         &self,
         input: &HookRegisterInput,
     ) -> Result<CmdResult<HookRegisterOutput>, String> {
+        refuse_blank_parts(input)?;
         let mut hook = Map::new();
         hook.insert("type".to_string(), json!("command"));
         hook.insert("command".to_string(), json!(input.command));
