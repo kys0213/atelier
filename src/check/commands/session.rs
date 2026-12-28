@@ -1,7 +1,7 @@
-use super::hints::{hint, hint_without};
+use super::hints::{hint, hint_of_gh, hint_without};
 use super::job::JobChecks;
 use super::output::Output;
-use crate::check::core::engine::{Runner, ScopeId, UnitFailure};
+use crate::check::core::engine::{Program, Runner, ScopeId, UnitFailure};
 use crate::check::core::rules::{CheckRule, JobFailure, Ongoing};
 use crate::config::core::checks::show_check;
 use crate::config::core::key::Job;
@@ -98,21 +98,21 @@ impl Session<'_> {
         ));
     }
 
-    pub fn tell_failure(&self, unit: &Unit, code: &str, output: &mut Output) {
-        let hint = hint(code, self.checks.job, unit.scope.unit());
+    pub fn tell_failure(&self, unit: &Unit, code: &str, gh: Option<&Program>, output: &mut Output) {
+        let usual = || hint(code, self.checks.job, unit.scope.unit());
+        let hint = gh.map_or_else(usual, hint_of_gh);
         output.say(&format!("실패: {} ({code}): {hint}", unit.label()));
     }
 
     pub fn tell_failures(&self, failures: &[UnitFailure], output: &mut Output) {
         for unit in self.units() {
-            if let Some(code) = code_of(failures, &unit) {
-                self.tell_failure(&unit, code, output);
+            if let Some(failure) = failure_of(failures, &unit) {
+                self.tell_failure(&unit, &failure.code, failure.program.as_ref(), output);
             }
         }
     }
 }
 
-pub fn code_of<'a>(failures: &'a [UnitFailure], unit: &Unit) -> Option<&'a str> {
-    let failure = failures.iter().find(|failure| failure.scope == unit.scope);
-    failure.map(|failure| failure.code.as_str())
+pub fn failure_of<'a>(failures: &'a [UnitFailure], unit: &Unit) -> Option<&'a UnitFailure> {
+    failures.iter().find(|failure| failure.scope == unit.scope)
 }

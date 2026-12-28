@@ -3,7 +3,7 @@ use super::hints::hint;
 use super::job::JobChecks;
 use super::output::{guarded, hide_panic_messages, Output};
 use super::round::{conclude, tell_round_error, tell_saved, tell_verdict, unfinished};
-use super::session::{code_of, Session};
+use super::session::{failure_of, Session};
 use super::wake::RunCall;
 use crate::check::core::engine::{AckResult, BaselineMark, Exit, MarkedUnit, Runner};
 use crate::check::core::rules::CheckRule;
@@ -209,7 +209,8 @@ fn preview(session: &Session, output: &mut Output) -> Exit {
     let mut answer = String::new();
     for unit in session.units() {
         let pending = preview.pending_facts(&unit.scope);
-        let failed = code_of(failures, &unit).map(|code| format!(", 실패 {code}"));
+        let failed = failure_of(failures, &unit);
+        let failed = failed.map(|failure| format!(", 실패 {}", failure.code));
         answer += &format!(
             "{}: 대기 {}건{}\n",
             unit.label(),
@@ -286,7 +287,8 @@ fn baseline(session: &Session, output: &mut Output) -> Exit {
                 continue;
             }
             Err(failure) => {
-                session.tell_failure(&unit, failure.code.name(), output);
+                let gh = failure.program.as_ref();
+                session.tell_failure(&unit, failure.code.name(), gh, output);
                 exit = Exit::FAILED;
                 continue;
             }

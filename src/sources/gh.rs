@@ -6,11 +6,16 @@ use crate::shared::executable::{resolve_command, LookupError};
 use serde::Deserialize;
 use std::cmp::Reverse;
 use std::ffi::OsString;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
+/// The system gives a file that is not a program to a shell, which ends with
+/// these. So does a script around `gh` whose command is missing. `gh` itself
+/// ends with 0, 1, 2, 4 or 8.
+const SHELL_CANNOT_EXECUTE: i32 = 126;
+const SHELL_FINDS_NO_COMMAND: i32 = 127;
 const CALL_LIMIT: Duration = Duration::from_secs(20);
 /// The most open issues that a repo can have.
 pub const OPEN_LIMIT: usize = 1000;
@@ -18,10 +23,14 @@ pub const OPEN_LIMIT: usize = 1000;
 pub const NEWEST: usize = 1000;
 const FIELDS: &str = "number,url,title,author,labels,createdAt,state";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GhError {
     PathUnusable,
+    /// No file in PATH that may be executed, or no file at the path in the
+    /// settings.
     NotFound,
+    /// There is a file at this path, and it does not run.
+    CannotRun(PathBuf),
     TimedOut,
     OutputTooLarge,
     Auth,
@@ -103,6 +112,7 @@ impl Gh {
         deadline: &Deadline,
     ) -> Result<Vec<Issue>, GhError> {
         let mut command = self.command()?;
+        let program = PathBuf::from(command.get_program());
         command.args(["issue", "list"]).args([
             format!("--repo=github.com/{repo}"),
             format!("--state={state}"),
@@ -113,10 +123,11 @@ impl Gh {
         let finished =
             exec::run(&mut command, &self.folder, call_limit(remaining)).map_err(|stopped| {
                 match stopped {
-                    Stopped::NotStarted(e) => match e.kind() {
-                        ErrorKind::NotFound | ErrorKind::PermissionDenied => GhError::NotFound,
-                        _ => GhError::Unknown,
-                    },
+                    Stopped::NotStarted(e) if !is_about_the_file(&e) => GhError::Unknown,
+                    Stopped::NotStarted(_) if program.exists() => {
+                        GhError::CannotRun(program.clone())
+                    }
+                    Stopped::NotStarted(_) => GhError::NotFound,
                     Stopped::TimedOut => GhError::TimedOut,
                     Stopped::TooMuchOutput => GhError::OutputTooLarge,
                     Stopped::Io(_) => GhError::Unknown,
@@ -128,6 +139,10 @@ impl Gh {
                 stdout,
                 ..
             } => parse(&stdout, repo, limit).ok_or(GhError::UnexpectedFormat),
+            Finished {
+                code: Some(SHELL_CANNOT_EXECUTE | SHELL_FINDS_NO_COMMAND),
+                ..
+            } => Err(GhError::CannotRun(program)),
             Finished { code, stderr, .. } => Err(classify(code, &String::from_utf8_lossy(&stderr))),
         }
     }
@@ -157,6 +172,20 @@ impl Gh {
         }
         Ok(command)
     }
+}
+
+/// Whether a program did not start because of its file. A missing interpreter
+/// is `NotFound` too.
+fn is_about_the_file(error: &io::Error) -> bool {
+    const ENOEXEC: i32 = 8;
+    const MACOS_EBADARCH: i32 = 86;
+    const MACOS_EBADMACHO: i32 = 88;
+    let code = error.raw_os_error();
+    matches!(
+        error.kind(),
+        ErrorKind::NotFound | ErrorKind::PermissionDenied | ErrorKind::NotADirectory
+    ) || code == Some(ENOEXEC)
+        || (cfg!(target_os = "macos") && matches!(code, Some(MACOS_EBADARCH | MACOS_EBADMACHO)))
 }
 
 fn call_limit(remaining: Duration) -> Duration {

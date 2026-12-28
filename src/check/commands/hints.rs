@@ -1,6 +1,7 @@
-use crate::check::core::engine::Code;
+use crate::check::core::engine::{Code, Program};
 use crate::config::core::checks::advice_on_skipped;
 use crate::config::core::key::{Job, Key};
+use crate::shared::text::escape_unprintable;
 
 /// What is missing in the settings of a job that cannot read anything.
 #[derive(Clone, Copy)]
@@ -32,6 +33,20 @@ pub fn hint_without(lack: Lack, code: &str, job: Job) -> String {
             "처리 기록을 읽을 수 없고 {lacks}. {first} `atelier check preview {job_name}`가 알려 주는 원인을 확인하세요"
         ),
         _ => hint(code, job, ""),
+    }
+}
+
+/// What the user can do about a `gh` that did not run.
+pub fn hint_of_gh(gh: &Program) -> String {
+    let set = "`atelier config set paths.gh <절대 경로>`로 정하세요";
+    match gh {
+        Program::Missing => {
+            format!("실행할 수 있는 `gh`를 찾지 못했습니다. 설치했으면 {set}")
+        }
+        Program::CannotRun(path) => format!(
+            "`gh`가 있지만 실행할 수 없습니다: {}. 실행 권한과 파일의 형식을 확인하세요. 스크립트이면 그 안의 명령이 있는지 확인하세요. 다른 `gh`를 쓰려면 {set}",
+            escape_unprintable(&path.display().to_string())
+        ),
     }
 }
 

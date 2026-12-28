@@ -5,6 +5,7 @@ use super::ledger::{
 };
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 pub(super) const LEASE: u64 = 60 * 60;
 const KEEP_DONE: u64 = 30 * 24 * 60 * 60;
@@ -84,14 +85,33 @@ pub struct Found {
     pub truncated: Vec<String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Failure {
     pub code: Code,
+    pub program: Option<Program>,
+}
+
+/// Why a program did not run. Only for the lines to the user: it is never
+/// recorded or handed out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Program {
+    Missing,
+    CannotRun(PathBuf),
 }
 
 impl Failure {
     pub fn new(code: Code) -> Self {
-        Failure { code }
+        Failure {
+            code,
+            program: None,
+        }
+    }
+
+    pub fn of_program(code: Code, program: Program) -> Self {
+        Failure {
+            code,
+            program: Some(program),
+        }
     }
 }
 
@@ -157,6 +177,7 @@ pub struct CommitReport {
 pub struct UnitFailure {
     pub scope: ScopeId,
     pub code: String,
+    pub program: Option<Program>,
 }
 
 impl Ledger {
@@ -220,14 +241,14 @@ impl Ledger {
         let mut failures = Vec::new();
         for before in &ticket.scopes {
             let outcome = outcomes.remove(&before.id);
-            let code = match &outcome {
+            let failure = match &outcome {
                 Some(Outcome::Complete(_)) => None,
                 Some(
                     Outcome::Failed(failure)
                     | Outcome::NotTried(failure)
                     | Outcome::NoBaseline(failure),
-                ) => Some(failure.code),
-                None => Some(Code::Unknown),
+                ) => Some(failure.clone()),
+                None => Some(Failure::new(Code::Unknown)),
             };
             let mut scope = self.scopes.known.get_mut(&before.id);
             let current = scope
@@ -242,15 +263,14 @@ impl Ledger {
                 }
                 added += scope.apply(outcome, now);
             }
-            let left = || Some(scope?.fail.as_ref()?.code.clone());
-            failures.extend(
-                code.map(|code| code.name().to_string())
-                    .or_else(left)
-                    .map(|code| UnitFailure {
-                        scope: before.id.clone(),
-                        code,
-                    }),
-            );
+            let failure = failure.map(|it| (it.code.name().to_string(), it.program));
+            let left = || Some((scope?.fail.as_ref()?.code.clone(), None));
+            let failure = failure.or_else(left);
+            failures.extend(failure.map(|(code, program)| UnitFailure {
+                scope: before.id.clone(),
+                code,
+                program,
+            }));
         }
 
         let pending = self.count(|state| *state == State::Pending);

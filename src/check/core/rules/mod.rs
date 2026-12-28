@@ -3,7 +3,7 @@
 pub mod health_check;
 pub mod new_issue;
 
-use crate::check::core::engine::{Code, FailingUnit, Failure, Scan};
+use crate::check::core::engine::{Code, FailingUnit, Failure, Program, Scan};
 use crate::config::core::checks::Rule;
 use crate::config::core::key::Job;
 use crate::shared::clock::Deadline;
@@ -111,7 +111,12 @@ impl From<GhError> for Failure {
     fn from(error: GhError) -> Self {
         let code = match error {
             GhError::PathUnusable => Code::PathUnusable,
-            GhError::NotFound => Code::GhNotFound,
+            GhError::NotFound => {
+                return Failure::of_program(Code::GhNotFound, Program::Missing);
+            }
+            GhError::CannotRun(path) => {
+                return Failure::of_program(Code::GhNotFound, Program::CannotRun(path));
+            }
             GhError::TimedOut => Code::Timeout,
             GhError::OutputTooLarge => Code::OutputTooLarge,
             GhError::Auth => Code::Auth,
