@@ -73,10 +73,62 @@ fn installed_groups_list_languages_then_apps() {
 }
 
 #[test]
-fn record_with_unknown_field_is_an_error() {
-    assert!(
-        InstallRecord::parse("{\"langs\": [], \"apps\": [], \"rules\": [], \"extra\": 1}").is_err()
+fn unknown_fields_survive_a_rewrite_as_written() {
+    let json = r#"{
+  "zeta": {
+    "b": 1.50,
+    "a": [
+      18446744073709551616,
+      null
+    ]
+  },
+  "langs": [],
+  "apps": [],
+  "alpha": 1.0e-7,
+  "rules": []
+}
+"#;
+    let mut record = InstallRecord::parse(json).unwrap();
+
+    record.add(&lang("go"));
+
+    assert_eq!(
+        record.render(),
+        r#"{
+  "langs": [
+    "go"
+  ],
+  "apps": [],
+  "rules": [],
+  "zeta": {
+    "b": 1.50,
+    "a": [
+      18446744073709551616,
+      null
+    ]
+  },
+  "alpha": 1.0e-7
+}
+"#
     );
+}
+
+#[test]
+fn unknown_fields_do_not_stand_in_for_known_ones() {
+    for (json, expected) in [
+        (r#"{"next": 1}"#, "missing field `langs`"),
+        (
+            r#"{"lang": ["go"], "apps": [], "rules": []}"#,
+            "missing field `langs`",
+        ),
+        (
+            r#"{"next": 1, "langs": "go", "apps": [], "rules": []}"#,
+            "invalid type: string \"go\", expected a sequence",
+        ),
+    ] {
+        let error = InstallRecord::parse(json).unwrap_err();
+        assert!(error.starts_with(expected), "{json}: {error}");
+    }
 }
 
 #[test]
