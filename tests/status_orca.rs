@@ -540,6 +540,16 @@ fn a_check_that_stopped_is_told_after_a_day() {
     unfinished.write("state/health.json", open);
     assert_told(&unfinished, AT + 50 + DAY);
 
+    let mut record = registered(HEALTH, &stored(HEALTH));
+    let registration = record.entry_mut(HEALTH).unwrap().registration_mut();
+    registration.unwrap().begin_arming(AT + 50);
+    let cut = healthy();
+    let mut jobs = cut.json("install.json");
+    jobs["jobs"]["health"] = entry(record, HEALTH);
+    cut.write("install.json", jobs);
+    std::fs::remove_file(cut.path("state/health.json")).unwrap();
+    assert_told(&cut, AT + 50 + DAY);
+
     for job in Job::ALL {
         ended.change(job, |a| a.enabled = false);
     }
