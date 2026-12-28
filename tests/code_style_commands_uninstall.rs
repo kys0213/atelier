@@ -90,3 +90,17 @@ fn uninstall_requires_a_lang_or_app() {
     let err = run(&fs, &[], &[]).unwrap_err();
     assert_eq!(err, "at least one --lang or --app is required");
 }
+
+#[test]
+fn rules_not_known_to_be_in_the_project_are_outside() {
+    let fs = MemFs::installed(&["go", "rust"]);
+    fs.hides_same_folders.set(true);
+
+    let error = run(&fs, &["go"], &[]).unwrap_err();
+
+    assert!(
+        error.starts_with("the rules are outside the project, so nothing was changed: "),
+        "{error}"
+    );
+    assert_eq!(fs.mutation_count(), 0);
+}

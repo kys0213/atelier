@@ -13,9 +13,9 @@ use atelier::code_style::core::rule_fs::{DirEntries, RuleTreeFs};
 use atelier::code_style::core::types::{CodeStylePaths, Selection};
 use atelier::drift::core::artifact::{ArtifactFs, BackupClock};
 use atelier::drift::core::types::ArtifactContent;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const TS: &str = "20260821-120000";
 
@@ -127,6 +127,8 @@ pub struct MemFs {
     pub empty_dirs: RefCell<BTreeSet<String>>,
     pub writes: RefCell<Vec<(String, String)>>,
     pub removals: RefCell<Vec<String>>,
+    /// No two paths can be told to be the same folder.
+    pub hides_same_folders: Cell<bool>,
 }
 
 impl MemFs {
@@ -303,6 +305,10 @@ impl RuleTreeFs for MemFs {
 
     fn real_path(&self, path: &str) -> Result<PathBuf, String> {
         Ok(PathBuf::from(path))
+    }
+
+    fn is_same_folder(&self, a: &Path, b: &Path) -> bool {
+        a == b && !self.hides_same_folders.get()
     }
 
     fn check_writable(&self, _path: &str) -> std::io::Result<()> {

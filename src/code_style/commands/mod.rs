@@ -15,6 +15,7 @@ use crate::drift::core::artifact::BackupClock;
 use crate::drift::core::types::ArtifactContent;
 use crate::shared::text::escape_unprintable;
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 pub struct CodeStyleDeps<'a> {
     pub fs: &'a dyn RuleTreeFs,
@@ -430,6 +431,22 @@ fn load_record(
     InstallRecord::parse(&content)
         .map(Some)
         .map_err(|e| format!("{path}: {e}"))
+}
+
+/// Where `folder` really is, unless that is in the project.
+fn outside_project(
+    deps: &CodeStyleDeps,
+    paths: &CodeStylePaths,
+    folder: &str,
+) -> Result<Option<PathBuf>, String> {
+    let project = Path::new(&paths.project_dir);
+    let real = deps.fs.real_path(folder)?;
+    // macOS can give one folder two real paths, one of them below
+    // /System/Volumes/Data.
+    let is_inside = real
+        .ancestors()
+        .any(|parent| deps.fs.is_same_folder(parent, project));
+    Ok((!is_inside).then_some(real))
 }
 
 fn subdirs(deps: &CodeStyleDeps, dir: &str) -> Result<BTreeSet<String>, String> {

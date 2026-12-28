@@ -367,6 +367,99 @@ fn a_neighbour_whose_name_starts_like_the_project_is_outside() {
     assert_eq!(tree(sb.tmp.path()), before);
 }
 
+/// Another path to what is at `path`, which macOS does not turn into the usual
+/// one when it follows links. `None` on a system without it.
+fn on_the_data_volume(path: &Path) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(path).unwrap();
+    let other = Path::new("/System/Volumes/Data").join(real.strip_prefix("/").unwrap());
+    if !other.exists() {
+        eprintln!("skipped: no second path to the same folder");
+        return None;
+    }
+    Some(other)
+}
+
+/// Moves the folder at `path` to `target` and links to it on the data volume.
+fn swap_for_data_link(sb: &Sandbox, path: &Path, target: &Path) -> Option<PathBuf> {
+    sb.swap_for_link(path, target);
+    let other = on_the_data_volume(target)?;
+    std::fs::remove_file(path).unwrap();
+    link(&other, path);
+    Some(other)
+}
+
+#[test]
+fn a_link_to_the_project_on_the_data_volume_stays_in_the_project() {
+    for parent in PARENTS {
+        let sb = Sandbox::new();
+        let link = sb.at("project").join(parent);
+        let Some(_) = swap_for_data_link(&sb, &link, &sb.at("project/kept/here")) else {
+            return;
+        };
+
+        let output = sb.run("uninstall --lang go");
+
+        assert_eq!(output.status.code(), Some(0), "{parent}: {output:?}");
+        assert!(is_gone(&sb.installed("go/errors.md")), "{parent}");
+        let backups = tree(&sb.installed("go"));
+        assert!(
+            backups.iter().any(|(path, _, content)| {
+                path.to_str().unwrap().contains("errors.md.bak-")
+                    && content == b"# lang/go/errors.md\n"
+            }),
+            "{parent}: {backups:?}"
+        );
+        assert_eq!(sb.recorded("langs"), serde_json::json!(["rust"]));
+        assert_eq!(sb.check().0, Some(0), "{parent}");
+    }
+}
+
+#[test]
+fn a_project_given_on_the_data_volume_is_the_same_project() {
+    let sb = Sandbox::new();
+    sb.swap_for_link(&sb.at("project/.claude"), &sb.at("project/kept/here"));
+    let Some(project) = on_the_data_volume(&sb.at("project")) else {
+        return;
+    };
+
+    let output = sb.run_in(&project, "uninstall --lang go");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(is_gone(&sb.installed("go/errors.md")));
+}
+
+#[test]
+fn a_link_out_of_the_project_on_the_data_volume_is_outside() {
+    for parent in PARENTS {
+        for outside in ["other", "project-2"] {
+            let sb = Sandbox::new();
+            let link = sb.at("project").join(parent);
+            let target = sb.at(outside).join(parent);
+            let Some(real) = swap_for_data_link(&sb, &link, &target) else {
+                return;
+            };
+            let before = tree(sb.tmp.path());
+
+            let output = sb.run("uninstall --lang go --lang rust");
+
+            let case = format!("{parent}, {outside}: {output:?}");
+            assert_eq!(output.status.code(), Some(2), "{case}");
+            assert_eq!(tree(sb.tmp.path()), before, "{case}");
+            let named = format!(": {} is a symbolic link,", link.display());
+            assert!(text(&output.stderr).contains(&named), "{case}");
+            let project = real.to_str().unwrap().strip_suffix(parent).unwrap();
+            let project = project.strip_suffix('/').unwrap();
+            let there = format!(", or run uninstall with --project-dir '{project}'.\n");
+            assert!(text(&output.stderr).ends_with(&there), "{case}");
+
+            let done = sb.run_in(Path::new(project), "uninstall --lang go --lang rust");
+            assert_eq!(done.status.code(), Some(0), "{case}: {done:?}");
+            let rules = sb.at(outside).join(INSTALL_DIR);
+            assert_eq!(rules_and_record(&rules), NOTHING, "{case}");
+        }
+    }
+}
+
 #[test]
 fn the_error_names_the_link_that_leaves_the_project() {
     let sb = Sandbox::new();

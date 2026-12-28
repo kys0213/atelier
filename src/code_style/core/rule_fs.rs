@@ -6,6 +6,7 @@
 use crate::code_style::core::obstacle::{Obstacle, Wanted};
 use crate::drift::core::artifact::{ArtifactFs, RealArtifactFs};
 use crate::shared::access::{check_access, Access};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -35,6 +36,9 @@ pub trait RuleTreeFs: ArtifactFs {
     fn link_target(&self, path: &str) -> Option<String>;
     /// `path` with every symbolic link on it followed.
     fn real_path(&self, path: &str) -> Result<PathBuf, String>;
+    /// Whether both paths lead to one folder, however they are written. `false`
+    /// also when that cannot be found out.
+    fn is_same_folder(&self, a: &Path, b: &Path) -> bool;
     /// Whether the file at `path` can be written, or for a folder whether
     /// files can be added and removed there. Writes nothing to find out.
     fn check_writable(&self, path: &str) -> std::io::Result<()>;
@@ -117,6 +121,14 @@ impl RuleTreeFs for RealArtifactFs {
 
     fn real_path(&self, path: &str) -> Result<PathBuf, String> {
         std::fs::canonicalize(path).map_err(|e| format!("{path}: {e}"))
+    }
+
+    fn is_same_folder(&self, a: &Path, b: &Path) -> bool {
+        let identity = |path| {
+            let found = std::fs::metadata(path).ok()?;
+            found.is_dir().then(|| (found.dev(), found.ino()))
+        };
+        identity(a).is_some_and(|folder| identity(b) == Some(folder))
     }
 
     fn check_writable(&self, path: &str) -> std::io::Result<()> {
