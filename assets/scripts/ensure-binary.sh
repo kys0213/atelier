@@ -54,6 +54,8 @@ else
       ;;
     *)
       echo "ERROR: Cannot compare installed v${INSTALLED_VERSION} with plugin v${PLUGIN_VERSION}. $BINARY_PATH was not changed." >&2
+      echo "Run \"$BINARY_PATH\" --version. If it does not print a version such as 1.0.0, move that file to another folder and run this again." >&2
+      echo "If the plugin version is wrong, update the plugin." >&2
       exit 1
       ;;
   esac

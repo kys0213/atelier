@@ -9,6 +9,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -219,6 +220,30 @@ describe('ensure-binary.sh ordering versions', () => {
     assert.equal(installedVersion(), LOWER)
   })
 
+  function cannotCompare(cli, plugin) {
+    return [
+      `ERROR: Cannot compare installed v${cli} with plugin v${plugin}. ${installed} was not changed.`,
+      `Run "${installed}" --version. If it does not print a version such as 1.0.0, move that file to another folder and run this again.`,
+      'If the plugin version is wrong, update the plugin.',
+      '',
+    ].join('\n')
+  }
+
+  test('installs anew after the unreadable file is moved away as the error says', () => {
+    pluginIs('1.0.0')
+    executable(installed, versionScript('dev'))
+    assert.equal(ensureBinary().code, 1)
+    const moved = join(root, 'moved-atelier')
+    renameSync(installed, moved)
+
+    const r = ensureBinary()
+
+    assert.equal(r.code, 0, r.output)
+    assert.match(r.output, /installed successfully/)
+    assert.equal(installedVersion(), '1.0.0')
+    assert.equal(readFileSync(moved, 'utf8'), versionScript('dev'))
+  })
+
   for (const bad of INVALID_VERSIONS) {
     for (const [cli, plugin] of [[bad, '1.0.0'], ['1.0.0', bad]]) {
       test(`reports and changes nothing for CLI "${cli}" and plugin "${plugin}"`, () => {
@@ -228,10 +253,7 @@ describe('ensure-binary.sh ordering versions', () => {
         const r = ensureBinary()
 
         assert.equal(r.code, 1, r.output)
-        assert.equal(
-          r.output,
-          `ERROR: Cannot compare installed v${cli} with plugin v${plugin}. ${installed} was not changed.\n`,
-        )
+        assert.equal(r.output, cannotCompare(cli, plugin))
         assert.equal(existsSync(built), false)
         assert.equal(readFileSync(installed, 'utf8'), versionScript(cli))
       })
