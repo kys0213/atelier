@@ -6,6 +6,8 @@ pub mod fake_command;
 
 use fake_command::add_command;
 use std::path::PathBuf;
+use std::process::Command;
+use std::time::{Duration, Instant};
 
 pub struct FakeClaude {
     tmp: tempfile::TempDir,
@@ -51,6 +53,12 @@ impl FakeClaude {
         self.tmp.path().join(name)
     }
 
+    /// What the fake wrote into this file beside itself. `None` until then.
+    pub fn noted(&self, name: &str) -> Option<String> {
+        let text = std::fs::read_to_string(self.dir("bin").join(name)).ok()?;
+        text.strip_suffix('\n').map(str::to_string)
+    }
+
     pub fn create_dir(&self, name: &str) -> PathBuf {
         let dir = self.tmp.path().join(name);
         std::fs::create_dir(&dir).unwrap();
@@ -79,5 +87,26 @@ impl FakeClaude {
             .env("HOME", self.tmp.path().join("home"))
             .current_dir(self.tmp.path().join("work"));
         command
+    }
+}
+
+pub fn is_alive(pid: &str) -> bool {
+    Command::new("/bin/sh")
+        .args(["-c", "kill -0 \"$1\" 2>/dev/null", "sh", pid])
+        .status()
+        .unwrap()
+        .success()
+}
+
+/// The system takes a moment to remove a process whose parent is gone.
+#[track_caller]
+pub fn assert_gone(pid: &str) {
+    let started = Instant::now();
+    while is_alive(pid) {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "process {pid} is still there"
+        );
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
