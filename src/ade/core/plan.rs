@@ -87,6 +87,9 @@ pub enum Next {
     LeaveOn,
     /// The user turned it off.
     LeaveOff,
+    /// It is off, and the user was told so after `LeaveCut` or a start without
+    /// an answer. Nothing shows whether the user turned it off since.
+    LeaveTold,
     /// It is off after an install that was turning it on was cut. The user may
     /// have turned it off since.
     LeaveCut,
@@ -204,7 +207,7 @@ fn go_on<'a>(
         _ if unknown => Next::Hold(Hold::TextUnknown),
         (true, true) => Next::LeaveOn,
         (true, false) => Next::LeaveOff,
-        (false, false) if registration.is_left_to_user() => Next::LeaveOff,
+        (false, false) if registration.is_left_to_user() => Next::LeaveTold,
         (false, false) if registration.is_arming() => Next::LeaveCut,
         (false, false) if edited => Next::Hold(Hold::TextEdited),
         (false, _) => first_arming(automation, chosen),

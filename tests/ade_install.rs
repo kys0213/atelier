@@ -22,6 +22,8 @@ const REPO: &str = "example-org/app";
 const OTHER: &str = "example-org/other";
 const INTAKE: Job = Job::Intake;
 const HEALTH: Job = Job::Health;
+const MARKS: &str = "지금 있는 이슈를 확인한 것으로 표시";
+const UNCLEAR: &str = "켜다가 멈췄거나 Orca에서 끈 것이라 켜지 않았습니다";
 
 /// Gives the answers in turn, and acts on the world before each.
 struct Answers<'a> {
@@ -791,7 +793,8 @@ fn what_the_user_turned_off_or_removed_is_left_as_it_is() {
     outdate(&world);
     world.change(INTAKE, |a| a.enabled = false);
     let said = apply(&world, &[], None);
-    assert_says(&said, 0, &["끈 것이라"]);
+    assert_says(&said, 0, &["Orca에서 끈 것이라"]);
+    assert!(!said.out.contains(UNCLEAR), "{}", said.out);
     assert_eq!(enabled(&world), on([false, true]));
     assert_eq!(world.automations.borrow()[0].prompt, texts(INTAKE).prompt);
 }
@@ -942,7 +945,7 @@ fn after_each(prepare: fn() -> World, repos: &[&str], fault: Fault) {
             assert_says(&said, 1, &["할 일:", "켜지 않았습니다", "--enabled"]);
         }
         if may_be_theirs {
-            assert_says(&apply(&world, repos, None), 0, &["끈 것이라"]);
+            assert_says(&apply(&world, repos, None), 0, &[UNCLEAR]);
             let mut automations = world.automations.borrow_mut();
             let off = automations.iter_mut().filter(|a| !a.enabled);
             let turned_on: Vec<_> = off.map(|a| a.enabled = true).collect();
@@ -1241,7 +1244,7 @@ fn what_was_turned_off_after_an_unrecorded_start_stays_off() {
     assert!(!world.changes().contains(&"on auto-1".to_string()));
     assert_says(&apply(&world, &[], None), 1, &told);
     for _ in 0..2 {
-        assert_says(&apply(&world, &[], None), 0, &["끈 것이라"]);
+        assert_says(&apply(&world, &[], None), 0, &[UNCLEAR]);
     }
     assert_eq!(world.changes(), [""; 0]);
 
@@ -1381,7 +1384,7 @@ fn an_untried_automation_that_the_user_turns_off_stays_off() {
     *after.ends.borrow_mut() = Box::new(|_, _| exited(1));
     for world in [during, after] {
         assert_says(&apply(&world, &[], None), 1, &["할 일:", "--enabled"]);
-        assert_says(&apply(&world, &[], None), 0, &["끈 것이라"]);
+        assert_says(&apply(&world, &[], None), 0, &[UNCLEAR]);
         assert_eq!(enabled(&world), on([false, true]));
     }
 }
@@ -1395,7 +1398,7 @@ fn a_start_without_an_answer_tells_how_to_turn_it_on() {
     assert_says(&said, 1, &["실패:", "Orca에서 켜졌는지", command]);
     assert!(!said.out.contains("다시 실행하세요"), "{}", said.out);
     world.recover();
-    assert_says(&apply(&world, &[], None), 0, &["끈 것이라"]);
+    assert_says(&apply(&world, &[], None), 0, &[UNCLEAR]);
     assert_tested_once_on(&world);
 }
 

@@ -371,6 +371,10 @@ fn an_automation_that_was_being_turned_on_is_not_turned_on_again() {
             let own = std::slice::from_ref(automation);
             assert_installs(job, record.clone(), own, &keeps(automation, next));
         }
+        let entry = record.entry_mut(job).unwrap();
+        entry.registration_mut().unwrap().leave_to_user(AT);
+        let own = std::slice::from_ref(&off);
+        assert_installs(job, record, own, &keeps(&off, Next::LeaveTold));
     }
 }
 

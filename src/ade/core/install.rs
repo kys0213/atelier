@@ -306,6 +306,7 @@ impl<'a> JobPlan<'a> {
                     Next::Hold(Hold::TextEdited) => events.push(Event::HeldForText),
                     Next::Hold(Hold::OtherBot) if !self.undecided => {
                         events.push(Event::OtherBot { held: true });
+                    Next::LeaveTold => events.push(Event::LeftTold),
                     }
                     _ => {}
                 }

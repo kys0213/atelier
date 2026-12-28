@@ -345,6 +345,7 @@ fn event(event: &Event, report: &JobReport) -> String {
             turn_on(id)
         ),
         Event::LeftOff => "Orca에서 끈 것이라 켜지 않았습니다".to_string(),
+        Event::LeftTold => "켜다가 멈췄거나 Orca에서 끈 것이라 켜지 않았습니다".to_string(),
         Event::Gone(id) => format!(
             "Orca에서 지운 것이라 다시 만들지 않았습니다 (ID {}). 다시 만들려면 `atelier ade plugin uninstall --orca` 뒤에 `install`을 실행하세요",
             escape_unprintable(id)
