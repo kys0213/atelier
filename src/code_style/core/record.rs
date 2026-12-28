@@ -1,16 +1,18 @@
 use crate::code_style::core::types::Group;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
 /// What a project has installed: its languages and apps, and every rule
 /// (`<group>/<file>`) handed to it — including those it has since deleted,
 /// which is how a deleted copy reads as excluded rather than new.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct InstallRecord {
     langs: BTreeSet<String>,
     apps: BTreeSet<String>,
     rules: BTreeSet<String>,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
 }
 
 impl InstallRecord {
@@ -19,7 +21,8 @@ impl InstallRecord {
     }
 
     pub fn render(&self) -> String {
-        let mut out = serde_json::to_string_pretty(self).expect("sets of strings serialize");
+        let mut out =
+            serde_json::to_string_pretty(self).expect("sets of strings and JSON values serialize");
         out.push('\n');
         out
     }

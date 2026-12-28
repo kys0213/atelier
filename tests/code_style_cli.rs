@@ -298,3 +298,33 @@ fn check_with_nothing_installed_exits_two() {
         .code(2)
         .stderr(predicate::str::contains("no code-style language installed"));
 }
+
+#[test]
+fn record_fields_this_version_does_not_know_survive_every_rewrite() {
+    let fx = Fixture::new();
+    let run = |sub: &str, args: &[&str]| {
+        fx.cmd(sub, &[])
+            .args(args)
+            .env("HOME", fx.at("home"))
+            .assert()
+            .success();
+    };
+    run("install", &["--lang", "go"]);
+    let path = fx.at("project/.claude/rules/atelier/code-style/installed.json");
+    let written = std::fs::read_to_string(&path).unwrap();
+    let unknown = ",\n  \"pinned\": {\n    \"z\": 1.50,\n    \"a\": 18446744073709551616\n  }\n}\n";
+    let body = written.strip_suffix("\n}\n").unwrap();
+    write(&path, &format!("{body}{unknown}"));
+    let rewrite = |sub: &str, args: &[&str]| {
+        let before = std::fs::read_to_string(&path).unwrap();
+        run(sub, args);
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_ne!(after, before, "{sub} did not rewrite the record");
+        assert!(after.ends_with(unknown), "{sub}: {after}");
+    };
+
+    rewrite("install", &["--lang", "rust"]);
+    write(&fx.source("base", "testing.md"), "# testing\n");
+    rewrite("update", &[]);
+    rewrite("uninstall", &["--lang", "rust"]);
+}
