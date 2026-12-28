@@ -84,10 +84,10 @@ fn install(call: &Call, ask: &mut dyn Ask, output: &mut Output) -> Result<i32, D
     let bots = Bots(&facts.bots);
     let requested = match &options.bot {
         None => None,
-        Some(name) => match bots.named(name) {
+        Some(given) => match bots.find(given) {
             Ok(bot) => Some(bot),
             Err(error) => {
-                output.say(&render::not_named(name, error));
+                output.say(&render::bot_not_found(given, error));
                 output.say(&render::bot_names(&bots.usable()));
                 return Ok(USAGE);
             }
@@ -110,7 +110,8 @@ fn install(call: &Call, ask: &mut dyn Ask, output: &mut Output) -> Result<i32, D
             return Ok(stopped(&lines, options, output));
         }
         if options.mode == Mode::Apply {
-            output.say("오류: 자동화를 맡을 봇을 정할 수 없습니다. `--bot <이름>`으로 고르세요");
+            output
+                .say("오류: 자동화를 맡을 봇을 정할 수 없습니다. `--bot <이름이나 ID>`로 고르세요");
             output.say(&render::bot_names(&usable));
             output.say(UNCHANGED);
             return Ok(USAGE);
@@ -219,7 +220,7 @@ fn ask_bot<'a>(
 ) -> Result<&'a Bot, Declined> {
     output.line("\n자동화를 맡을 봇을 고르세요");
     for (index, bot) in bots.iter().enumerate() {
-        output.line(&format!("  {}) {}", index + 1, render::bot(bot)));
+        output.line(&format!("  {}) {}", index + 1, render::bot_to_choose(bot)));
     }
     loop {
         output.print("번호: ");

@@ -6,7 +6,7 @@ use super::outside::{Action, End, Outside};
 use super::plan::{
     copies, created, install, Continue, Created, Hold, Install, Next, RecordFile, TextStep,
 };
-use super::record::{Field, InstallRecord, Registration};
+use super::record::{Entry, Field, InstallRecord, Registration};
 use super::report::{Blocked, Event, JobReport};
 use super::texts::{is_marked, texts, Difference};
 use crate::config::core::checks::Rule;
@@ -17,6 +17,7 @@ use crate::shared::store::{StoreError, LOCK_WAIT};
 use crate::sources::orca::{
     Automation, Bot, ContentChange, NewAutomation, OrcaError, Precheck, PRECHECK_TIMEOUT_SECONDS,
 };
+use serde_json::Map;
 use std::path::PathBuf;
 
 /// What the user said, and where the programs were found.
@@ -478,22 +479,28 @@ impl Work<'_> {
     }
 
     fn registered(&mut self, change: impl FnOnce(&mut Registration)) -> Result<(), Ended> {
-        let job = self.plan.job;
-        self.record(|record| {
-            let entry = record.entry_mut(job);
-            if let Some(registration) = entry.and_then(|entry| entry.registration_mut()) {
+        self.entry(|entry| {
+            if let Some(registration) = entry.registration_mut() {
                 change(registration);
             }
         })
     }
 
-    fn register(&mut self, stored: &Automation) -> Result<(), Ended> {
+    fn entry(&mut self, change: impl FnOnce(&mut Entry)) -> Result<(), Ended> {
         let job = self.plan.job;
         self.record(|record| {
             if let Some(entry) = record.entry_mut(job) {
-                entry.register(stored);
+                change(entry);
             }
         })
+    }
+
+    fn register(&mut self, stored: &Automation) -> Result<(), Ended> {
+        self.entry(|entry| entry.register(stored))
+    }
+
+    fn adopt(&mut self, stored: &Automation) -> Result<(), Ended> {
+        self.entry(|entry| entry.adopt(stored))
     }
 
     fn create(&mut self, bot: &Bot) -> Result<(), Ended> {
@@ -507,13 +514,13 @@ impl Work<'_> {
             name: texts.name,
             schedule: texts.schedule,
             prompt: texts.prompt,
-            bot: &bot.name,
+            bot: &bot.id,
             precheck: texts.precheck,
         };
         let lost = match orca.create(&new) {
             Ok(()) => None,
             Err(OrcaError::Refused(reason)) => {
-                let bot = bot.name.clone();
+                let bot = bot.id.clone();
                 return self.end(Event::CreateRefused { reason, bot });
             }
             Err(error) => Some(error),
@@ -558,7 +565,7 @@ impl Work<'_> {
     fn go_on(&mut self, found: &Continue, marked: bool) -> Result<(), Ended> {
         let automation = found.automation;
         if found.adopted {
-            self.register(automation)?;
+            self.adopt(automation)?;
         }
         let steps = [
             (Field::Prompt, found.prompt),
@@ -653,6 +660,7 @@ impl Work<'_> {
             precheck: Some(Precheck {
                 command: precheck.to_string(),
                 timeout_seconds: PRECHECK_TIMEOUT_SECONDS,
+                others: Map::new(),
             }),
             ..before.clone()
         };

@@ -121,6 +121,7 @@ fn to_json(automation: &Automation) -> Value {
         "precheck": {"command": precheck.command, "timeoutSeconds": precheck.timeout_seconds},
         "rrule": automation.rrule, "enabled": automation.enabled,
         "bot": {"botId": automation.bot.as_ref().unwrap().id},
+        "updatedAt": 1, "resultsTo": "chat",
     })
 }
 
@@ -146,6 +147,11 @@ fn answer_as_orca() {
     let made = stored.len();
     *world.automations.borrow_mut() = stored;
     let result = match args[..] {
+        // As the source of Orca 1.4.324 answers for an app that is not running.
+        ["status", "--json"] if beside("off").exists() => json!({
+            "app": {"running": false, "pid": null},
+            "runtime": {"state": "not_running", "reachable": false, "runtimeId": null},
+        }),
         ["status", "--json"] => json!({
             "app": {"running": true},
             "runtime": {"reachable": true, "appVersion": "1.4.323"},
@@ -248,8 +254,23 @@ fn a_run_that_only_shows_the_plan_leaves_no_trace() {
     let folders = fs::read_to_string(ade.at("bin/orca.folders")).unwrap();
     let home = fs::canonicalize(ade.at("")).unwrap();
     assert!(folders.lines().all(|folder| Path::new(folder) == home));
-    assert_ends(&ade.install(&["--yes"]), 2, &["assistant, helper"]);
+    assert_ends(
+        &ade.install(&["--yes"]),
+        2,
+        &["assistant (ID bot-1), helper (ID bot-2)"],
+    );
     assert_eq!(ade.automations(), [Value::Null; 0]);
+}
+
+#[test]
+fn an_orca_that_is_off_is_to_be_started_first() {
+    let ade = Ade::new();
+    fs::write(ade.at("bin/orca.off"), "").unwrap();
+    let ended = ade.install(&["--repo", APP, "--yes"]);
+    assert_ends(&ended, 1, &["할 일:", "Orca 앱을 켜세요"]);
+    assert!(!ade.at(".atelier/config.json").exists());
+    fs::remove_file(ade.at("bin/orca.off")).unwrap();
+    assert_ends(&ade.install(&["--repo", APP, "--yes"]), 0, &[]);
 }
 
 #[test]
