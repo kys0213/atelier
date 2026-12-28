@@ -41,10 +41,23 @@ impl Machine {
         self.at("my home/.local/bin/atelier")
     }
 
+    /// Inherits only `PATH`: `CLAUDE_CONFIG_DIR` and `GIT_*` of the developer
+    /// would lead out of the test folder.
+    fn isolated(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", self.at("my home"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null");
+        command
+    }
+
     fn git(&self, args: &[&str]) {
-        let status = Command::new("git")
+        let status = self
+            .isolated("git")
             .args(args)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .current_dir(self.at("repo"))
             .status()
             .unwrap();
@@ -52,12 +65,12 @@ impl Machine {
     }
 
     fn empty_commit(&self) -> String {
-        let output = Command::new("sh")
+        let output = self
+            .isolated("sh")
             .args([
                 "-c",
                 "git -c user.name=t -c user.email=t@example.com commit-tree -m x \"$(git hash-object -t tree -w /dev/null)\"",
             ])
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .current_dir(self.at("repo"))
             .output()
             .unwrap();
@@ -66,9 +79,8 @@ impl Machine {
     }
 
     fn atelier(&self, args: &[&str]) -> Output {
-        Command::new(self.installed())
+        self.isolated(self.installed())
             .args(args)
-            .env("HOME", self.at("my home"))
             .current_dir(self.at("repo"))
             .output()
             .unwrap()
@@ -383,7 +395,8 @@ fn a_setup_without_an_installed_atelier_changes_nothing() {
         let machine = Machine::new();
         machine.replace_installed(&broken);
         for scope in SCOPES {
-            let output = Command::new(env!("CARGO_BIN_EXE_atelier"))
+            let output = machine
+                .isolated(env!("CARGO_BIN_EXE_atelier"))
                 .args([
                     "git",
                     "setup",
@@ -393,7 +406,6 @@ fn a_setup_without_an_installed_atelier_changes_nothing() {
                     "--scope",
                     scope,
                 ])
-                .env("HOME", machine.at("my home"))
                 .current_dir(machine.at("repo"))
                 .output()
                 .unwrap();

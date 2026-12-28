@@ -430,3 +430,25 @@ fn on_failure_is_written_only_when_given() {
         assert_eq!(hook.to_string(), expected);
     }
 }
+
+#[test]
+fn a_repeated_key_is_refused_before_the_file_is_written() {
+    let content = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"a"}]}]},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"b"}]}]}}"#;
+    let fs = MockFs::new();
+    fs.set(&settings_path(), content);
+    let hook = create_hook_command(&fs);
+    let removal = HookUnregisterInput {
+        hook_type: "Stop".to_string(),
+        command: "b".to_string(),
+        project_dir: Some(PROJECT_DIR.to_string()),
+    };
+    for error in [
+        hook.register(&reg("Stop", "", "c")).unwrap_err(),
+        hook.unregister(&removal).unwrap_err(),
+    ] {
+        for part in [settings_path().as_str(), "\"hooks\"", "하나로 합치"] {
+            assert!(error.contains(part), "no {part:?} in {error}");
+        }
+    }
+    assert_eq!(fs.get(&settings_path()).as_deref(), Some(content));
+}

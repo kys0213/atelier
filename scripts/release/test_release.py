@@ -335,12 +335,27 @@ class PlanPush(ReleaseTest):
                 merged = self.set_version("1.0.0")
                 self.fails("release-notes/1.0.0.md is not a regular file", *self.push(self.first, merged))
 
-    def test_stops_before_the_tag_when_the_notes_are_too_long(self):
-        self.write_notes("가" * MAX_NOTES)
-        self.passes(*self.push(self.first, self.set_version("1.0.0")))
-        self.write_notes("a" * (MAX_NOTES + 1))
+    def test_takes_notes_that_are_an_executable_file(self):
+        (self.repo / "release-notes/1.0.0.md").chmod(0o755)
         merged = self.set_version("1.0.0")
-        self.fails(f"release-notes/1.0.0.md has {MAX_NOTES + 1} characters", *self.push(self.first, merged))
+        self.assertIn("100755 blob", self.git("ls-tree", merged, "--", "release-notes/1.0.0.md"))
+        self.passes(*self.push(self.first, merged))
+
+    def test_stops_before_the_tag_when_the_notes_are_not_utf_8(self):
+        (self.repo / "release-notes/1.0.0.md").write_bytes("노트".encode("cp949"))
+        merged = self.set_version("1.0.0")
+        self.fails("release-notes/1.0.0.md is not UTF-8", *self.push(self.first, merged))
+
+    def test_stops_before_the_tag_when_the_notes_are_too_long(self):
+        korean, rest = divmod(MAX_NOTES, len("가".encode()))
+        longest = "가" * korean + "a" * rest
+        self.write_notes(longest)
+        self.passes(*self.push(self.first, self.set_version("1.0.0")))
+        for notes in ("a" * (MAX_NOTES + 1), longest + "a"):
+            with self.subTest(notes[0]):
+                self.write_notes(notes)
+                merged = self.set_version("1.0.0")
+                self.fails(f"release-notes/1.0.0.md has {MAX_NOTES + 1} bytes", *self.push(self.first, merged))
 
     def test_does_nothing_for_a_published_version(self):
         merged = self.set_version("1.0.0")
@@ -653,7 +668,7 @@ class PullRequest(ReleaseTest):
         self.write_notes("a" * (MAX_NOTES + 1))
         self.first = self.commit()
         self.set_version("1.0.0")
-        self.rejects(f"release-notes/1.0.0.md has {MAX_NOTES + 1} characters")
+        self.rejects(f"release-notes/1.0.0.md has {MAX_NOTES + 1} bytes")
 
     def test_accepts_release_notes_that_main_got_after_the_branch(self):
         self.write_notes(None)
