@@ -1299,6 +1299,25 @@ fn issues_that_were_marked_before_are_not_told_as_marked_again() {
 }
 
 #[test]
+fn a_text_that_is_stored_late_and_distorted_is_turned_off() {
+    let world = ready();
+    outdate(&world);
+    world.fail_on("edit auto-1 prompt+precheck", Fault::NotDone);
+    assert_says(&apply(&world, &[], None), 1, &["바꾸지 못", "제한 시간"]);
+    assert_eq!(enabled(&world), on([true, true]));
+    world.recover();
+    let late = format!("{};", texts(INTAKE).precheck);
+    world.change(INTAKE, |a| {
+        a.prompt = texts(INTAKE).prompt.to_string();
+        a.precheck.as_mut().unwrap().command = late.clone();
+    });
+    assert_says(&apply(&world, &[], None), 1, &["할 일:", "꺼 두었습니다"]);
+    assert_eq!(enabled(&world), on([false, true]));
+    let stored = world.automations.borrow()[0].precheck.clone();
+    assert_eq!(stored.unwrap().command, late);
+}
+
+#[test]
 fn a_distorted_text_is_found_beside_one_that_was_not_replaced() {
     let world = ready();
     outdate(&world);
