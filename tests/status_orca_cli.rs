@@ -95,6 +95,24 @@ fn a_list_of_repos_that_was_emptied_is_told_while_intake_is_on() {
 }
 
 #[test]
+fn a_check_of_a_newer_version_is_told_after_a_real_check() {
+    let ade = registered();
+    let config = fs::read(ade.at(".atelier/config.json")).unwrap();
+    let mut config: Value = serde_json::from_slice(&config).unwrap();
+    config["jobs"] = json!({"intake": {"checks": ["new", "new.discord"]}});
+    ade.0.configure(config);
+    let check = ade.run(&mut ade.atelier(&["check", "run", "intake"]));
+    assert_eq!(check.code, 3, "{}", check.stderr);
+    let parts = [
+        "경고: 모르는 점검이라 건너뜁니다: \"new.discord\"",
+        "atelier를 업데이트하세요",
+        "아는 점검에는 변화 없음",
+        "할 일: 이 버전이 모르는 점검을 건너뜁니다",
+    ];
+    assert_reports(&ade.run(&mut status(&ade)), &parts);
+}
+
+#[test]
 fn a_computer_without_a_registration_is_left_alone() {
     let ade = Ade::new();
     assert_reports(&ade.run(&mut status(&ade)), &["등록하지 않았습니다"]);

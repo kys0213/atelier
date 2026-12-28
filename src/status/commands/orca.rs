@@ -8,7 +8,7 @@ use crate::shared::clock::{local_time, Clock};
 use crate::shared::text::escape_unprintable;
 use crate::sources::orca::Orca;
 use crate::status::core::registration::{
-    Checked, Copied, Failing, JobStatus, Missing, Note, Registration, Runs, State,
+    Checked, Copied, Failing, JobStatus, Missing, Note, Registration, Runs, Skipping, State,
 };
 
 pub const TITLE: &str = "Orca 자동화";
@@ -104,6 +104,15 @@ fn job(found: &JobStatus, now: u64) -> Told {
             preview(found.job)
         ));
     }
+    match found.skipping {
+        Skipping::Nothing => {}
+        Skipping::Some => told.todo(
+            "이 버전이 모르는 점검을 건너뜁니다. 점검의 이름과 할 일은 위의 경고에 있습니다",
+        ),
+        Skipping::All => told.todo(
+            "이 버전이 아는 점검이 없어 확인이 멈춰 있습니다. 점검의 이름과 할 일은 위의 경고에 있습니다",
+        ),
+    }
     if found.is_quiet {
         told.todo(format!(
             "켜져 있지만 24시간 넘게 끝난 확인이 없습니다. Orca에서 이 자동화의 실행 기록을 보세요. 확인만 해 보려면: {}",
@@ -183,6 +192,9 @@ fn checked(found: &JobStatus, now: u64, told: &mut Told) -> String {
     let result = match last.exit {
         0 => "처리할 건이 있음".to_string(),
         1 => "변화 없음".to_string(),
+        code if Exit::BAD_CONFIG.code() == code => {
+            "아는 점검에는 변화 없음, 모르는 점검은 건너뜀".to_string()
+        }
         code => {
             let Failing { checks, passing } = &found.failing;
             if Exit::FAILED.code() == code && checks.is_empty() && *passing > 0 {

@@ -417,6 +417,52 @@ fn a_repo_that_goes_on_failing_is_told_beside_work_that_waits() {
     assert!(!shown.contains("removed"), "{shown}");
 }
 
+fn with_checks(job: Job, checks: &[&str]) -> World {
+    let world = healthy();
+    world.write(
+        "config.json",
+        json!({"schema": 1, "repos": [REPO], "account": "octocat",
+               "jobs": {job.name(): {"checks": checks}}}),
+    );
+    world
+}
+
+#[test]
+fn a_check_that_this_version_does_not_know_is_told() {
+    const LATER: &str = "new.discord";
+    let skipped = "할 일: 이 버전이 모르는 점검을 건너뜁니다";
+    let stopped = "할 일: 이 버전이 아는 점검이 없어 확인이 멈춰 있습니다";
+    for (job, known) in [(INTAKE, "new"), (HEALTH, "health")] {
+        for exit in [0, 1, 3] {
+            let world = with_checks(job, &[known, LATER]);
+            world.write(&format!("state/{}.json", job.name()), ledger(exit));
+            let shown = assert_shows(&world, &["경고:", LATER, skipped]);
+            assert_eq!(shown.matches(skipped).count(), 1, "{shown}");
+            assert!(!shown.contains("할 일 없음"), "{shown}");
+            assert!(!shown.contains("실패"), "{shown}");
+        }
+        let world = with_checks(job, &[LATER]);
+        let shown = assert_shows(&world, &["경고:", LATER, stopped]);
+        assert!(!shown.contains(skipped), "{shown}");
+    }
+}
+
+#[test]
+fn a_round_that_skipped_a_check_is_no_failure() {
+    let world = healthy();
+    world.write("state/intake.json", ledger(3));
+    let shown = assert_shows(&world, &["확인 · 아는 점검에는 변화 없음", "할 일 없음"]);
+    assert!(!shown.contains("실패"), "{shown}");
+}
+
+#[test]
+fn a_skipped_check_of_a_job_that_the_user_turned_off_is_only_a_warning() {
+    let world = with_checks(INTAKE, &["new", "new.discord"]);
+    world.change(INTAKE, |automation| automation.enabled = false);
+    let shown = assert_shows(&world, &["경고:", "new.discord", "할 일 없음"]);
+    assert!(!shown.contains("할 일:"), "{shown}");
+}
+
 #[test]
 fn a_check_that_stopped_is_told_after_a_day() {
     const DAY: u64 = 24 * 60 * 60;

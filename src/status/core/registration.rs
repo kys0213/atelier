@@ -35,6 +35,7 @@ pub struct JobStatus {
     /// Values that the settings lack, for a job that is registered.
     pub missing: Vec<Missing>,
     pub failing: Failing,
+    pub skipping: Skipping,
     /// It is on, and no check has ended for longer than `QUIET_LIMIT`.
     pub is_quiet: bool,
     /// Automations of the user with the mark of the job.
@@ -45,6 +46,16 @@ pub struct Copied {
     pub id: String,
     pub name: String,
     pub enabled: bool,
+}
+
+/// The checks of a job that this version does not know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Skipping {
+    #[default]
+    Nothing,
+    Some,
+    /// No check is left, so the job does not run.
+    All,
 }
 
 /// How the units of the settings failed.
@@ -134,6 +145,18 @@ impl State {
     }
 }
 
+impl Skipping {
+    fn find(job: Job, settings: &Settings) -> Self {
+        if settings.skipped_checks(job).is_empty() {
+            Skipping::Nothing
+        } else if settings.rules(job).is_empty() {
+            Skipping::All
+        } else {
+            Skipping::Some
+        }
+    }
+}
+
 impl Failing {
     fn find(units: &[WatchedUnit], condition: &Condition, now: u64) -> Self {
         let needing = needing_help(&condition.failing, units, now);
@@ -215,6 +238,10 @@ impl Registration {
                 }
                 _ => Failing::default(),
             };
+            let skipping = match &read.settings {
+                Ok(settings) if state.is_watched() => Skipping::find(job, settings),
+                _ => Skipping::Nothing,
+            };
             let own = listed.as_ref().and_then(|(record, _)| record.entry(job));
             let is_quiet = is_quiet(&state, own, &checked, clock.now());
             let copies = listed
@@ -222,6 +249,7 @@ impl Registration {
                 .map(|(record, listed)| copied(job, record, listed));
             read.jobs.push(JobStatus {
                 failing,
+                skipping,
                 is_quiet,
                 copies: copies.unwrap_or_default(),
                 job,
