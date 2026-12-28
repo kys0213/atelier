@@ -108,7 +108,7 @@ fn outcome(name: &str, outcome: &Outcome) -> String {
             orca_error(error)
         ),
         Outcome::NotRemoved { id, error } => format!(
-            "실패: {}: 지웠는지 확인하지 못했거나 지우지 못했습니다{}\n",
+            "실패: {}: 지웠는지 확인하지 못했거나 지우지 못했습니다{}\n  Orca에서 직접 지우거나 끄세요\n",
             with_id(name, id),
             because(error.as_ref())
         ),
@@ -132,11 +132,13 @@ fn told(kept: &Kept) -> String {
 fn reason(why: &Why) -> String {
     match why {
         Why::Unrecorded => "설치 기록으로 고쳤는지 알 수 없어 지우지 않습니다".to_string(),
-        Why::Changed(fields) => {
-            let names: Vec<_> = fields.iter().map(|field| label(*field)).collect();
-            format!("직접 고친 값: {}", names.join(", "))
-        }
+        Why::Changed(fields) => changed(fields),
     }
+}
+
+pub fn changed(fields: &[Field]) -> String {
+    let names: Vec<_> = fields.iter().map(|field| label(*field)).collect();
+    format!("직접 고친 값: {}", names.join(", "))
 }
 
 fn label(field: Field) -> &'static str {

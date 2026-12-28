@@ -56,8 +56,12 @@ impl Ade {
     }
 
     pub fn command(&self, args: &[&str]) -> Command {
+        self.atelier(&[&["ade"], args].concat())
+    }
+
+    pub fn atelier(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_atelier"));
-        command.arg("ade").args(args).env_clear();
+        command.args(args).env_clear();
         command.env("HOME", self.at("")).current_dir(self.at(""));
         let path = format!("{}:/usr/bin:/bin", self.at("bin").display());
         command.env("PATH", path);
@@ -182,6 +186,10 @@ pub fn answer() {
             let listed = automations.iter().map(|a| listed(a, &agent));
             json!({"automations": listed.collect::<Vec<_>>()})
         }
+        ["automations", "runs", "--id", _, "--limit", "100", "--json"] => json!({"runs": [
+            {"status": "completed", "startedAt": 1},
+            {"status": "skipped_precheck", "startedAt": null},
+        ]}),
         ["automations", "create", ..] => {
             assert!(args.contains(&"--disabled"));
             let new = NewAutomation {

@@ -117,6 +117,11 @@ impl<'a> UninstallPlan<'a> {
         })
     }
 
+    /// Whether something is left for the user whatever the uninstall does.
+    pub fn needs_user(&self) -> bool {
+        self.jobs.iter().any(|(_, planned)| planned.needs_user)
+    }
+
     pub fn removes(&self) -> bool {
         let mut steps = self.jobs.iter().flat_map(|(_, planned)| &planned.steps);
         steps.any(|step| matches!(step, UninstallStep::Remove { .. }))

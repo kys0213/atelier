@@ -1,5 +1,5 @@
 use super::hints::Lack;
-use crate::check::core::engine::{Ledger, ScopeId};
+use crate::check::core::engine::Ledger;
 use crate::check::core::rules::health_check::{HealthCheck, WatchedJob, WatchedUnit};
 use crate::check::core::rules::new_issue::NewIssue;
 use crate::check::core::rules::CheckRule;
@@ -83,22 +83,12 @@ pub fn parse_job(name: &str) -> Result<Job, String> {
 
 /// Of the job that does the watching, only the settings are watched.
 fn health_check(settings: &Settings, home: &AtelierHome) -> Box<dyn CheckRule> {
-    let watched = |job| {
-        let rules = settings.rules(job);
-        let watches = rules.contains(&Rule::HealthCheck);
-        let units = |rule| {
-            let names = settings.units(rule).into_iter();
-            names.map(move |name| WatchedUnit {
-                scope: ScopeId::new(rule, &name),
-                name,
-            })
-        };
-        WatchedJob {
-            job,
-            ledger: (!watches).then(|| Ledger::file(home, job)),
-            units: rules.into_iter().flat_map(units).collect(),
-            skipped_checks: settings.skipped_checks(job),
-        }
+    let watched = |job| WatchedJob {
+        job,
+        ledger: (!settings.rules(job).contains(&Rule::HealthCheck))
+            .then(|| Ledger::file(home, job)),
+        units: WatchedUnit::of(job, settings),
+        skipped_checks: settings.skipped_checks(job),
     };
     Box::new(HealthCheck {
         jobs: Job::ALL.into_iter().map(watched).collect(),

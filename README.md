@@ -56,7 +56,7 @@ macOS arm64 와 Linux x86_64 에서 `~/.local/bin/atelier` 에 설치해요. 브
 - **proxy**: `install.sh` 는 `~/.curlrc` 를 읽지 않아요. proxy 는 `HTTPS_PROXY` 환경 변수로 지정하세요.
 - **파일 잠금을 지원하지 않는 파일 시스템**: 일부 네트워크 드라이브처럼 잠글 수 없는 곳에 홈 폴더가 있으면 `atelier config set` 처럼 `~/.atelier` 에 쓰는 명령이 저장하지 않고 오류로 끝나요.
 - **Orca 자동화 (선택)**: Orca 를 쓰면 `atelier ade plugin install --orca` 로 새 이슈와 점검 고장을 확인하는 자동화 두 개를 등록할 수 있어요. 바꿀 것을 보여 주고 확인받은 뒤에 등록해요. 1.0.0-rc.1 에는 이 명령이 없고 그다음 버전부터 있어요. 실제 Orca 에서는 아직 확인하지 않았어요.
-- **옛 플러그인 확인**: `atelier status` 가 갱신할 플러그인과 명령을 보여 줘요.
+- **상태 확인**: `atelier status` 가 Orca 자동화의 상태와 할 일, 갱신할 옛 플러그인과 명령을 보여 줘요. 아무것도 바꾸지 않아요.
   - `claude` 를 감싼 스크립트가 터미널(`/dev/tty`)에서 입력을 읽거나 `stty` 로 터미널 설정을 바꾸면 5초 뒤에 "확인하지 못했습니다"가 나와요. 종료 코드는 0 이에요. 그 스크립트에서 `claude plugin list --json` 은 터미널을 쓰지 않고 바로 실행하게 하세요.
 
 ### 제거와 0.68.x 로 돌아가기
@@ -69,12 +69,19 @@ macOS arm64 와 Linux x86_64 에서 `~/.local/bin/atelier` 에 설치해요. 브
    atelier ade plugin uninstall --orca
    ```
 
+   - **script 에서 실행할 때**: `--yes` 를 붙여요. 터미널이 아닌 곳에서 `--yes` 가 없으면 계획만 보여 주고, 아무것도 지우지 않은 채 0 으로 끝나요.
+   - **Orca 를 이미 지웠을 때**: 이 명령은 `orca` 를 찾지 못해 1 로 끝나요. Orca 를 다시 쓰지 않으면 이 단계를 건너뛰어요. 다시 설치하면 이 자동화가 남아 있는지는 확인하지 못했으니, Orca 의 자동화 목록을 직접 보세요.
+
 2. guard 를 등록했으면 편집기로 `~/.claude/settings.json` 을 열어 `hooks.PreToolUse` 에서 `atelier git guard` 가 든 항목을 지워요. 프로젝트에 등록했으면 그 저장소의 `.claude/settings.json` 과 `.claude/settings.local.json` 에서도 지워요.
 3. CLI 를 지워요.
 
    ```bash
    rm ~/.local/bin/atelier
    ```
+
+   아래는 남아요.
+   - **`~/.atelier`**: 설정, 설치 기록, 처리 기록과 잠금 파일(`.lock`)이에요. 1번이 0 으로 끝나 자동화를 지우거나 껐고 atelier 를 다시 쓰지 않으면 폴더째 지워도 돼요. 지운 뒤 다시 설치하면 저장소와 봇 같은 설정을 새로 정해요. 1번을 끝내기 전에 지우면 설치 기록이 없어져, 자동화를 지우지 못하고 끄기만 해요.
+   - **`settings.json` 의 빈 `PreToolUse` 배열**: 2번에서 지운 guard 가 마지막 항목이었으면 남아요. 지워도 돼요.
 
 4. 0.68.x 로 돌아가려면 옛 플러그인에서 `/atelier:setup` 을 실행해요. CLI 를 다시 빌드하고, guard 를 고르면 옛 방식으로 등록해요.
 

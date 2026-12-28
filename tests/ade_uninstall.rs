@@ -384,7 +384,9 @@ fn a_broken_record_removes_nothing_and_is_kept() {
         let kept = std::fs::read_to_string(world.path("install.json")).unwrap();
         assert_eq!(kept, content);
 
-        assert_says(&apply(&world), 1, &["할 일:", "이미 꺼져"]);
+        let again = apply(&world);
+        assert_says(&again, 1, &["할 일:", "이미 꺼져"]);
+        assert!(!again.out.contains("바꿀 것이 없습니다"), "{}", again.out);
         assert_eq!(world.changes(), [""; 0]);
     }
 }
@@ -435,6 +437,7 @@ fn what_cannot_be_removed_is_told_and_the_other_job_goes_on() {
         let parts = [
             "실패: atelier/intake",
             "auto-intake",
+            "Orca에서 직접 지우거나 끄세요",
             "지운 자동화: atelier/health",
         ];
         assert_says(&said, 1, &parts);
@@ -457,6 +460,48 @@ fn what_cannot_be_removed_is_told_and_the_other_job_goes_on() {
 }
 
 #[test]
+fn an_answer_of_orca_is_not_believed_without_the_list() {
+    let cases: [(&'static str, Meanwhile, &str); 2] = [
+        (
+            "remove auto-intake",
+            |world| world.automations.borrow_mut().push(on(stored(INTAKE))),
+            "intake",
+        ),
+        (
+            "off auto-health",
+            |world| world.change(HEALTH, |a| a.enabled = true),
+            "health",
+        ),
+    ];
+    for (call, undone, job) in cases {
+        let world = mixed();
+        world.after.set(Some((call, undone)));
+        let said = apply(&world);
+        assert_says(&said, 1, &[&format!("실패: atelier/{job}")]);
+        assert_eq!(world.changes(), ["remove auto-intake", "off auto-health"]);
+        assert!(left(&world).contains(&(format!("auto-{job}"), true)));
+        assert!(jobs(&world)[job].is_object());
+        assert!(!said.out.contains("~/.local/bin/atelier"), "{}", said.out);
+    }
+}
+
+#[test]
+fn a_record_that_breaks_after_a_removal_is_no_success() {
+    let world = whole();
+    let breaks: Meanwhile = |world| world.write("install.json", "{");
+    world.after.set(Some(("remove auto-health", breaks)));
+    let said = apply(&world);
+    let parts = [
+        "지운 자동화: atelier/health",
+        "실패: atelier/health: 설치 기록을 쓰지 못했습니다",
+    ];
+    assert_says(&said, 1, &parts);
+    assert!(!said.out.contains("~/.local/bin/atelier"), "{}", said.out);
+    let kept = std::fs::read_to_string(world.path("install.json")).unwrap();
+    assert_eq!(kept, "{");
+}
+
+#[test]
 fn text_of_orca_cannot_reach_the_terminal() {
     let mut theirs = stored(INTAKE);
     theirs.id = "a\u{1b}[2J".to_string();
@@ -464,6 +509,21 @@ fn text_of_orca_cannot_reach_the_terminal() {
     let said = apply(&world);
     assert_says(&said, 0, &["a\\u{1b}[2J"]);
     assert!(!said.out.contains('\u{1b}'));
+}
+
+/// How a run ends whose call `at` met `fault`.
+#[track_caller]
+fn assert_cut(world: &World, at: usize, fault: Fault, ended: Option<Said>) {
+    let calls = world.calls();
+    let is_read = calls[at - 1].starts_with("read ");
+    let code = match fault {
+        Fault::KilledBefore | Fault::KilledAfter => None,
+        Fault::AnswerLost if !is_read => Some(0),
+        Fault::Refused | Fault::NotDone | Fault::AnswerLost => Some(1),
+    };
+    assert_eq!(ended.map(|said| said.code), code, "{fault:?} at {at}");
+    let goes_blind = is_read && calls.get(at).is_some_and(|call| !call.starts_with("read "));
+    assert!(!goes_blind, "{fault:?} at {at}: {calls:?}");
 }
 
 #[test]
@@ -478,7 +538,8 @@ fn an_uninstall_goes_on_wherever_it_was_cut() {
             for call in 1..=calls.len() {
                 let world = prepare();
                 world.fail(call, fault);
-                until_killed(|| apply(&world));
+                let ended = until_killed(|| apply(&world));
+                assert_cut(&world, call, fault, ended);
                 let others = world.automations.borrow();
                 assert!(others.contains(&on(unrelated())), "{fault:?} at {call}");
                 drop(others);
@@ -623,6 +684,7 @@ fn copies_that_stay_on_are_no_success_in_any_run() {
     for _ in 0..2 {
         let said = apply(&world);
         assert_says(&said, 1, &["할 일:", "one, two"]);
+        assert!(!said.out.contains("바꿀 것이 없습니다"), "{}", said.out);
         assert!(!said.out.contains("~/.local/bin/atelier"), "{}", said.out);
     }
     assert_eq!(world.changes(), ["remove auto-intake"]);
@@ -657,7 +719,8 @@ fn an_uninstall_with_a_copy_goes_on_wherever_it_was_cut() {
         for call in 1..=counted.calls().len() {
             let world = prepare();
             world.fail(call, fault);
-            until_killed(|| apply(&world));
+            let ended = until_killed(|| apply(&world));
+            assert_cut(&world, call, fault, ended);
             world.recover();
             assert_says(&apply(&world), 0, &[]);
             let expected = [("twin".to_string(), false)];

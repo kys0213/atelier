@@ -4,6 +4,7 @@ use crate::check::core::engine::{
 };
 use crate::config::core::checks::{cut_check, Rule, SkippedChecks};
 use crate::config::core::key::Job;
+use crate::config::core::settings::Settings;
 use crate::shared::store::Document;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -37,6 +38,20 @@ pub struct WatchedJob {
 pub struct WatchedUnit {
     pub scope: ScopeId,
     pub name: String,
+}
+
+impl WatchedUnit {
+    /// The units of the checks of a job.
+    pub fn of(job: Job, settings: &Settings) -> Vec<Self> {
+        let units = |rule| {
+            let names = settings.units(rule).into_iter();
+            names.map(move |name| WatchedUnit {
+                scope: ScopeId::new(rule, &name),
+                name,
+            })
+        };
+        settings.rules(job).into_iter().flat_map(units).collect()
+    }
 }
 
 impl CheckRule for HealthCheck {
@@ -318,6 +333,13 @@ fn unfinished(condition: &Condition, before: Option<Unfinished>, now: u64) -> Op
     })
 }
 
+/// The first time of the oldest item, when nobody takes the work.
+pub fn unclaimed_since(condition: &Condition, now: u64) -> Option<u64> {
+    condition.oldest_pending.filter(|oldest| {
+        condition.unclaimed >= UNCLAIMED_ROUNDS && now.saturating_sub(*oldest) >= WAITING_LIMIT
+    })
+}
+
 /// Returns the failure and when the one before was seen to be over. An item can
 /// be older than that time, so a new failure begins at the later of the two.
 fn unclaimed(
@@ -327,9 +349,7 @@ fn unclaimed(
     now: u64,
 ) -> (Option<Unclaimed>, Option<u64>) {
     let rounds = condition.unclaimed;
-    let oldest = condition.oldest_pending.filter(|oldest| {
-        rounds >= UNCLAIMED_ROUNDS && now.saturating_sub(*oldest) >= WAITING_LIMIT
-    });
+    let oldest = unclaimed_since(condition, now);
     let goes_on =
         |before: &Unclaimed| oldest.is_some() && before.rounds <= rounds && before.since <= now;
     let (same, ended) = match before {
@@ -363,7 +383,7 @@ fn needs_help(unit: &FailingUnit, now: u64) -> bool {
 }
 
 /// The units in the settings with a failure that does not pass by itself.
-fn needing_help<F: Borrow<FailingUnit>>(
+pub fn needing_help<F: Borrow<FailingUnit>>(
     failing: impl IntoIterator<Item = F>,
     units: &[WatchedUnit],
     now: u64,
