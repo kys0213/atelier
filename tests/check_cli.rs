@@ -312,7 +312,10 @@ fn a_repo_with_more_than_1000_open_issues_fails_alone_and_can_be_left_out() {
     let follow = |line: &str, advice: usize| {
         let command = line.split('`').nth(2 * advice + 1).unwrap();
         let mut shell = Command::new("/bin/sh");
-        shell.args(["-c", command]).env("HOME", home.at(""));
+        shell
+            .args(["-c", command])
+            .env_clear()
+            .env("HOME", home.at(""));
         let ran = shell.env("PATH", &path).output().unwrap();
         assert!(ran.status.success(), "{command}");
     };

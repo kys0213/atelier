@@ -12,7 +12,7 @@ const TITLE: &str = "TITLE of someone else";
 fn stderr_of(name: &str) -> String {
     let home = TempDir::new().unwrap();
     let mut command = Command::new(std::env::current_exe().unwrap());
-    command.env("HOME", home.path());
+    command.env_clear().env("HOME", home.path());
     command.args(["--ignored", "--exact", "--nocapture", name]);
     let output = command.output().unwrap();
     assert!(output.status.success());

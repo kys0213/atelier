@@ -155,7 +155,7 @@ impl Home {
 
     pub fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_atelier"));
-        command.arg("check").args(args);
+        command.arg("check").args(args).env_clear();
         command.env("HOME", self.0.path());
         command.env(
             "PATH",
