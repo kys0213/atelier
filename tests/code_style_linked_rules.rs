@@ -387,6 +387,29 @@ fn the_error_names_the_link_that_leaves_the_project() {
 }
 
 #[test]
+fn the_error_names_the_last_link_that_leaves_the_project() {
+    let sb = Sandbox::new();
+    let last = sb.at("project/.claude/rules/atelier");
+    sb.swap_for_link(&last, &sb.at("outside/atelier"));
+    sb.swap_for_link(&sb.at("project/.claude/rules"), &sb.at("project/back"));
+    sb.swap_for_link(&sb.at("project/.claude"), &sb.at("outside/claude"));
+    let outside = tree(&sb.at("outside"));
+
+    let stopped = sb.run("uninstall --lang go");
+
+    assert_eq!(stopped.status.code(), Some(2), "{stopped:?}");
+    let named = format!(": {} is a symbolic link,", last.display());
+    assert!(text(&stopped.stderr).contains(&named), "{stopped:?}");
+
+    std::fs::remove_file(&last).unwrap();
+    let installed = sb.run(install_of_the_rest(&stopped.stderr).unwrap());
+    assert_eq!(installed.status.code(), Some(0), "{installed:?}");
+    assert_eq!(sb.check().0, Some(0));
+    assert!(sb.at("project/back/atelier/code-style/rust").is_dir());
+    assert_eq!(tree(&sb.at("outside")), outside);
+}
+
+#[test]
 fn uninstall_works_as_usual_when_the_links_stay_in_the_project() {
     type Prepare = fn(&Sandbox) -> PathBuf;
     let mut cases: Vec<(String, Prepare, Option<&str>)> = vec![
@@ -528,6 +551,59 @@ fn a_group_linked_to_another_group_leaves_that_group_alone() {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(sb.installed("rust/naming.md").is_file());
     assert_eq!(sb.check().0, Some(0));
+}
+
+#[test]
+fn uninstall_stops_at_a_broken_link_to_a_group_it_removes() {
+    for (group, args, code) in [
+        ("go", "uninstall --lang go", 2),
+        ("go", "uninstall --lang go --lang rust", 2),
+        ("go", "uninstall --lang rust", 0),
+        ("cli", "uninstall --app cli", 2),
+        ("cli", "uninstall --lang go --lang rust", 2),
+        ("base", "uninstall --lang go --lang rust", 2),
+        ("base", "uninstall --lang go", 0),
+    ] {
+        let sb = Sandbox::new();
+        let folder = sb.installed(group);
+        sb.swap_for_link(&folder, &sb.at("outside/shared"));
+        std::fs::rename(sb.at("outside/shared"), sb.at("outside/moved")).unwrap();
+        let before = tree(sb.tmp.path());
+
+        let output = sb.run(args);
+
+        let case = format!("{group}, {args}: {output:?}");
+        assert_eq!(output.status.code(), Some(code), "{case}");
+        assert_eq!(tree(sb.tmp.path()) == before, code == 2, "{case}");
+        assert!(!is_gone(&folder), "{case}");
+        let named = format!("{} is a broken symbolic link", folder.display());
+        let stderr = text(&output.stderr);
+        assert_eq!(stderr.contains(&named), code == 2, "{case}");
+    }
+}
+
+#[test]
+fn a_removed_link_is_one_line_when_its_target_has_a_line_break() {
+    for (linked, args) in [
+        ("go", "uninstall --lang go"),
+        ("go/errors.md", "uninstall --lang go"),
+    ] {
+        let sb = Sandbox::new();
+        sb.swap_for_link(&sb.installed(linked), &sb.at("out\nside\u{1b}[31m"));
+
+        let output = sb.run(args);
+
+        assert_eq!(output.status.code(), Some(0), "{linked}: {output:?}");
+        let stdout = text(&output.stdout);
+        let shown = format!(
+            "(only the link to {}",
+            sb.at(r"out\u{a}side\u{1b}[31m").display()
+        );
+        assert!(stdout.contains(&shown), "{linked}: {stdout}");
+        assert!(!stdout.contains('\u{1b}'), "{linked}: {stdout}");
+        let is_whole = |line: &str| line.starts_with("removed: ") || line.starts_with("→ ");
+        assert!(stdout.lines().all(is_whole), "{linked}: {stdout}");
+    }
 }
 
 #[test]
