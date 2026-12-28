@@ -265,8 +265,8 @@ EOF
 **`CLAUDE_CONFIG_DIR` 이 절대 경로가 아닌 경우** (`--scope user`, `Error: ...` 에 `CLAUDE_CONFIG_DIR` 이 나옴):
 - 아무것도 바꾸지 않고 exit 1 로 끝납니다. 절대 경로로 정하고 다시 실행하도록 안내합니다
 
-**ensure-binary 실패 (cargo 미설치 등):**
-- 이후 Step 을 중단하고 Rust toolchain 설치를 안내합니다 (`rustup`)
+**ensure-binary 실패:**
+- 이후 Step 을 중단하고 stderr 원문을 보여 줍니다. `Rust toolchain not found` 이면 Rust toolchain 설치(`rustup`)를, `Cannot compare` 이면 원문에 적힌 방법을 안내합니다
 
 **기본 브랜치 감지 실패 (remote 미설정):**
 - `atelier git setup guard` 가 `--default-branch` 없이 guard 를 등록하고 `"defaultBranch": null` 로 보고합니다. 이미 등록한 값은 그대로 둡니다. 프로젝트 설정에서는 감지하지 못했으므로 그 값이 맞는지 알리지 않습니다. 개인 설정의 값은 감지하지 못해도 언제나 `경고:` 로 알립니다.

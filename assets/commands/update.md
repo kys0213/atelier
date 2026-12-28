@@ -144,6 +144,7 @@ Step 5 의 `commands`·`leftAsIs`·`elsewhere` 가운데 하나라도 비어 있
 ## 에러 처리
 
 - **Rust 툴체인 부재** (`ERROR: Rust toolchain not found.`) → https://rustup.rs/ 에서 설치 후 재실행하도록 안내하고 종료합니다. 다른 작업으로 대체하지 않습니다.
+- **버전을 비교하지 못함** (`ERROR: Cannot compare ...`) → 원문을 보여 주고 거기 적힌 방법을 안내한 뒤 종료합니다. 파일을 대신 옮기거나 지우지 않습니다.
 - **빌드 실패** → cargo 에러 원문을 보여주고 종료합니다. 설정 파일을 고치려 들지 않습니다.
 - **`atelier drift check` exit 2** (`Error: ...`) → 플러그인 원본 누락 또는 인자 오류입니다. Step 1 결과는 그대로 보고하고, 드리프트 점검은 실패했음을 stderr 원문과 함께 알립니다.
 - **`atelier drift sync` exit 2** (`Error: ...`) → 설치하지 않은 대상, 마커 손상, 또는 인코딩 거부(CRLF·비 UTF-8 파일은 byte 보존이 불가능해 쓰지 않음)입니다. 직접 파일을 고치려 들지 말고 stderr 원문과 함께 `/atelier:setup` 재실행을 안내합니다.

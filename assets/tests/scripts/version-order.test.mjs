@@ -24,9 +24,10 @@ function answers(shell, definitions, name, pairs) {
   const calls = pairs.map(([left, right]) => `${name} '${left}' '${right}'`).join('\n')
   const run = spawnSync(shell, ['-eu', '-c', `${definitions}\n${calls}`], {
     encoding: 'utf8',
-    env: { PATH: '/usr/bin:/bin' },
+    env: { PATH: '/usr/bin:/bin', LC_ALL: 'en_US.UTF-8' },
   })
-  assert.equal(run.stderr, '')
+  // bash 는 시스템에 없는 로캘을 받으면 stderr 에 경고를 쓰고 그대로 실행한다.
+  assert.equal(run.stderr.replace(/^.*warning: setlocale: .*\n/gm, ''), '')
   assert.equal(run.status, 0)
   return run.stdout.trimEnd().split('\n')
 }
