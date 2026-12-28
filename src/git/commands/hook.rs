@@ -57,18 +57,55 @@ fn refuse_repeated_keys(path: &str, content: &str) -> Result<(), String> {
     })
 }
 
-fn refuse_blank_parts(input: &HookRegisterInput) -> Result<(), String> {
-    let is_blank = |part: &str| part.trim().is_empty();
-    let missing = match (is_blank(&input.hook_type), is_blank(&input.command)) {
-        (false, false) => return Ok(()),
-        (true, false) => "종류가",
-        (false, true) => "명령이",
-        (true, true) => "종류와 명령이",
-    };
-    Err(format!(
-        "hook 을 등록하지 않았습니다: {missing} 없거나 비었습니다.\n\
-         사용법: atelier git hook register <종류> <matcher> <명령>"
-    ))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookAction {
+    Register,
+    Unregister,
+    List,
+}
+
+impl HookAction {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "register" => Some(Self::Register),
+            "unregister" => Some(Self::Unregister),
+            "list" => Some(Self::List),
+            _ => None,
+        }
+    }
+
+    /// `args` are the words after the name of the action.
+    pub fn refuse_extra(self, args: &[String]) -> Result<(), String> {
+        let taken = match self {
+            Self::Register => 3,
+            Self::Unregister => 2,
+            Self::List => 1,
+        };
+        match args.get(taken..) {
+            None | Some([]) => Ok(()),
+            Some(extra) => Err(self.refusal(&format!("남는 인자가 있습니다: {extra:?}"))),
+        }
+    }
+
+    fn refuse_blank(self, hook_type: &str, command: Option<&str>) -> Result<(), String> {
+        let is_blank = |part: &str| part.trim().is_empty();
+        let missing = match (is_blank(hook_type), command.is_some_and(is_blank)) {
+            (false, false) => return Ok(()),
+            (true, false) => "종류가",
+            (false, true) => "명령이",
+            (true, true) => "종류와 명령이",
+        };
+        Err(self.refusal(&format!("{missing} 없거나 비었습니다.")))
+    }
+
+    fn refusal(self, wrong: &str) -> String {
+        let (not_done, usage) = match self {
+            Self::Register => ("등록하지", "register <종류> <matcher> <명령>"),
+            Self::Unregister => ("지우지", "unregister <종류> <명령>"),
+            Self::List => ("보여 주지", "list [종류]"),
+        };
+        format!("hook 을 {not_done} 않았습니다: {wrong}\n사용법: atelier git hook {usage}")
+    }
 }
 
 /// Removes the hooks running `command`, and the groups that leaves empty.
@@ -159,7 +196,7 @@ impl HookCommand<'_> {
         &self,
         input: &HookRegisterInput,
     ) -> Result<CmdResult<HookRegisterOutput>, String> {
-        refuse_blank_parts(input)?;
+        HookAction::Register.refuse_blank(&input.hook_type, Some(&input.command))?;
         let mut hook = Map::new();
         hook.insert("type".to_string(), json!("command"));
         hook.insert("command".to_string(), json!(input.command));
@@ -187,6 +224,7 @@ impl HookCommand<'_> {
         &self,
         input: &HookUnregisterInput,
     ) -> Result<CmdResult<HookUnregisterOutput>, String> {
+        HookAction::Unregister.refuse_blank(&input.hook_type, Some(&input.command))?;
         let project_dir = default_project_dir(input.project_dir.clone());
         self.edit(&settings_path(&project_dir), false, |settings| {
             let hooks = settings["hooks"].as_object_mut().unwrap();
@@ -215,6 +253,9 @@ impl HookCommand<'_> {
     }
 
     pub fn list(&self, input: &HookListInput) -> Result<CmdResult<Value>, String> {
+        if let Some(hook_type) = &input.hook_type {
+            HookAction::List.refuse_blank(hook_type, None)?;
+        }
         let project_dir = default_project_dir(input.project_dir.clone());
         let hooks = self
             .read_file(&settings_path(&project_dir))?

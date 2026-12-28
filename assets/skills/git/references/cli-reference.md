@@ -87,7 +87,13 @@ atelier git hook list [hookType] [--project-dir=<p>]
 > settings.json 편집은 결정적 변환이라 CLI 가 담당한다 (LLM 이 직접 Write 하지 않음).
 > `register` 는 command **완전 일치**로만 기존 항목을 지운다 — 옛 형식(예: 꼬리에 `--default-branch main`)을
 > 정리하려면 §4 를 쓴다. 개별 hook(PR Guard 등) 등록에만 직접 사용한다.
-> `register` 는 `<hookType>` 이나 `<command>` 가 없거나 비었으면(공백뿐인 것도 같다) 등록하지 않고 exit 1 로 끝난다. stdout 은 비고, stderr 에 빠진 것과 사용법이 나온다. `<matcher>` 는 `''` 로 비워도 된다.
+> 틀린 인자는 settings.json 을 읽기 전에 거절하고 exit 1 로 끝난다. stdout 은 비고, stderr 에 틀린 것과 사용법이 나온다.
+> - `register`·`unregister` 의 `<hookType>` 이나 `<command>` 가 없거나 비었음(공백뿐인 것도 같다). `<matcher>` 는 `''` 로 비워도 된다.
+> - `list` 의 `[hookType]` 이 비었음. 모두 보려면 인자를 뺀다.
+> - 위에 적은 것보다 인자가 많음.
+>
+> 빈 `<command>` 로 등록된 옛 hook 은 `unregister` 로 지울 수 없다. 편집기로 지운다.
+>
 > `--on-failure` 는 준 때만 `onFailure` 로 기록한다. hook 이 실패하거나 시간을 넘겼을 때 Claude Code 가 할 일이고, 2.1.295 부터 적용된다.
 > command 에 따옴표나 `$` 가 있으면 `"$(cat <<'EOF' … EOF)"` 형태의 heredoc 으로 넘긴다.
 > `hooks` 가 객체가 아니거나, settings.json 이 깨진 링크이거나 읽기 전용이면 바꾸지 않고 오류로 끝난다.
