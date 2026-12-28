@@ -4,15 +4,19 @@
 use crate::git::commands::hook::{
     add_hook, drop_empty_groups, groups_mut, settings_path, HookCommand,
 };
+use crate::git::commands::user_folders::{is_same_file, UserFolders};
 use crate::git::core::git::{GitService, OriginHeadWarmer};
 use crate::git::core::github::RepoDefaultBranch;
 use crate::git::core::guard_command::{mentions_guard, plain_guard, Form, GuardCommand};
 use crate::git::core::installed_cli::InstalledCli;
+use crate::git::core::repo_layout::repository_above;
 use crate::git::types::{
     CmdResult, DetectedBranch, GuardChange, GuardSetupOutput, GuardTargetKind, HookScope,
     InvalidTimeout, OnFailure, OtherSettings,
 };
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::Path;
 
 const HOOK_TYPE: &str = "PreToolUse";
 
@@ -39,6 +43,7 @@ pub struct GuardSetupInput {
     /// and add none.
     pub existing_only: bool,
     pub dry_run: bool,
+    pub user: UserFolders,
 }
 
 pub fn run(deps: &GuardSetupDeps, input: &GuardSetupInput) -> CmdResult<GuardSetupOutput> {
@@ -58,33 +63,37 @@ fn set_up(deps: &GuardSetupDeps, input: &GuardSetupInput) -> Result<GuardSetupOu
         ));
     }
 
-    let origin_head_warmed = (!input.existing_only).then(|| deps.warmer.warm_origin_head());
-    let detected = if !input.existing_only && input.scope.pins_default_branch() {
-        detect_branch(deps)
-    } else {
-        None
+    let settings_path = match input.scope {
+        HookScope::User => input.user.settings()?,
+        HookScope::Project => settings_path(&input.project_dir),
     };
-    let pin = match (&detected, input.scope) {
-        _ if input.existing_only => Pin::Keep,
-        (Some(branch), _) => Pin::Set(branch),
-        (None, HookScope::Project) => Pin::Keep,
-        (None, HookScope::User) => Pin::Remove,
-    };
+    if input.scope == HookScope::Project && !input.existing_only {
+        refuse_below_the_top(Path::new(&input.project_dir))?;
+    }
 
-    let settings_dir = input.scope.settings_dir(&input.project_dir)?;
-    let settings_path = settings_path(&settings_dir);
+    let origin_head_warmed = (!input.existing_only).then(|| deps.warmer.warm_origin_head());
+    let adds_with_branch = !input.existing_only && input.scope.pins_default_branch();
+    let for_new = adds_with_branch.then(|| detect_branch(deps)).flatten();
+
     let mut invalid_timeouts = Vec::new();
-    let outcome = deps.hook.edit(&settings_dir, input.dry_run, |settings| {
-        let outcome = rewrite(settings, input, &pin)?;
+    let outcome = deps.hook.edit(&settings_path, input.dry_run, |settings| {
+        let outcome = rewrite(settings, input, for_new.as_ref())?;
         invalid_timeouts = invalid_timeouts_in(&settings_path, settings);
         Ok(outcome)
     })?;
-    let elsewhere = elsewhere(
-        deps.hook,
-        &input.project_dir,
+    let elsewhere = elsewhere(deps.hook, input, &settings_path, &mut invalid_timeouts);
+
+    let current = match &for_new {
+        None if !adds_with_branch && !outcome.fixed_branches.is_empty() => detect_branch(deps),
+        detected => detected.clone(),
+    };
+    let mut warnings = invalid_timeout_warnings(&invalid_timeouts);
+    warnings.extend(fixed_branch_warnings(
+        &outcome.fixed_branches,
+        current.as_ref(),
+        input.scope,
         &settings_path,
-        &mut invalid_timeouts,
-    );
+    ));
 
     let removed = outcome
         .changes
@@ -97,7 +106,7 @@ fn set_up(deps: &GuardSetupDeps, input: &GuardSetupInput) -> Result<GuardSetupOu
         scope: input.scope,
         elsewhere,
         settings_path,
-        default_branch: detected.map(|branch| branch.as_str().to_string()),
+        default_branch: for_new.map(|branch| branch.as_str().to_string()),
         origin_head_warmed,
         commands: outcome.commands,
         removed,
@@ -105,7 +114,26 @@ fn set_up(deps: &GuardSetupDeps, input: &GuardSetupInput) -> Result<GuardSetupOu
         left_as_is: outcome.left_as_is,
         invalid_timeouts,
         dry_run: input.dry_run,
+        warnings,
     })
+}
+
+/// Claude Code reads the project settings of the folder it is opened in, and not
+/// those of the folders above.
+fn refuse_below_the_top(project_dir: &Path) -> Result<(), String> {
+    let Some(top) = repository_above(project_dir) else {
+        return Ok(());
+    };
+    Err(format!(
+        "{} 는 저장소의 최상위 폴더가 아니라서 guard 를 등록하지 않았습니다.\n\
+         저장소의 최상위: {}\n\
+         Claude Code 는 프로젝트 설정을 연 폴더의 .claude/settings.json 에서 읽습니다.\n\
+         - 최상위 폴더에서 Claude Code 를 열면: --project-dir 에 최상위를 넘겨 다시 실행하세요.\n\
+         - 하위 폴더에서 Claude Code 를 열면: --scope user 로 개인 설정에 등록하세요.\n\
+         - 이 폴더에 이미 있는 등록을 고치려면: --existing-only 를 더해 다시 실행하세요.",
+        project_dir.display(),
+        top.display()
+    ))
 }
 
 fn detect_branch(deps: &GuardSetupDeps) -> Option<DetectedBranch> {
@@ -119,27 +147,52 @@ fn detect_branch(deps: &GuardSetupDeps) -> Option<DetectedBranch> {
     })
 }
 
-/// What happens to `--default-branch` in the registrations.
-enum Pin<'a> {
-    Keep,
-    Set(&'a DetectedBranch),
-    Remove,
-}
-
-impl Pin<'_> {
-    fn apply(&self, command: &mut GuardCommand) {
-        match self {
-            Pin::Keep => {}
-            Pin::Set(branch) => command.set_default_branch(Some(branch.as_str())),
-            Pin::Remove => command.set_default_branch(None),
+/// One for each branch that guards protect as the default while they leave the
+/// default of a repository without protection: of this one, or of any other that
+/// the settings of the user apply to.
+fn fixed_branch_warnings(
+    fixed_branches: &[(String, GuardCommand)],
+    current: Option<&DetectedBranch>,
+    scope: HookScope,
+    settings_path: &str,
+) -> Vec<String> {
+    let mut missed: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+    for (fixed, command) in fixed_branches {
+        let here = current
+            .map(DetectedBranch::as_str)
+            .filter(|current| !command.protects_beside(fixed, current));
+        if here.is_some() || scope == HookScope::User {
+            let missed_here = missed.entry(fixed).or_default();
+            *missed_here = missed_here.or(here);
         }
     }
+    missed
+        .into_iter()
+        .map(|(fixed, here)| {
+            let effect = match here {
+                Some(current) => format!("이 저장소에서 감지한 기본 브랜치는 `{current}` 이고, 이 등록은 `{current}` 를 보호하지 않습니다."),
+                None => "기본 브랜치의 이름이 다른 저장소에서는 그 기본 브랜치를 보호하지 않습니다.".to_string(),
+            };
+            let advice = match (scope, here) {
+                (HookScope::Project, Some(current)) => format!(
+                    "감지한 이름이 맞으면 편집기로 이 파일의 hooks.PreToolUse 에서 `--default-branch` 의 값을 `{current}` 로 바꾸세요."
+                ),
+                _ => "개인 설정은 여러 저장소에 쓰입니다. 편집기로 이 파일의 hooks.PreToolUse 에서 `--default-branch` 와 그 값을 지우면 저장소마다 기본 브랜치를 찾습니다.".to_string(),
+            };
+            format!(
+                "{settings_path} 의 guard 등록은 기본 브랜치를 `{}` 로 정해 두었습니다. {effect} 등록의 값은 바꾸지 않았습니다. {advice}",
+                fixed.escape_debug()
+            )
+        })
+        .collect()
 }
 
 struct Outcome {
     commands: Vec<String>,
     changes: Vec<GuardChange>,
     left_as_is: Vec<String>,
+    /// The guards that were there and stay with a fixed default branch.
+    fixed_branches: Vec<(String, GuardCommand)>,
 }
 
 /// Claude Code gives a command hook this many seconds unless it has a `timeout`.
@@ -153,9 +206,12 @@ struct GuardHook {
 }
 
 impl GuardHook {
-    fn own(target: GuardTargetKind, scope: HookScope, pin: &Pin) -> Self {
-        let mut command = GuardCommand::new(target);
-        pin.apply(&mut command);
+    fn own(
+        target: GuardTargetKind,
+        scope: HookScope,
+        default_branch: Option<&DetectedBranch>,
+    ) -> Self {
+        let command = GuardCommand::new(target, default_branch);
         GuardHook {
             matcher: Some(own_matcher(target).to_string()),
             hook: json!({
@@ -208,14 +264,25 @@ struct Foreign {
     guard: Option<GuardHook>,
 }
 
-fn rewrite(settings: &mut Value, input: &GuardSetupInput, pin: &Pin) -> Result<Outcome, String> {
+/// `for_new` is the default branch that added registrations get.
+fn rewrite(
+    settings: &mut Value,
+    input: &GuardSetupInput,
+    for_new: Option<&DetectedBranch>,
+) -> Result<Outcome, String> {
     let (mut found, foreign) = find_guards(settings);
     for entry in &mut found {
-        pin.apply(&mut entry.guard.command);
         entry.after["command"] = json!(entry.guard.command.render(input.scope));
         entry.after["onFailure"] = json!(OnFailure::Block);
     }
     drop_redundant(&mut found);
+
+    let kept = found.iter().filter(|entry| !entry.dropped);
+    let fixed_branches = kept
+        .map(|entry| &entry.guard)
+        .chain(foreign.iter().filter_map(|entry| entry.guard.as_ref()))
+        .filter_map(|guard| Some((guard.command.fixed_default_branch()?, guard.command.clone())))
+        .collect();
 
     let mut changes: Vec<GuardChange> = found
         .iter()
@@ -246,7 +313,7 @@ fn rewrite(settings: &mut Value, input: &GuardSetupInput, pin: &Pin) -> Result<O
 
     if !input.existing_only {
         for target in INSTALLED_GUARDS {
-            let own = GuardHook::own(target, input.scope, pin);
+            let own = GuardHook::own(target, input.scope, for_new);
             if found
                 .iter()
                 .any(|entry| entry.guard.command.target == target)
@@ -277,6 +344,7 @@ fn rewrite(settings: &mut Value, input: &GuardSetupInput, pin: &Pin) -> Result<O
             .collect(),
         changes,
         left_as_is: foreign.into_iter().map(|entry| entry.command).collect(),
+        fixed_branches,
     })
 }
 
@@ -379,68 +447,112 @@ fn matches_every_tool_of(wide: Option<&str>, narrow: Option<&str>) -> bool {
                 .all(|tool| wide.split('|').any(|other| other == tool)))
 }
 
-/// The guards not in the current form in the other files Claude Code reads for
-/// this user and project. Adds the invalid timeouts of all guards in them.
+/// The other files Claude Code reads for this user and project, with their
+/// guards that are not in the current form. Then the usual file of the user,
+/// with all its guards, when `CLAUDE_CONFIG_DIR` leads away from it. Adds the
+/// invalid timeouts in those Claude Code reads.
 fn elsewhere(
     hook: &HookCommand,
-    project_dir: &str,
+    input: &GuardSetupInput,
     written: &str,
     invalid_timeouts: &mut Vec<InvalidTimeout>,
 ) -> Vec<OtherSettings> {
-    let mut paths: Vec<String> = [HookScope::User, HookScope::Project]
-        .iter()
-        .filter_map(|scope| scope.settings_dir(project_dir).ok())
-        .map(|dir| settings_path(&dir))
-        .collect();
-    paths.push(format!("{project_dir}/.claude/settings.local.json"));
-    paths.dedup();
-    paths
-        .into_iter()
-        .filter(|path| path != written)
-        .filter_map(|settings_path| {
-            let (commands, error) = match hook.read_file(&settings_path) {
-                Ok(settings) => {
-                    let settings = settings?;
-                    invalid_timeouts.extend(invalid_timeouts_in(&settings_path, &settings));
-                    (old_guards(&settings), None)
+    let project = |name| format!("{}/.claude/{name}", input.project_dir);
+    let files = [
+        (input.user.settings(), true),
+        (Ok(project("settings.json")), true),
+        (Ok(project("settings.local.json")), true),
+        (input.user.usual_settings(), false),
+    ];
+    let mut seen = vec![written.to_string()];
+    let mut found = Vec::new();
+    for (path, is_read) in files {
+        let path = match path {
+            Ok(path) => path,
+            Err(error) => {
+                found.push(OtherSettings {
+                    settings_path: "$CLAUDE_CONFIG_DIR/settings.json".to_string(),
+                    commands: Vec::new(),
+                    error: Some(error),
+                });
+                continue;
+            }
+        };
+        if seen.iter().any(|seen| is_same_file(seen, &path)) {
+            continue;
+        }
+        let (commands, error) = match hook.read_file(&path) {
+            Ok(Some(settings)) => {
+                if is_read {
+                    invalid_timeouts.extend(invalid_timeouts_in(&path, &settings));
                 }
-                Err(e) => (Vec::new(), Some(e)),
-            };
-            (error.is_some() || !commands.is_empty()).then_some(OtherSettings {
-                settings_path,
+                (guards_to_tell(&settings, is_read), None)
+            }
+            Ok(None) => (Vec::new(), None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        if error.is_some() || !commands.is_empty() {
+            found.push(OtherSettings {
+                settings_path: path.clone(),
                 commands,
                 error,
-            })
-        })
-        .collect()
+            });
+        }
+        seen.push(path);
+    }
+    found
 }
 
 fn invalid_timeouts_in(settings_path: &str, settings: &Value) -> Vec<InvalidTimeout> {
-    let groups = settings["hooks"][HOOK_TYPE].as_array();
-    let hooks = groups
+    let hooks = [HOOK_TYPE, "PermissionRequest"]
         .into_iter()
-        .flatten()
-        .filter_map(|group| group["hooks"].as_array());
+        .flat_map(|event| {
+            let groups = settings["hooks"][event].as_array();
+            groups
+                .into_iter()
+                .flatten()
+                .filter_map(|group| group["hooks"].as_array())
+                .flatten()
+                .map(move |hook| (event, hook))
+        });
     hooks
-        .flatten()
-        .filter_map(|hook| {
-            let command = command_of(hook).filter(|command| mentions_guard(command))?;
+        .filter_map(|(event, hook)| {
             let timeout = hook.get("timeout")?;
             let is_valid = timeout.as_f64().is_some_and(|seconds| seconds > 0.0);
             (!is_valid).then(|| InvalidTimeout {
                 settings_path: settings_path.to_string(),
-                command: command.to_string(),
+                event,
+                command: command_of(hook).map(str::to_string),
                 timeout: timeout.clone(),
             })
         })
         .collect()
 }
 
-fn old_guards(settings: &Value) -> Vec<String> {
+/// One for each file.
+fn invalid_timeout_warnings(invalid_timeouts: &[InvalidTimeout]) -> Vec<String> {
+    invalid_timeouts
+        .chunk_by(|one, next| one.settings_path == next.settings_path)
+        .map(|of_file| {
+            let found: Vec<String> = of_file
+                .iter()
+                .map(|hook| format!("{}: {}", hook.event, hook.timeout))
+                .collect();
+            format!(
+                "Claude Code 는 {} 전체를 적용하지 않으므로 이 파일의 guard 가 모두 동작하지 않습니다. hook 의 timeout 이 0보다 큰 숫자가 아닙니다({}). 고치지 않았습니다. 편집기로 그 timeout 을 지우거나 0보다 큰 숫자로 바꾸세요.",
+                of_file[0].settings_path,
+                found.join(", ")
+            )
+        })
+        .collect()
+}
+
+/// `is_read` is whether Claude Code reads the file they are in.
+fn guards_to_tell(settings: &Value, is_read: bool) -> Vec<String> {
     let (found, foreign) = find_guards(settings);
     found
         .iter()
-        .filter(|entry| entry.guard.command.form == Form::OnPath)
+        .filter(|entry| !is_read || entry.guard.command.form != Form::Installed)
         .filter_map(|entry| command_of(&entry.guard.hook))
         .map(str::to_string)
         .chain(foreign.into_iter().map(|entry| entry.command))

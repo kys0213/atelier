@@ -1,5 +1,5 @@
-//! JSON documents under `~/.atelier`: private permissions, atomic replacement
-//! and a lock held across each read-change-write.
+//! Files under `~/.atelier` with private permissions: JSON documents, replaced
+//! atomically with a lock held across each read-change-write, and stamps.
 
 use serde::de::{Deserialize, Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
@@ -10,7 +10,10 @@ use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, ErrorKind, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+/// How long a command waits for another one to let go of a document.
+pub const LOCK_WAIT: Duration = Duration::from_secs(5);
 
 const LOCK_POLL: Duration = Duration::from_millis(20);
 
@@ -80,6 +83,18 @@ impl fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
+impl StoreError {
+    /// The line for the user. Scripts look for the names in brackets to tell
+    /// that trying again is enough.
+    pub fn line(&self) -> String {
+        match self {
+            StoreError::LockBusy { .. } => format!("오류[lock_busy]: {self}"),
+            StoreError::FileChanged { .. } => format!("오류[file_changed]: {self}"),
+            _ => format!("오류: {self}"),
+        }
+    }
+}
+
 impl fmt::Display for Unusable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -117,13 +132,54 @@ impl AtelierHome {
         })
     }
 
-    /// `schema` is the highest version this binary understands.
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// `name` is a path of at most one folder. `schema` is the highest version
+    /// this binary understands.
     pub fn document(&self, name: &str, schema: u64) -> Document {
         Document {
             folder: self.folder.clone(),
             path: self.folder.join(name),
             schema,
         }
+    }
+
+    pub fn stamp(&self, folder: &str, name: &str) -> Stamp {
+        Stamp {
+            folder: self.folder.clone(),
+            path: self.folder.join(folder).join(name),
+        }
+    }
+}
+
+/// An empty file that records a time as its modification time.
+pub struct Stamp {
+    folder: PathBuf,
+    path: PathBuf,
+}
+
+impl Stamp {
+    /// Seconds since the epoch. `None` without a file that can be read as a stamp.
+    pub fn read(&self) -> Option<u64> {
+        let metadata = fs::symlink_metadata(&self.path).ok()?;
+        let modified = metadata.is_file().then(|| metadata.modified().ok())??;
+        let since_epoch = modified.duration_since(UNIX_EPOCH).ok()?;
+        Some(since_epoch.as_secs())
+    }
+
+    /// Replaces what is there.
+    pub fn write(&self, at: u64) -> Result<(), StoreError> {
+        prepare_folders(&self.folder, &self.path)?;
+        self.remove()?;
+        let file = new_file(&self.path, 0o600).map_err(io_error(&self.path))?;
+        let time = UNIX_EPOCH + Duration::from_secs(at);
+        file.set_modified(time).map_err(io_error(&self.path))
+    }
+
+    pub fn remove(&self) -> Result<(), StoreError> {
+        remove_if_present(&self.path).map_err(io_error(&self.path))
     }
 }
 
@@ -169,7 +225,7 @@ impl Document {
         wait: Duration,
         change: impl FnOnce(&mut Map<String, Value>) -> Result<T, E>,
     ) -> Result<Updated<T>, E> {
-        self.prepare_folder().map_err(io_error(&self.folder))?;
+        prepare_folders(&self.folder, &self.path)?;
         let (target, _lock) = lock_target(|| self.target(), wait)?;
         self.update_target(&target, change)
     }
@@ -218,27 +274,13 @@ impl Document {
         }
         let corrupt = |e: serde_json::Error| Unusable::Corrupt(e.to_string());
         let document: Map<String, Value> = serde_json::from_slice(content).map_err(corrupt)?;
-        serde_json::from_slice::<UniqueKeys>(content).map_err(corrupt)?;
+        check_unique_keys(content)
+            .map_err(|e| Unusable::Corrupt(format!("{e}. 하나만 남기세요")))?;
         match document.get("schema").and_then(Value::as_u64) {
             None | Some(0) => Err(Unusable::NoSchema),
             Some(found) if found > self.schema => Err(Unusable::NewerSchema { found }),
             Some(_) => Ok(document),
         }
-    }
-
-    fn prepare_folder(&self) -> io::Result<()> {
-        match DirBuilder::new().mode(0o700).create(&self.folder) {
-            Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
-            _ => {}
-        }
-        let metadata = fs::metadata(&self.folder)?;
-        if !metadata.is_dir() {
-            return Err(ErrorKind::NotADirectory.into());
-        }
-        if metadata.permissions().mode() & 0o777 != 0o700 {
-            fs::set_permissions(&self.folder, Permissions::from_mode(0o700))?;
-        }
-        Ok(())
     }
 
     fn target(&self) -> Result<Target, StoreError> {
@@ -257,7 +299,36 @@ impl Document {
     }
 }
 
-/// Any JSON in which no object has a key twice. `Map` keeps only the last one.
+/// `path` is at most one folder below `folder`.
+fn prepare_folders(folder: &Path, path: &Path) -> Result<(), StoreError> {
+    prepare_folder(folder).map_err(io_error(folder))?;
+    match path.parent() {
+        Some(parent) if parent != folder => prepare_folder(parent).map_err(io_error(parent)),
+        _ => Ok(()),
+    }
+}
+
+fn prepare_folder(folder: &Path) -> io::Result<()> {
+    match DirBuilder::new().mode(0o700).create(folder) {
+        Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    let metadata = fs::metadata(folder)?;
+    if !metadata.is_dir() {
+        return Err(ErrorKind::NotADirectory.into());
+    }
+    if metadata.permissions().mode() & 0o777 != 0o700 {
+        fs::set_permissions(folder, Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Fails when an object has a key twice: `Map` keeps only the last one.
+pub fn check_unique_keys(content: &[u8]) -> serde_json::Result<()> {
+    serde_json::from_slice::<UniqueKeys>(content).map(|_| ())
+}
+
+/// Any JSON in which no object has a key twice.
 struct UniqueKeys;
 
 impl<'de> Deserialize<'de> for UniqueKeys {
@@ -304,7 +375,7 @@ impl<'de> Visitor<'de> for UniqueKeys {
         while let Some(key) = entries.next_key::<String>()? {
             if keys.contains(&key) {
                 return Err(A::Error::custom(format_args!(
-                    "객체 하나에 같은 key가 두 번 이상 있습니다. 하나만 남기세요: {key:?}"
+                    "객체 하나에 같은 key가 두 번 이상 있습니다: {key:?}"
                 )));
             }
             keys.insert(key);
@@ -538,6 +609,16 @@ fn new_file(path: &Path, mode: u32) -> io::Result<File> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_failures_worth_another_try_are_named() {
+        let path = PathBuf::from("/x");
+        let busy = StoreError::LockBusy { path: path.clone() };
+        assert!(busy.line().starts_with("오류[lock_busy]: "));
+        let changed = StoreError::FileChanged { path }.line();
+        assert!(changed.starts_with("오류[file_changed]: ") && changed.contains("다시 실행"));
+        assert!(StoreError::Home.line().starts_with("오류: "));
+    }
+
     struct Fixture {
         _home: tempfile::TempDir,
         document: Document,
@@ -549,7 +630,7 @@ mod tests {
             let document = AtelierHome::new(Some(home.path().into()))
                 .unwrap()
                 .document("config.json", 1);
-            document.prepare_folder().unwrap();
+            prepare_folders(&document.folder, &document.path).unwrap();
             Fixture {
                 _home: home,
                 document,

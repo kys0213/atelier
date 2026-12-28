@@ -1,3 +1,4 @@
+use super::exit::{AllRead, Exit};
 use super::ledger::{
     Baseline, Content, DoneRun, Fail, Item, Ledger, OpenRun, RecordedClass, Scope, ScopeId, State,
 };
@@ -6,6 +7,8 @@ use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 pub(super) const LEASE: u64 = 60 * 60;
+/// The code of a unit that was not tried because the time ended.
+pub(super) const OUT_OF_TIME: &str = "budget_exhausted";
 const KEEP_DONE: u64 = 30 * 24 * 60 * 60;
 const KEEP_OPEN: u64 = 24 * 60 * 60;
 
@@ -15,6 +18,17 @@ pub struct Ticket {
     gen: u64,
     at: u64,
     scopes: Vec<TicketScope>,
+    forgotten: Vec<Forgotten>,
+    skips_checks: bool,
+}
+
+/// Work that nobody finished in a scope that left the settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Forgotten {
+    pub scope: ScopeId,
+    pub pending: usize,
+    /// Handed out, also when the lease has ended.
+    pub claimed: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -22,12 +36,26 @@ pub struct TicketScope {
     id: ScopeId,
     baseline: Option<Baseline>,
     memo: Option<Value>,
+    recorded: Vec<Map<String, Value>>,
 }
 
 impl Ticket {
     /// The longest unread scope comes first.
     pub fn scopes(&self) -> &[TicketScope] {
         &self.scopes
+    }
+
+    /// The job has checks that this version does not know, so the round cannot
+    /// tell that nothing changed.
+    pub fn skipping_checks(self, skips_checks: bool) -> Self {
+        Ticket {
+            skips_checks,
+            ..self
+        }
+    }
+
+    pub(super) fn into_forgotten(self) -> Vec<Forgotten> {
+        self.forgotten
     }
 }
 
@@ -42,6 +70,11 @@ impl TicketScope {
 
     pub fn memo(&self) -> Option<&Value> {
         self.memo.as_ref()
+    }
+
+    /// The facts of the items in the scope, whatever their state.
+    pub fn recorded(&self) -> &[Map<String, Value>] {
+        &self.recorded
     }
 }
 
@@ -62,10 +95,38 @@ pub enum Class {
     Transient,
 }
 
+impl Class {
+    /// A code this version does not know has to be fixed.
+    pub fn of(code: &str) -> Self {
+        match code {
+            "timeout" | "network" | "rate_limited" | "server_error" | "budget_exhausted" => {
+                Class::Transient
+            }
+            _ => Class::Fix,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Class::Fix => "fix",
+            Class::Transient => "transient",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Failure {
     pub code: String,
     pub class: Class,
+}
+
+impl Failure {
+    pub fn new(code: &str) -> Self {
+        Failure {
+            code: code.to_string(),
+            class: Class::of(code),
+        }
+    }
 }
 
 /// A scope read to the end. Without a `memo` the stored one stays.
@@ -73,6 +134,8 @@ pub struct Failure {
 pub struct Scan {
     pub found: Vec<Found>,
     pub memo: Option<Value>,
+    /// Whether `found` has every check that the job of this ledger skips.
+    pub tells_skipped_checks: bool,
 }
 
 #[derive(Debug)]
@@ -82,32 +145,32 @@ pub enum Outcome {
     Failed(Failure),
     /// Never tried. The scope keeps its turn in the next round.
     NotTried(Failure),
+    /// Not tried before its baseline is marked. The scope keeps its turn in the
+    /// next baseline.
+    NoBaseline(Failure),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BaselineMark {
     Marked,
+    /// The earlier baseline could not be read.
+    Remade,
     /// The earlier baseline stays as it is.
     AlreadyMarked,
     /// The scope left the settings after the round started.
     Removed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
     Pending,
-    Quiet,
+    Quiet(AllRead),
+    /// Nothing changed in the checks that this version knows. `told` when this
+    /// round stored the items about the others and none of them waits.
+    ChecksSkipped {
+        told: bool,
+    },
     Failed,
-}
-
-impl Verdict {
-    fn recorded_exit(self) -> u8 {
-        match self {
-            Verdict::Pending => 0,
-            Verdict::Quiet => 1,
-            Verdict::Failed => 5,
-        }
-    }
 }
 
 /// The ledger has no record of the round: its file was removed or replaced
@@ -120,14 +183,28 @@ pub struct CommitReport {
     pub verdict: Verdict,
     pub added: usize,
     pub pending: usize,
-    pub failed: usize,
+    pub failures: Vec<UnitFailure>,
+}
+
+/// A unit that the round could not read to its end, and the code of the reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitFailure {
+    pub scope: ScopeId,
+    pub code: String,
 }
 
 impl Ledger {
     /// Starts a round over `units`, the scopes in the settings. Scopes of known
     /// rules outside `units` are forgotten.
     pub fn begin(&mut self, units: &[ScopeId], now: u64) -> Ticket {
-        self.scopes.known.retain(|id, _| units.contains(id));
+        let mut forgotten = Vec::new();
+        self.scopes.known.retain(|id, scope| {
+            let stays = units.contains(id);
+            if !stays {
+                forgotten.extend(scope.unfinished(id));
+            }
+            stays
+        });
         for id in units {
             self.scopes.known.entry(id.clone()).or_default();
         }
@@ -147,11 +224,18 @@ impl Ledger {
             id: id.clone(),
             baseline: scope.baseline.clone(),
             memo: scope.memo.clone(),
+            recorded: scope
+                .items
+                .values()
+                .map(|item| item.content.facts.clone())
+                .collect(),
         });
         Ticket {
             gen: self.gen,
             at: now,
             scopes: scopes.collect(),
+            forgotten,
+            skips_checks: false,
         }
     }
 
@@ -164,36 +248,51 @@ impl Ledger {
         now: u64,
     ) -> Result<CommitReport, UnknownRound> {
         self.expect_open(ticket)?;
-        let (mut added, mut failed) = (0, 0);
+        let all_read = AllRead::prove(&ticket.scopes, &outcomes);
+        let mut added = 0;
+        let mut told = false;
+        let mut failures = Vec::new();
         for before in &ticket.scopes {
             let outcome = outcomes.remove(&before.id);
-            let read = matches!(outcome, Some(Outcome::Complete(_)));
+            let code = match &outcome {
+                Some(Outcome::Complete(_)) => None,
+                Some(
+                    Outcome::Failed(failure)
+                    | Outcome::NotTried(failure)
+                    | Outcome::NoBaseline(failure),
+                ) => Some(failure.code.clone()),
+                None => Some("unknown".to_string()),
+            };
             let mut scope = self.scopes.known.get_mut(&before.id);
             let current = scope
                 .as_mut()
                 .filter(|scope| ticket.gen > scope.gen && before.baseline == scope.baseline);
             if let (Some(scope), Some(outcome)) = (current, outcome) {
-                if !matches!(outcome, Outcome::NotTried(_)) {
+                if matches!(outcome, Outcome::Complete(_) | Outcome::Failed(_)) {
                     scope.gen = ticket.gen;
+                }
+                if let Outcome::Complete(scan) = &outcome {
+                    told |= scan.tells_skipped_checks;
                 }
                 added += scope.apply(outcome, now);
             }
-            if !read || scope.is_some_and(|scope| scope.fail.is_some()) {
-                failed += 1;
-            }
+            let left = || Some(scope?.fail.as_ref()?.code.clone());
+            failures.extend(code.or_else(left).map(|code| UnitFailure {
+                scope: before.id.clone(),
+                code,
+            }));
         }
 
         let pending = self.count(|state| *state == State::Pending);
-        let verdict = if pending > 0 {
-            Verdict::Pending
-        } else if failed > 0 || ticket.scopes.is_empty() {
-            Verdict::Failed
-        } else {
-            Verdict::Quiet
+        let verdict = match all_read.filter(|_| failures.is_empty()) {
+            _ if pending > 0 => Verdict::Pending,
+            Some(_) if ticket.skips_checks => Verdict::ChecksSkipped { told },
+            Some(proof) => Verdict::Quiet(proof),
+            None => Verdict::Failed,
         };
         self.runs.unclaimed = match verdict {
             Verdict::Pending => self.runs.unclaimed.saturating_add(1),
-            Verdict::Quiet | Verdict::Failed => 0,
+            Verdict::Quiet(_) | Verdict::ChecksSkipped { .. } | Verdict::Failed => 0,
         };
         self.runs.open.remove(&ticket.gen);
         let done = self.runs.done.get_or_insert_with(DoneRun::default);
@@ -201,13 +300,13 @@ impl Ledger {
             done.gen = ticket.gen;
             done.at = ticket.at;
             done.end = now;
-            done.exit = verdict.recorded_exit();
+            done.exit = Exit::of_round(&verdict).code();
         }
         Ok(CommitReport {
             verdict,
             added,
             pending,
-            failed,
+            failures,
         })
     }
 
@@ -236,9 +335,64 @@ impl Ledger {
         Ok(BaselineMark::Marked)
     }
 
+    /// Replaces a baseline that its rule cannot read. Items stay, and so does a
+    /// baseline that changed after the round started.
+    pub fn remake_baseline(
+        &mut self,
+        ticket: &Ticket,
+        id: &ScopeId,
+        memo: Option<Value>,
+        now: u64,
+    ) -> Result<BaselineMark, UnknownRound> {
+        self.expect_open(ticket)?;
+        let Some(scope) = self.scopes.known.get_mut(id) else {
+            return Ok(BaselineMark::Removed);
+        };
+        let unchanged = ticket.scopes.iter().any(|before| {
+            before.id == *id && before.baseline == scope.baseline && before.memo == scope.memo
+        });
+        if !unchanged {
+            return Ok(BaselineMark::AlreadyMarked);
+        }
+        scope.baseline.get_or_insert_default().at = now;
+        scope.memo = memo;
+        scope.fail = None;
+        scope.gen = scope.gen.max(ticket.gen);
+        Ok(BaselineMark::Remade)
+    }
+
+    /// Puts a scope whose baseline could not be read behind the others.
+    pub fn pass_turn(&mut self, ticket: &Ticket, id: &ScopeId) -> Result<(), UnknownRound> {
+        self.expect_open(ticket)?;
+        if let Some(scope) = self.scopes.known.get_mut(id) {
+            scope.gen = scope.gen.max(ticket.gen);
+        }
+        Ok(())
+    }
+
     /// Ends a round that only marked baselines.
-    pub fn finish_baseline(&mut self, ticket: &Ticket) {
+    pub fn finish_baseline(&mut self, ticket: &Ticket) -> Result<(), UnknownRound> {
+        self.expect_open(ticket)?;
         self.runs.open.remove(&ticket.gen);
+        Ok(())
+    }
+
+    pub fn memo(&self, id: &ScopeId) -> Option<&Value> {
+        self.scopes.known.get(id)?.memo.as_ref()
+    }
+
+    /// The verified facts of the items that wait in a scope, in the order they
+    /// are handed out.
+    pub fn pending_facts(&self, id: &ScopeId) -> Vec<&Map<String, Value>> {
+        let items = self.scopes.known.get(id).map(|scope| &scope.items);
+        let mut pending: Vec<_> = items
+            .into_iter()
+            .flatten()
+            .filter(|(_, item)| item.state == State::Pending)
+            .collect();
+        pending.sort_by_key(|(key, item)| item.turn(id, key));
+        let facts = pending.into_iter().map(|(_, item)| &item.content.facts);
+        facts.collect()
     }
 
     fn expect_open(&self, ticket: &Ticket) -> Result<(), UnknownRound> {
@@ -253,14 +407,29 @@ impl Ledger {
 }
 
 impl Scope {
+    fn unfinished(&self, id: &ScopeId) -> Option<Forgotten> {
+        let count = |matching: fn(&State) -> bool| {
+            let items = self.items.values();
+            items.filter(|item| matching(&item.state)).count()
+        };
+        let forgotten = Forgotten {
+            scope: id.clone(),
+            pending: count(|state| matches!(state, State::Pending)),
+            claimed: count(|state| matches!(state, State::Claimed { .. })),
+        };
+        (forgotten.pending + forgotten.claimed > 0).then_some(forgotten)
+    }
+
     /// Returns the number of items not seen before.
     fn apply(&mut self, outcome: Outcome, now: u64) -> usize {
         match outcome {
-            Outcome::Failed(failure) | Outcome::NotTried(failure) => {
+            Outcome::Failed(failure)
+            | Outcome::NotTried(failure)
+            | Outcome::NoBaseline(failure) => {
                 self.record_failure(failure, now);
                 0
             }
-            Outcome::Complete(Scan { found, memo }) => {
+            Outcome::Complete(Scan { found, memo, .. }) => {
                 self.fail = None;
                 self.memo = memo.or_else(|| self.memo.take());
                 self.merge(found, now)
@@ -277,7 +446,7 @@ impl Scope {
             extra: Map::new(),
         });
         fail.count = fail.count.saturating_add(1);
-        if failure.class == Class::Fix {
+        if failure.class == Class::Fix || fail.code == OUT_OF_TIME {
             fail.code = failure.code;
             fail.class = RecordedClass::Known(failure.class);
         }
@@ -330,6 +499,6 @@ impl Item {
     }
 }
 
-fn lease_ended(claimed_at: u64, now: u64) -> bool {
+pub(super) fn lease_ended(claimed_at: u64, now: u64) -> bool {
     now.saturating_sub(claimed_at) >= LEASE
 }

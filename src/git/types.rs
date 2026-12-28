@@ -298,15 +298,6 @@ pub enum HookScope {
 }
 
 impl HookScope {
-    /// The folder whose `.claude/settings.json` belongs to this scope.
-    pub fn settings_dir(&self, project_dir: &str) -> Result<String, String> {
-        match self {
-            HookScope::User => std::env::var("HOME")
-                .map_err(|_| "HOME is not set — cannot resolve the user scope".to_string()),
-            HookScope::Project => Ok(project_dir.to_string()),
-        }
-    }
-
     /// A user-scope pin would force one repository's default branch on every project.
     pub fn pins_default_branch(&self) -> bool {
         matches!(self, HookScope::Project)
@@ -319,7 +310,8 @@ impl HookScope {
 pub struct GuardSetupOutput {
     pub scope: HookScope,
     pub settings_path: String,
-    /// `None` when none was detected or the scope has no pin.
+    /// What added registrations get. `None` when none was detected, or when the
+    /// scope has no pin or nothing is added.
     pub default_branch: Option<String>,
     /// `None` when it was not tried.
     pub origin_head_warmed: Option<bool>,
@@ -331,9 +323,12 @@ pub struct GuardSetupOutput {
     /// Commands in the settings file that run a guard in a way atelier did not write.
     pub left_as_is: Vec<String>,
     pub elsewhere: Vec<OtherSettings>,
-    /// In the settings file afterwards and in the others.
+    /// In the settings file afterwards and in the others Claude Code reads.
     pub invalid_timeouts: Vec<InvalidTimeout>,
     pub dry_run: bool,
+    /// For stderr.
+    #[serde(skip)]
+    pub warnings: Vec<String>,
 }
 
 /// The whole hook entry on each side; `None` where there is none.
@@ -345,17 +340,24 @@ pub struct GuardChange {
     pub after: Option<Value>,
 }
 
-/// A guard whose `timeout` is not a number above 0. Claude Code applies nothing
-/// in a settings file with one, the other hooks included.
+/// A hook whose `timeout` is not a number above 0. Claude Code applies nothing
+/// in a settings file with one in `PreToolUse` or `PermissionRequest`. For the
+/// other events it skips that hook alone.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct InvalidTimeout {
     pub settings_path: String,
-    pub command: String,
+    /// For stderr.
+    #[serde(skip)]
+    pub event: &'static str,
+    /// `None` for a hook that runs no command.
+    pub command: Option<String>,
     pub timeout: Value,
 }
 
-/// Another settings file with guards that are not in the current form.
+/// Another settings file with guards that are not in the current form, or with
+/// any guards when it is one Claude Code does not read because of
+/// `CLAUDE_CONFIG_DIR`.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct OtherSettings {

@@ -1,7 +1,9 @@
 use crate::config::commands::{ConfigError, ConfigService};
-use crate::config::core::key::Key;
+use crate::config::core::checks::Rule;
+use crate::config::core::key::{Job, Key};
 use crate::config::core::settings::{Problem, Setting, Settings, SCHEMA};
-use crate::shared::store::{AtelierHome, StoreError};
+use crate::shared::store::AtelierHome;
+use crate::shared::text::escape_unprintable;
 use clap::{CommandFactory as _, Parser, Subcommand};
 use std::io::{self, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
@@ -77,7 +79,7 @@ pub fn run(cli: Cli) -> i32 {
     let home = match AtelierHome::new(std::env::var_os("HOME")) {
         Ok(home) => home,
         Err(error) => {
-            say(&store_error_line(&error));
+            say(&error.line());
             return BAD_CONFIG;
         }
     };
@@ -93,9 +95,10 @@ pub fn run(cli: Cli) -> i32 {
     }
 }
 
-fn error_lines(error: &ConfigError, file: &Path) -> Vec<String> {
+/// The lines for the user. `file` is the settings file.
+pub fn error_lines(error: &ConfigError, file: &Path) -> Vec<String> {
     match error {
-        ConfigError::Store(error) => vec![store_error_line(error)],
+        ConfigError::Store(error) => vec![error.line()],
         ConfigError::Invalid(problems) => problems
             .iter()
             .map(|problem| format!("오류: {}", in_file(problem, file)))
@@ -115,15 +118,6 @@ fn error_lines(error: &ConfigError, file: &Path) -> Vec<String> {
             });
             added.chain(hints).collect()
         }
-    }
-}
-
-/// Scripts look for these names to tell that trying again is enough.
-fn store_error_line(error: &StoreError) -> String {
-    match error {
-        StoreError::LockBusy { .. } => format!("오류[lock_busy]: {error}"),
-        StoreError::FileChanged { .. } => format!("오류[file_changed]: {error}"),
-        _ => format!("오류: {error}"),
     }
 }
 
@@ -176,6 +170,14 @@ fn execute(service: &ConfigService, command: Commands) -> Result<i32, ConfigErro
                 "저장했습니다"
             };
             say(&format!("{name}: {done}"));
+            if key == Key::Repos && !values.is_empty() {
+                if let Some(job) = job_with(service, Rule::NewIssue) {
+                    say(&format!(
+                        "처음 넣은 저장소가 있으면 `atelier check baseline {}`로 지금 있는 이슈를 확인한 것으로 표시하세요",
+                        job.name()
+                    ));
+                }
+            }
             Ok(OK)
         }
         Commands::List => {
@@ -186,6 +188,13 @@ fn execute(service: &ConfigService, command: Commands) -> Result<i32, ConfigErro
             Ok(print(&lines(&Key::ALL.map(|key| describe(&settings, key)))))
         }
     }
+}
+
+/// `None` when no job has the rule or the settings have mistakes.
+fn job_with(service: &ConfigService, rule: Rule) -> Option<Job> {
+    let settings = service.settings().ok()?;
+    let mut jobs = Job::ALL.into_iter();
+    jobs.find(|job| settings.rules(*job).contains(&rule))
 }
 
 fn describe(settings: &Settings, key: Key) -> String {
@@ -208,21 +217,6 @@ fn cannot_run(path: &str) -> Option<&'static str> {
     }
 }
 
-/// Shows characters that would move the cursor or reorder the text as `\u{…}`.
-fn escape_unprintable(text: &str) -> String {
-    let mut shown = String::new();
-    for c in text.chars() {
-        let hidden = c.is_control()
-            || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-        if hidden {
-            shown.extend(c.escape_unicode());
-        } else {
-            shown.push(c);
-        }
-    }
-    shown
-}
-
 fn lines(items: &[String]) -> String {
     items.iter().map(|item| format!("{item}\n")).collect()
 }
@@ -240,19 +234,4 @@ fn print(text: &str) -> i32 {
 
 fn say(message: &str) {
     let _ = writeln!(io::stderr(), "{message}");
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_failures_worth_another_try_are_named() {
-        let path = std::path::PathBuf::from("/x");
-        let busy = StoreError::LockBusy { path: path.clone() };
-        assert!(store_error_line(&busy).starts_with("오류[lock_busy]: "));
-        let changed = store_error_line(&StoreError::FileChanged { path });
-        assert!(changed.starts_with("오류[file_changed]: ") && changed.contains("다시 실행"));
-        assert!(store_error_line(&StoreError::Home).starts_with("오류: "));
-    }
 }

@@ -1,6 +1,7 @@
 use crate::git::commands;
 use crate::git::commands::guard::{GuardTargetKind, HookPayload};
 use crate::git::commands::hook::{create_hook_command, HookFs};
+use crate::git::commands::user_folders::UserFolders;
 use crate::git::core::git::{create_git_service, RealGitServiceFactory};
 use crate::git::core::github::create_github_service;
 use crate::git::core::guard::create_guard_service;
@@ -77,19 +78,29 @@ pub enum Commands {
 pub enum SetupCommand {
     /// Register the write/commit guard hooks and bring older registrations up to date
     Guard {
-        /// Repository the guards protect — anchors warm-up and detection
+        /// Repository the guards protect — anchors warm-up and detection. To add
+        /// guards to `--scope project` it must be the top folder of a repository
+        /// or in none
         #[arg(long = "project-dir")]
         project_dir: String,
-        /// Settings file to write: `user` (`$HOME/.claude`) or `project`
+        /// Settings file to write: `user` (in `$CLAUDE_CONFIG_DIR`, or in
+        /// `$HOME/.claude` when that is not set) or `project`
         #[arg(long = "scope", value_enum)]
         scope: HookScope,
-        /// Only rewrite the registrations that are there: add none, detect nothing
+        /// Only rewrite the registrations that are there and add none
         #[arg(long = "existing-only")]
         existing_only: bool,
         /// Report the planned change without writing settings.json
         #[arg(long = "dry-run")]
         dry_run: bool,
     },
+}
+
+fn user_folders() -> UserFolders {
+    UserFolders {
+        home: std::env::var_os("HOME"),
+        claude_config_dir: std::env::var_os("CLAUDE_CONFIG_DIR"),
+    }
 }
 
 struct RealHookFs;
@@ -231,6 +242,12 @@ pub fn run(cli: Cli) -> i32 {
         } => {
             let fs = RealHookFs;
             let hook = create_hook_command(&fs);
+            if let Some("register" | "unregister" | "list") = sub.as_deref() {
+                let handled = default_project_dir(project_dir.clone());
+                if let Some(warning) = user_folders().unread_settings_warning(&handled) {
+                    eprintln!("경고: {warning}");
+                }
+            }
             match sub.as_deref() {
                 Some("register") => {
                     let input = HookRegisterInput {
@@ -289,8 +306,15 @@ pub fn run(cli: Cli) -> i32 {
                     scope,
                     existing_only,
                     dry_run,
+                    user: user_folders(),
                 };
-                output(commands::guard_setup::run(&deps, &input))
+                let result = commands::guard_setup::run(&deps, &input);
+                if let CmdResult::Ok(done) = &result {
+                    for warning in &done.warnings {
+                        eprintln!("경고: {warning}");
+                    }
+                }
+                output(result)
             }
         },
     }

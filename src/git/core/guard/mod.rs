@@ -182,7 +182,7 @@ fn output(
     }
 }
 
-fn protection_rule(
+pub(crate) fn protection_rule(
     branch: &str,
     default_branch: &str,
     source: DefaultBranchSource,

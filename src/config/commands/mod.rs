@@ -2,11 +2,8 @@ pub mod cli;
 
 use crate::config::core::key::Key;
 use crate::config::core::settings::{change, Change, Problem, Refusal, Settings};
-use crate::shared::store::{Document, StoreError, Updated};
+use crate::shared::store::{Document, StoreError, Updated, LOCK_WAIT};
 use std::path::Path;
-use std::time::Duration;
-
-const LOCK_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 pub enum ConfigError {
