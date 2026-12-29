@@ -43,7 +43,7 @@ pub fn run(
     }
 
     ws.require_links_to_the_same_rule(&judged)?;
-    let report = apply(&ws, judged)?;
+    let report = apply(deps, judged)?;
     ws.save_record(&record)?;
     Ok(report)
 }
