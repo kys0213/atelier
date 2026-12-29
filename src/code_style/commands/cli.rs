@@ -25,7 +25,8 @@ pub enum Commands {
     },
     /// Back up and overwrite drifted copies, install new rules, back up and
     /// remove orphaned copies; excluded rules stay out, and orphaned copies
-    /// outside the project stay where they are
+    /// outside the project stay where they are. An orphaned copy that is a
+    /// link to a file outside the project loses only the link, with no backup
     Update {
         #[command(flatten)]
         args: StyleArgs,
@@ -44,7 +45,8 @@ pub enum Commands {
         rules: Vec<String>,
     },
     /// Back up and remove the given languages' and apps' rules; removing the
-    /// last language removes everything
+    /// last language removes everything. Of a linked folder, or a link to a
+    /// file outside the project, only the link is removed, with no backup
     Uninstall {
         #[command(flatten)]
         args: StyleArgs,
