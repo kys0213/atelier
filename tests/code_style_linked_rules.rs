@@ -1089,3 +1089,45 @@ fn a_rule_linked_to_another_file_in_the_project_is_still_written() {
         assert_eq!(std::fs::read_to_string(&target).unwrap(), expected);
     }
 }
+
+#[test]
+fn a_record_linked_to_anything_but_a_file_stops_every_command() {
+    type Target = fn(&Sandbox) -> PathBuf;
+    let cases: [(&str, Target); 7] = [
+        ("no file outside", |sb| sb.at("outside/record.json")),
+        ("no folder outside", |sb| sb.at("outside/none/record.json")),
+        ("no file in the project", |sb| sb.at("project/record.json")),
+        ("a line break", |sb| sb.at("outside/re\ncord.json")),
+        ("a folder", |sb| sb.at("outside")),
+        ("a device", |_| PathBuf::from("/dev/null")),
+        ("itself", |_| PathBuf::from("installed.json")),
+    ];
+    let mut wrong = Vec::new();
+    for (case, target) in cases {
+        let sb = with_work_to_do();
+        replace_with_link(&sb.installed("installed.json"), &target(&sb));
+        for args in [
+            "install --lang go",
+            "update",
+            "restore --rule go/new.md",
+            "uninstall --lang go",
+            "uninstall --lang go --lang rust",
+            "check",
+        ] {
+            let before = tree(sb.tmp.path());
+
+            let output = sb.run(args);
+
+            let stderr = text(&output.stderr);
+            if output.status.code() != Some(2)
+                || !output.stdout.is_empty()
+                || !stderr.starts_with("Error: cannot read the install record: ")
+                || stderr.lines().count() != 1
+                || tree(sb.tmp.path()) != before
+            {
+                wrong.push(format!("{case}, {args}: {output:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

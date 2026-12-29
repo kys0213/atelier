@@ -423,12 +423,25 @@ fn load_record(
 ) -> Result<Option<InstallRecord>, String> {
     let path = paths.record_path();
     if !deps.fs.exists(&path) {
-        return Ok(None);
+        return match deps.fs.link_target(&path) {
+            Some(target) => Err(unreadable_record(&path, &target)),
+            None => Ok(None),
+        };
     }
     let content = read_copy(deps, &path)?;
     InstallRecord::parse(&content)
         .map(Some)
         .map_err(|e| format!("{path}: {e}"))
+}
+
+fn unreadable_record(link: &str, target: &str) -> String {
+    escape_unprintable(&format!(
+        "cannot read the install record: {link} is a symbolic link to {target}, \
+         which does not lead to a regular file. \
+         Put the record back or fix the link so that it leads to the record, then re-run. \
+         Or remove the link and run install. \
+         Without the old record, rules you left out on purpose come back."
+    ))
 }
 
 /// Where `folder` really is, unless that is in the project.
