@@ -54,7 +54,7 @@ pub fn run(
     for group in &removed {
         record.remove(group);
     }
-    let report = apply(deps, ws.removals(&removed)?)?;
+    let report = apply(&ws, ws.removals(&removed)?)?;
     if leaves_no_language {
         ws.remove_record()?;
     } else {

@@ -230,7 +230,10 @@ impl AppliedChange {
     fn render(&self) -> String {
         match &self.action {
             ApplyAction::Installed => format!("installed: {}", self.path),
-            ApplyAction::Synced { backup } => format!("synced: {} (backup: {backup})", self.path),
+            ApplyAction::Synced { backup } => {
+                let backup = escape_unprintable(backup);
+                format!("synced: {} (backup: {backup})", self.path)
+            }
             ApplyAction::Removed { backup } => {
                 format!("removed: {} (backup: {backup})", self.path)
             }
