@@ -38,14 +38,22 @@ enum Fix {
     LeaveOutside {
         note: String,
     },
-    /// Takes away the link to a rule, with a backup of the rule.
-    UnlinkRule {
+    Unlink {
         target: String,
     },
-    /// Takes away the link to a folder of rules, whatever is in there.
-    UnlinkGroup {
+    UnlinkWithBackup {
         target: String,
     },
+}
+
+struct LinkOut {
+    target: String,
+    real: PathBuf,
+}
+
+struct Original {
+    content: String,
+    outside: Option<String>,
 }
 
 /// The plugin's sources and the project's install as one command sees them.
@@ -178,6 +186,28 @@ impl<'w> Workspace<'w> {
         outside_project(self.deps, self.paths, &self.paths.install_dir(group))
     }
 
+    fn link_out(&self, copy: &str) -> Result<Option<LinkOut>, String> {
+        let Some(target) = self.deps.fs.link_target(copy) else {
+            return Ok(None);
+        };
+        let real = outside_project(self.deps, self.paths, copy)?;
+        Ok(real.map(|real| LinkOut { target, real }))
+    }
+
+    fn original(&self, copy: &str) -> Result<Original, String> {
+        let content = read_copy(self.deps, copy)?;
+        let real = self.link_out(copy)?.map(|link| link.real.into_os_string());
+        let outside = real.map(|real| real.into_string()).transpose();
+        let outside = outside.map_err(|real| {
+            escape_unprintable(&format!(
+                "nothing was changed: {copy} leads to {}, which is not valid UTF-8 — \
+                 rename it, then re-run",
+                real.to_string_lossy()
+            ))
+        })?;
+        Ok(Original { content, outside })
+    }
+
     /// The rules the plugin has for any group that installs into `folder`.
     fn shipped_into(&self, folder: &Path) -> Result<BTreeSet<String>, String> {
         let langs = self.langs.iter().cloned().map(Group::Lang);
@@ -233,7 +263,15 @@ impl<'w> Workspace<'w> {
                             let note = outside_note(&real, shipped.contains(file));
                             (format!("{copy} — {note}"), Fix::LeaveOutside { note })
                         }
-                        None => (copy.clone(), Fix::Remove),
+                        None => {
+                            let fix = match self.link_out(&copy)? {
+                                Some(link) => Fix::Unlink {
+                                    target: link.target,
+                                },
+                                None => Fix::Remove,
+                            };
+                            (copy.clone(), fix)
+                        }
                     };
                     judged.push(JudgedRule {
                         finding: finding(name, RuleStatus::Orphaned, Some(detail)),
@@ -291,14 +329,15 @@ impl<'w> Workspace<'w> {
             let target = self.deps.fs.link_target(&folder);
             if let Some(target) = target.filter(|_| self.deps.fs.is_dir(&folder)) {
                 let name = group.name().to_string();
-                remove(name, folder, Fix::UnlinkGroup { target });
+                remove(name, folder, Fix::Unlink { target });
                 continue;
             }
             for file in self.copies(group)? {
                 let copy = self.copy_path(group, &file);
-                let fix = match self.deps.fs.link_target(&copy) {
-                    Some(target) => Fix::UnlinkRule { target },
-                    None => Fix::Remove,
+                let fix = match (self.link_out(&copy)?, self.deps.fs.link_target(&copy)) {
+                    (Some(LinkOut { target, .. }), _) => Fix::Unlink { target },
+                    (None, Some(target)) => Fix::UnlinkWithBackup { target },
+                    (None, None) => Fix::Remove,
                 };
                 remove(rule_name(group, &file), copy, fix);
             }
@@ -392,7 +431,7 @@ fn sync(ws: &Workspace, groups: BTreeSet<Group>) -> Result<ApplyReport, String> 
         }
     }
 
-    let report = apply(ws.deps, judged)?;
+    let report = apply(ws, judged)?;
     ws.save_record(&record)?;
     Ok(report)
 }
@@ -444,14 +483,14 @@ fn unreadable_record(link: &str, target: &str) -> String {
     ))
 }
 
-/// Where `folder` really is, unless that is in the project.
+/// Where `path` really is, unless that is in the project.
 fn outside_project(
     deps: &CodeStyleDeps,
     paths: &CodeStylePaths,
-    folder: &str,
+    path: &str,
 ) -> Result<Option<PathBuf>, String> {
     let project = deps.fs.real_path(&paths.project_dir)?;
-    let real = deps.fs.real_path(folder)?;
+    let real = deps.fs.real_path(path)?;
     Ok((!real.starts_with(&project)).then_some(real))
 }
 
@@ -479,13 +518,14 @@ enum Job {
     Install {
         copy: String,
         /// What is in the way, unless an earlier job removes it.
-        current: Option<String>,
+        original: Option<Original>,
         content: String,
     },
     Sync {
         copy: String,
-        current: String,
+        original: Original,
         content: String,
+        backup: Option<String>,
     },
     Remove {
         copy: String,
@@ -500,7 +540,8 @@ enum Job {
 
 /// Reads every file it needs before the first write, so a refusal (non-UTF-8
 /// copy) leaves the project untouched.
-fn apply(deps: &CodeStyleDeps, judged: Vec<JudgedRule>) -> Result<ApplyReport, String> {
+fn apply(ws: &Workspace, judged: Vec<JudgedRule>) -> Result<ApplyReport, String> {
+    let deps = ws.deps;
     let mut jobs = Vec::new();
     let mut report = ApplyReport::default();
     for JudgedRule { finding, copy, fix } in judged {
@@ -508,33 +549,34 @@ fn apply(deps: &CodeStyleDeps, judged: Vec<JudgedRule>) -> Result<ApplyReport, S
             Fix::Keep if finding.status == RuleStatus::Excluded => report.excluded += 1,
             Fix::Keep => report.unchanged += 1,
             Fix::Install(content) => {
-                let current = if deps.fs.exists(&copy) {
-                    Some(read_copy(deps, &copy)?)
+                let original = if deps.fs.exists(&copy) {
+                    Some(ws.original(&copy)?)
                 } else {
                     None
                 };
                 jobs.push(Job::Install {
                     copy,
-                    current,
+                    original,
                     content,
                 });
             }
             Fix::Sync(content) => jobs.push(Job::Sync {
-                current: read_copy(deps, &copy)?,
+                original: ws.original(&copy)?,
                 content,
                 copy,
+                backup: None,
             }),
             Fix::Remove => jobs.push(Job::Remove {
                 current: read_copy(deps, &copy)?,
                 copy,
             }),
             Fix::LeaveOutside { note } => report.kept.push(KeptRule { path: copy, note }),
-            Fix::UnlinkRule { target } => jobs.push(Job::Unlink {
+            Fix::UnlinkWithBackup { target } => jobs.push(Job::Unlink {
                 current: Some(read_copy(deps, &copy)?),
                 target,
                 copy,
             }),
-            Fix::UnlinkGroup { target } => jobs.push(Job::Unlink {
+            Fix::Unlink { target } => jobs.push(Job::Unlink {
                 current: None,
                 target,
                 copy,
@@ -543,16 +585,33 @@ fn apply(deps: &CodeStyleDeps, judged: Vec<JudgedRule>) -> Result<ApplyReport, S
     }
 
     let stamp = deps.clock.backup_timestamp();
+    for job in &mut jobs {
+        if let Job::Sync {
+            original:
+                Original {
+                    content,
+                    outside: Some(real),
+                },
+            backup: made,
+            ..
+        } = job
+        {
+            *made = Some(backup(deps, real, content, &stamp)?);
+        }
+    }
     for job in jobs {
         let change = match job {
             Job::Install {
                 copy,
-                current,
+                original,
                 content,
             } => {
-                let action = match current.filter(|_| deps.fs.exists(&copy)) {
-                    Some(current) => ApplyAction::Synced {
-                        backup: backup(deps, &copy, &current, &stamp)?,
+                let action = match original.filter(|_| deps.fs.exists(&copy)) {
+                    Some(Original {
+                        content: current,
+                        outside,
+                    }) => ApplyAction::Synced {
+                        backup: backup(deps, &outside.unwrap_or(copy.clone()), &current, &stamp)?,
                     },
                     None => ApplyAction::Installed,
                 };
@@ -561,10 +620,14 @@ fn apply(deps: &CodeStyleDeps, judged: Vec<JudgedRule>) -> Result<ApplyReport, S
             }
             Job::Sync {
                 copy,
-                current,
+                original,
                 content,
+                backup: made,
             } => {
-                let backup = backup(deps, &copy, &current, &stamp)?;
+                let backup = match made {
+                    Some(backup) => backup,
+                    None => backup(deps, &copy, &original.content, &stamp)?,
+                };
                 deps.fs.write(&copy, &content)?;
                 AppliedChange {
                     path: copy,
@@ -605,14 +668,15 @@ fn backup(deps: &CodeStyleDeps, copy: &str, current: &str, stamp: &str) -> Resul
     let first = format!("{copy}.bak-{stamp}");
     let others = (2..=BACKUP_NAMES).map(|n| format!("{first}-{n}"));
     for path in std::iter::once(first.clone()).chain(others) {
-        if deps.fs.write_new(&path, current)? {
+        let is_made = deps.fs.write_new(&path, current);
+        if is_made.map_err(|e| escape_unprintable(&e))? {
             return Ok(path);
         }
     }
-    Err(format!(
+    Err(escape_unprintable(&format!(
         "no free name for a backup: {first} to {first}-{BACKUP_NAMES} are taken — \
          move them away, then re-run"
-    ))
+    )))
 }
 
 fn read_source(deps: &CodeStyleDeps, path: &str) -> Result<String, String> {
