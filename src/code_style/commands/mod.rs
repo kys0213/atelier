@@ -476,7 +476,7 @@ fn load_record(
 fn unreadable_record(link: &str, target: &str) -> String {
     escape_unprintable(&format!(
         "cannot read the install record: {link} is a symbolic link to {target}, \
-         which does not lead to a regular file. \
+         which does not lead to a regular file that can be reached. \
          Put the record back or fix the link so that it leads to the record, then re-run. \
          Or remove the link and run install. \
          Without the old record, rules you left out on purpose come back."
