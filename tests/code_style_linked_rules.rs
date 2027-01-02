@@ -4,11 +4,11 @@ mod code_style_mocks;
 
 use assert_cmd::Command;
 use atelier::code_style::commands::{update, CodeStyleDeps};
-use atelier::code_style::core::types::{CodeStylePaths, Selection};
+use atelier::code_style::core::types::{ApplyReport, CodeStylePaths, Selection};
 use atelier::drift::core::artifact::create_artifact_fs;
 use code_style_mocks::{FixedClock, TS};
 use predicates::prelude::*;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::SystemTime;
@@ -1809,6 +1809,20 @@ fn nothing_changes_when_a_backup_outside_cannot_be_made() {
     }
 }
 
+fn update_with_the_clock_still(sb: &Sandbox) -> Result<ApplyReport, String> {
+    update::run(
+        &CodeStyleDeps {
+            fs: &create_artifact_fs(),
+            clock: &FixedClock,
+        },
+        &CodeStylePaths {
+            plugin_root: sb.at("plugin").to_str().unwrap().to_string(),
+            project_dir: sb.at("project").to_str().unwrap().to_string(),
+        },
+        &Selection::default(),
+    )
+}
+
 #[test]
 fn only_the_backups_outside_are_left_when_a_later_one_cannot_be_made() {
     let sb = with_work_to_do();
@@ -1830,19 +1844,8 @@ fn only_the_backups_outside_are_left_when_a_later_one_cannot_be_made() {
     write(&sb.installed("rust/naming.md"), "edited\n");
     let before = tree(sb.tmp.path());
 
-    let stopped = update::run(
-        &CodeStyleDeps {
-            fs: &create_artifact_fs(),
-            clock: &FixedClock,
-        },
-        &CodeStylePaths {
-            plugin_root: sb.at("plugin").to_str().unwrap().to_string(),
-            project_dir: sb.at("project").to_str().unwrap().to_string(),
-        },
-        &Selection::default(),
-    );
+    let error = update_with_the_clock_still(&sb).unwrap_err();
 
-    let error = stopped.unwrap_err();
     assert!(error.contains("no free name for a backup"), "{error}");
     let mut after = tree(sb.tmp.path());
     let made = sb.at(&format!("outside/open/comments.md.bak-{TS}"));
@@ -2221,4 +2224,249 @@ fn a_linked_app_without_a_record_is_kept_outside_when_languages_go() {
             assert_eq!(sb.recorded("apps"), serde_json::json!(["cli"]));
         }
     }
+}
+
+fn mode_of(path: &Path) -> u32 {
+    let permissions = std::fs::metadata(path).unwrap().permissions();
+    permissions.mode() & 0o7777
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn a_backup_is_as_private_as_the_file_it_keeps() {
+    type Prepare = fn(&Sandbox) -> PathBuf;
+    let cases: [(&str, &str, Prepare); 5] = [
+        ("a changed rule", "update", |sb| {
+            sb.installed("go/errors.md")
+        }),
+        ("an orphaned rule", "update", |sb| sb.installed("go/old.md")),
+        ("a removed rule", "uninstall --lang go", |sb| {
+            sb.installed("go/errors.md")
+        }),
+        ("a rule outside", "update", |sb| {
+            let real = sb.at("outside/errors.md");
+            write(&real, MARK);
+            replace_with_link(&sb.installed("go/errors.md"), &real);
+            real
+        }),
+        ("a link in the project", "uninstall --lang go", |sb| {
+            let real = sb.at("project/kept.md");
+            write(&real, MARK);
+            replace_with_link(&sb.installed("go/errors.md"), &real);
+            real
+        }),
+    ];
+    for (case, args, prepare) in cases {
+        for (mode, expected) in [
+            (0o600, 0o600),
+            (0o400, 0o400),
+            (0o640, 0o640),
+            (0o644, 0o644),
+            (0o4755, 0o755),
+        ] {
+            let sb = Sandbox::new();
+            let original = prepare(&sb);
+            write(&original, MARK);
+            set_mode(&original, mode);
+
+            let output = sb.run(args);
+
+            let case = format!("{case}, {mode:o}: {output:?}");
+            let stops = mode == 0o400 && args == "update" && !case.contains("orphaned");
+            if !stops {
+                assert_eq!(output.status.code(), Some(0), "{case}");
+            }
+            let folders = [sb.installed("go"), original.parent().unwrap().to_path_buf()];
+            let mut left: Vec<_> = folders.iter().flat_map(|folder| backups(folder)).collect();
+            left.retain(|(_, content)| content == MARK);
+            assert!(!left.is_empty(), "{case}");
+            for (backup, _) in left {
+                assert_eq!(mode_of(&backup), expected, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_backup_with_another_group_is_only_for_its_owner() {
+    let groups = std::process::Command::new("id").arg("-G").output().unwrap();
+    let sb = Sandbox::new();
+    let rule = sb.installed("go/errors.md");
+    write(&rule, MARK);
+    let usual = std::fs::metadata(&rule).unwrap().gid();
+    let mut others = text(&groups.stdout)
+        .split_whitespace()
+        .map(|group| group.parse::<u32>().unwrap())
+        .filter(|group| *group != usual);
+    let given = others.find(|group| std::os::unix::fs::chown(&rule, None, Some(*group)).is_ok());
+    if given.is_none() {
+        eprintln!("skipped: this user has no second group");
+        return;
+    }
+    set_mode(&rule, 0o664);
+
+    let output = sb.run("update");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let left = backups(&sb.installed("go"));
+    assert_eq!(left.len(), 1);
+    assert_eq!(mode_of(&left[0].0), 0o600);
+}
+
+/// A new rule to install, and the record moved to `target` behind a link.
+fn with_the_record_at(target: &str) -> Sandbox {
+    let sb = with_work_to_do();
+    write(&sb.installed("go/errors.md"), "edited\n");
+    let record = sb.installed("installed.json");
+    let written = std::fs::read_to_string(&record).unwrap();
+    write(&record, &written.replacen('{', "{ \"note\": 1,", 1));
+    sb.swap_for_link(&record, &sb.at(target));
+    sb
+}
+
+const CHANGING_THE_RECORD: [&str; 5] = [
+    "update",
+    "install --lang go",
+    "restore --rule go/new.md",
+    "uninstall --lang go",
+    "uninstall --app cli",
+];
+
+#[test]
+fn a_record_outside_is_backed_up_there_before_it_changes() {
+    for args in CHANGING_THE_RECORD {
+        let sb = with_the_record_at("outside/shared/installed.json");
+        let real = std::fs::canonicalize(sb.at("outside/shared/installed.json")).unwrap();
+        let before = std::fs::read_to_string(&real).unwrap();
+
+        let output = sb.run(args);
+
+        assert_eq!(output.status.code(), Some(0), "{args}: {output:?}");
+        let left = backups(real.parent().unwrap());
+        assert_eq!(left.len(), 1, "{args}: {output:?}");
+        assert_eq!(left[0].1, before, "{args}");
+        assert_ne!(std::fs::read_to_string(&real).unwrap(), before, "{args}");
+        let record = sb.installed("installed.json");
+        assert_eq!(
+            text(&output.stdout).lines().next().unwrap(),
+            format!(
+                "updated: {} (backup: {})",
+                record.display(),
+                left[0].0.display()
+            ),
+            "{args}"
+        );
+        assert!(std::fs::symlink_metadata(&record).unwrap().is_symlink());
+    }
+}
+
+#[test]
+fn a_record_outside_that_stays_as_it_is_has_no_backup() {
+    for (args, is_unlinked) in [
+        ("update", false),
+        ("install --lang go", false),
+        ("restore --rule go/naming.md", false),
+        ("uninstall --lang go --lang rust", true),
+    ] {
+        let sb = with_the_record_at("outside/shared/installed.json");
+        std::fs::remove_file(sb.source("lang/go/new.md")).unwrap();
+        std::fs::remove_file(sb.installed("go/naming.md")).unwrap();
+        let folder = sb.at("outside/shared");
+        let before = tree(&folder);
+
+        let output = sb.run(args);
+
+        assert_eq!(output.status.code(), Some(0), "{args}: {output:?}");
+        assert!(!text(&output.stdout).contains("updated: "), "{output:?}");
+        assert_eq!(tree(&folder), before, "{args}");
+        assert_eq!(is_gone(&sb.installed("installed.json")), is_unlinked);
+    }
+}
+
+#[test]
+fn a_record_that_is_not_a_link_out_of_the_project_has_no_backup() {
+    let linked = PARENTS.iter().map(|part| (*part, "outside/shared"));
+    for (linked, target) in linked.chain([("record", "project/kept/installed.json")]) {
+        for args in &CHANGING_THE_RECORD[..3] {
+            let sb = if linked == "record" {
+                with_the_record_at(target)
+            } else {
+                let sb = with_work_to_do();
+                sb.swap_for_link(&linked_path(&sb, linked), &sb.at(target));
+                sb
+            };
+
+            let output = sb.run(args);
+
+            let case = format!("{args}, {linked}: {output:?}");
+            assert_eq!(output.status.code(), Some(0), "{case}");
+            assert!(!text(&output.stdout).contains("updated: "), "{case}");
+            let named = tree(sb.tmp.path())
+                .into_iter()
+                .filter(|(path, ..)| path.to_str().unwrap().contains("installed.json.bak-"));
+            assert_eq!(named.count(), 0, "{case}");
+        }
+    }
+}
+
+#[test]
+fn nothing_changes_when_the_record_outside_cannot_be_backed_up() {
+    for args in CHANGING_THE_RECORD {
+        let sb = with_the_record_at("outside/locked/installed.json");
+        write(&sb.at("outside/open/comments.md"), MARK);
+        replace_with_link(
+            &sb.installed("base/comments.md"),
+            &sb.at("outside/open/comments.md"),
+        );
+        let locked = sb.at("outside/locked");
+        set_mode(&locked, 0o555);
+        if std::fs::write(locked.join("probe"), "").is_ok() {
+            eprintln!("skipped: root can write to every folder");
+            return;
+        }
+        let before = tree(sb.tmp.path());
+
+        let output = sb.run(args);
+
+        set_mode(&locked, 0o755);
+        assert_eq!(output.status.code(), Some(2), "{args}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args}: {output:?}");
+        let stderr = text(&output.stderr);
+        assert!(stderr.contains("outside/locked"), "{args}: {stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{args}: {stderr}");
+        assert_eq!(tree(sb.tmp.path()), before, "{args}");
+        if args.starts_with("uninstall") {
+            assert!(stderr.contains(", so nothing was changed: "), "{stderr}");
+        }
+    }
+}
+
+#[test]
+fn nothing_changes_when_every_name_for_the_backup_of_the_record_is_taken() {
+    let sb = with_the_record_at("outside/shared/installed.json");
+    let first = format!("installed.json.bak-{TS}");
+    let names = (2..=100).map(|n| format!("{first}-{n}"));
+    for name in names.chain([first.clone()]) {
+        write(&sb.at("outside/shared").join(name), "taken\n");
+    }
+    let before = tree(sb.tmp.path());
+
+    let error = update_with_the_clock_still(&sb).unwrap_err();
+
+    assert!(error.contains("no free name for a backup"), "{error}");
+    assert_eq!(tree(sb.tmp.path()), before);
+}
+
+#[test]
+fn the_backup_of_the_record_is_named_on_one_line_when_its_folder_has_a_line_break() {
+    let sb = with_the_record_at("out\nside/installed.json");
+
+    let output = sb.run("uninstall --app cli");
+
+    let stdout = text(&output.stdout);
+    assert!(stdout.contains(r"out\u{a}side/installed.json.bak-"));
+    assert_eq!(stdout.lines().count(), 3, "{stdout}");
 }

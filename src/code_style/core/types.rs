@@ -272,10 +272,24 @@ impl KeptRule {
     }
 }
 
+/// The install record at `path`, changed through a link out of the project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedRecord {
+    pub path: String,
+    pub backup: String,
+}
+
+impl ChangedRecord {
+    fn render(&self) -> String {
+        escape_unprintable(&format!("updated: {} (backup: {})", self.path, self.backup))
+    }
+}
+
 /// What a command changed. `unchanged` counts the copies already OK,
 /// `excluded` the rules the project left out and that stayed out.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ApplyReport {
+    pub record: Option<ChangedRecord>,
     pub changes: Vec<AppliedChange>,
     pub kept: Vec<KeptRule>,
     pub unchanged: usize,
@@ -289,6 +303,10 @@ impl ApplyReport {
 
     pub fn render(&self) -> String {
         let mut out = String::new();
+        if let Some(record) = &self.record {
+            out.push_str(&record.render());
+            out.push('\n');
+        }
         for change in &self.changes {
             out.push_str(&change.render());
             out.push('\n');
