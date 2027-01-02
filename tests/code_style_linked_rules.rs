@@ -1564,6 +1564,91 @@ fn a_rule_linked_to_another_file_in_the_project_is_still_written() {
     }
 }
 
+#[test]
+fn a_rule_linked_to_the_project_on_the_data_volume_is_written_there() {
+    for args in WRITING {
+        let sb = with_work_to_do();
+        let target = sb.at("project/notes.md");
+        write(&target, "mine\n");
+        let Some(other) = on_the_data_volume(&target) else {
+            return;
+        };
+        let rule = sb.installed("go/errors.md");
+        replace_with_link(&rule, &other);
+
+        let output = sb.run(args);
+
+        assert_eq!(output.status.code(), Some(0), "{args}: {output:?}");
+        let written = std::fs::read_to_string(&target).unwrap();
+        if args.starts_with("restore") {
+            assert_eq!(written, "mine\n");
+        } else {
+            assert_eq!(written, "# lang/go/errors.md\n", "{args}");
+            let left = backups(rule.parent().unwrap());
+            assert!(
+                left.iter().any(|(_, content)| content == "mine\n"),
+                "{left:?}"
+            );
+        }
+
+        std::fs::remove_file(&target).unwrap();
+        let output = sb.run(args);
+        assert_eq!(output.status.code(), Some(2), "{args}: {output:?}");
+        let stderr = text(&output.stderr);
+        assert!(stderr.contains("Put the file back there"), "{stderr}");
+    }
+}
+
+#[test]
+fn a_rule_linked_out_of_the_project_on_the_data_volume_needs_its_name() {
+    for args in WRITING {
+        for (file, code) in [("notes.md", 2), ("errors.md", 0)] {
+            let sb = with_work_to_do();
+            let target = sb.at("project-2").join(file);
+            write(&target, "mine\n");
+            let Some(other) = on_the_data_volume(&target) else {
+                return;
+            };
+            replace_with_link(&sb.installed("go/errors.md"), &other);
+            let before = tree(sb.tmp.path());
+
+            let output = sb.run(args);
+
+            assert_eq!(output.status.code(), Some(code), "{args}: {output:?}");
+            if code == 2 {
+                assert!(text(&output.stderr).contains("is not named errors.md"));
+                assert_eq!(tree(sb.tmp.path()), before, "{args}");
+            }
+        }
+    }
+}
+
+#[test]
+fn update_removes_orphaned_rules_in_the_project_on_the_data_volume_with_a_backup() {
+    for linked in LINKED {
+        let sb = with_orphans();
+        let path = linked_path(&sb, linked);
+        let Some(_) = swap_for_data_link(&sb, &path, &sb.at("project/kept/shared")) else {
+            return;
+        };
+
+        let output = sb.run("update");
+
+        assert_eq!(output.status.code(), Some(0), "{linked}: {output:?}");
+        for orphan in ORPHANS {
+            let copy = sb.installed(orphan);
+            assert!(is_gone(&copy), "{linked}: {orphan}: {output:?}");
+            let name = format!("{}.bak-", copy.file_name().unwrap().to_str().unwrap());
+            let left = backups(copy.parent().unwrap());
+            assert!(
+                left.iter()
+                    .any(|(path, _)| path.to_str().unwrap().contains(&name)),
+                "{linked}: {left:?}"
+            );
+        }
+    }
+}
+
 const SYNCING: [&str; 2] = ["update", "install --lang go"];
 
 fn named_backups(stdout: &str) -> Vec<PathBuf> {
