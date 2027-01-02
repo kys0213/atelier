@@ -192,7 +192,7 @@ hook 의 등록·비활성화·재설정은 통합 setup 의 hook 관리 모드�
 | `references/conflict-resolution.md` | rebase 충돌의 ours/theirs 반전 gotcha·파일별 분할정복 정책 (mechanical git 은 모델이 직접) | "충돌 해결해줘" / rebase 중 |
 
 > hook·guard·구조화 read(reviews) 만 `atelier git` CLI 로 위임하고, 커밋·브랜치·PR 은 정책을 적용해 plain git/gh 로 실행합니다. references 는 **판단·정책**이 필요한 부분을 담습니다.
-> 여러 변경의 머지 조정(순서·worktree 통합)이 필요하면, `orchestrator` skill 이 있을 때 그 skill 로 위임합니다.
+> 여러 변경의 머지 조정(순서·worktree 통합)이 필요하면 `orchestrator` skill 로 위임합니다. 그 skill 이 설치돼 있지 않으면 의존 순서대로 하나씩 직접 머지합니다.
 
 ---
 
