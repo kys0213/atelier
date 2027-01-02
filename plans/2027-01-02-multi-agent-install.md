@@ -261,7 +261,7 @@ flowchart LR
 - `install --with <항목>,…` 으로 선택 항목을 골라요: `style`, `rules`, `guard`, `push-check`, `agent-teams`, `model-check`. 고른 것에 더하기만 하고, 적지 않은 항목은 바꾸지 않아요.
 - `install --without <항목>,…` 은 고른 것에서 빼고 `uninstall` 과 같은 규칙으로 지워요. 고르지 않은 항목을 적으면 바꾸는 것이 없어요. 뺀 guard 를 사용자가 고쳐 뒀으면 남기고 1 이에요.
 - 두 인자의 값이 비었거나, 모르는 항목이거나, 같은 항목을 둘에 모두 적으면 2 예요.
-- 둘 다 생략했을 때 기록이 있으면 고른 것을 유지해요. 기록이 없으면 터미널에서는 하나씩 물어요. 터미널이 아니거나 `--yes` 를 줬으면 묻지 않고 스킬만 놓아요.
+- 둘 다 생략했을 때 기록이 있으면 고른 것을 유지해요. 기록이 없으면 터미널에서는 하나씩 물어요. 터미널이 아니거나 `--yes` 를 줬으면 묻지 않고 스킬만 놓아요. 옛 플러그인에서 옮길 때는 `--yes` 여도 [이어받는 항목](#제거와-되돌리기)이 기본값이에요.
 - 처음 설치할 때 이미 있는 규칙과 guard 가 우리가 쓴 그대로이면 고른 것으로 이어받고 계획에 적어요.
 - `--agent` 를 여러 개 주면 도구마다 더하고 빼요. 그 도구가 지원하지 않는 항목은 `UNSUPPORTED` 로 보여 줘요. 준 도구가 모두 지원하지 않는 항목이면 2 예요.
 - **guard 만 빼는 방법**은 `install --agent claude-code --without guard` 예요.
@@ -304,7 +304,7 @@ antigravity/guard=UNSUPPORTED
 
 - guard 에는 `OK` 를 쓰지 않아요. "놓였다"가 "막는다"로 읽혀요.
 - **Claude Code 의 `ENFORCED`** 는 사용자 설정에서 아래가 모두 참일 때예요. 하나라도 확인하지 못하면 `ENFORCED` 로 답하지 않고 1 이에요.
-  - 등록이 우리가 쓴 값 그대로예요. 사용자가 `--opaque-exec` 나 `--default-branch` 를 바꿨으면 `MODIFIED` 예요.
+  - 등록이 우리가 쓴 값 그대로예요. 사용자가 `--opaque-exec` 를 바꿨거나 `--default-branch` 가 있으면 `MODIFIED` 예요.
   - `disableAllHooks` 가 `true` 가 아니에요. `true` 이면 `DISABLED` 예요.
   - 같은 파일에 잘못된 hook `timeout` 이 없어요. 있으면 Claude Code 가 파일 전체를 적용하지 않아서 `DISABLED` 예요. 지금의 `git setup guard` 가 하는 검사를 그대로 써요.
   - `~/.local/bin/atelier` 가 돌아요.
@@ -337,7 +337,7 @@ Orca 자동화에서 쓰는 [소유 규칙](../spec/concerns/orca-automation.md)
 | 대상 | 내용으로 판정하는 방법 |
 |---|---|
 | 규칙과 템플릿 | 지금 바이너리가 쓸 내용과 같거나 옛 릴리즈의 digest 표에 있음 |
-| guard | 지금 `git setup guard` 가 쓰는 `is_untouched`. 옛 꼴과 옛 안내 문구를 이미 알아봐요 |
+| guard | 지금 `git setup guard` 가 쓰는 `is_untouched` 이고 `--default-branch` 가 없음. 옛 꼴과 옛 안내 문구를 이미 알아봐요. 기본 브랜치를 고정한 개인 설정의 guard 는 사용자가 고친 것으로 봐요 |
 | agent team 환경 변수 | **내용으로 판정하지 않아요.** 값 `1` 은 누가 적었는지 알려 주지 않아요. 우리가 새로 적었다는 기록이 있을 때만 지워요. 설치할 때 이미 있던 값은 그대로 두고, 제거할 때 남겨 알려요 |
 
 - 고치지 않은 옛 꼴의 guard 는 실패하면 편집을 통과시켜요. `git setup guard` 와 같은 코드로 새 꼴로 바꾸고, 계획에 보여 주고 백업해요.
@@ -366,7 +366,7 @@ Orca 자동화에서 쓰는 [소유 규칙](../spec/concerns/orca-automation.md)
 - 명령마다 그 파일의 첫 쓰기 전에 실제 파일 옆에 백업을 만들어요. 권한은 원본과 같아요. 이미 있는 이름은 덮어쓰지 않아요. 백업이 실패하면 쓰지 않아요.
 - 내용이 같으면 쓰지도 백업하지도 않아요.
 - JSON 은 모르는 필드와 순서를 보존하고 2칸 들여쓰기로 다시 써요. 빈 줄 같은 서식은 바뀌어요. Claude Code 의 새 항목은 지금처럼 matcher 가 같은 첫 그룹에 넣어요. Codex 는 승인이 위치에 묶여서 배열 끝에 새 그룹으로 넣어요.
-- `agent-teams` 도 이 방법으로 적어요. `session ensure-env` 의 코드는 중복 key 를 걸러 내지 않아서 쓰지 않아요.
+- `agent-teams` 도 이 방법으로 적어요. `session ensure-env` 의 코드는 쓰지 않아요.
 
 나머지 경우예요.
 
@@ -509,7 +509,7 @@ claude plugin install atelier --marketplace kys0213/kys-claude-plugin
 
 **전환 전에 시작한 세션**은 옛 내용으로 끝까지 돌아요. 그 세션의 `/atelier:update` 는 `drift sync` 로 새 규칙을 옛 내용으로 되돌려요 [직접]. [기존 명령과 설치 기록](#기존-명령과-설치-기록)의 거절이 이것을 막아요. `/clear` 를 쓰면 옛 SessionStart hook 이 agent team 환경 변수를 다시 적을 수 있어요 [추측]. 그래서 9 에서 세션을 다시 시작하라고 알려요.
 
-**이어받는 선택 항목**: `style`, `push-check`, `model-check` 는 옛 플러그인이 늘 켜던 것이라 켜요. `agent-teams` 는 옛 옵션의 값을 따라요. `rules` 와 `guard` 는 이미 있는 것만 이어받고 새로 만들지 않아요.
+**이어받는 선택 항목**: `style`, `push-check`, `model-check` 는 옛 플러그인이 늘 켜던 것이라 켜요. `agent-teams` 는 옛 옵션의 값을 따라요. `rules` 와 `guard` 는 이미 있는 것만 이어받고 새로 만들지 않아요. `--yes` 를 줘도 이 항목이 기본값이고, `--with` 와 `--without` 으로 더하거나 빼요.
 
 **옛 규칙의 소유 판정**: 옛 설치는 digest 를 남기지 않았어요. 옛 릴리즈의 정책 규칙과 템플릿의 digest 표를 바이너리에 넣고, 표에 있으면 우리 것으로 봐요. 지금 원본과만 견주면, 플러그인만 자동으로 갱신된 사용자의 규칙이 모두 `MODIFIED` 가 돼요.
 
@@ -578,6 +578,7 @@ claude plugin install atelier --marketplace kys0213/kys-claude-plugin
 - **묶음 3**
   - project, local scope 설치가 있는 폴더에서 실행. `atelier@skills-dir` 를 꺼 둔 설정. 마켓플레이스 없음.
   - 6단계의 종료 코드와 실제 상태가 다른 가짜 `claude`.
+  - `--yes` 로 옮긴 뒤에도 이어받는 항목이 켜져 있음.
   - agent team 을 끈 사용자의 되돌리기. 되돌리기를 끊고 다시 실행. 제거한 뒤 안내한 한 줄로 되돌리기.
   - 4단계와 6단계 사이에서 죽인 뒤 `uninstall`. 둘 다 돌지 않는 상태에서 `--restore-plugin`. 되돌리기 도중에 `install.sh` 실행. 0.68.x 꼴의 guard 를 옮긴 뒤의 `status`.
   - **실측**: 옛 id 가 남은 신뢰한 저장소의 대화형 세션이 새것을 로드하는지. 관리 설정의 차단이 조건 6 에서 드러나는지. 관리 설정은 시스템 경로라 임시 HOME 으로 격리되지 않아서, 버릴 CI runner 에서 해요.
