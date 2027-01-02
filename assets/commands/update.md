@@ -87,7 +87,7 @@ atelier code-style check --plugin-root "${CLAUDE_PLUGIN_ROOT}" --project-dir "${
 ```
 
 - exit 2 이고 stdout 에 `code-style=NOT_INSTALLED` 로 시작하는 줄이 있으면 설치된 언어가 없는 것입니다. 건너뛰고 보고에도 쓰지 않습니다. 그 밖의 exit 2 는 stderr 원문과 함께 보고합니다.
-- `ORPHANED` 줄에 `outside the project, so not removed` 가 있으면 프로젝트 바깥에 있어 update 가 지우지 않는 룰입니다. 원문의 안내를 그대로 전하고 직접 지우지 않습니다. 이런 줄만 있으면 묻지 않고 갱신도 하지 않습니다. 아래 판단에서는 이 줄을 뺍니다.
+- `ORPHANED` 줄에 `outside the project, so not removed` 가 있으면 프로젝트 바깥에 있어 update 가 지우지 않는 룰입니다. 원문의 안내를 그대로 전하고 직접 지우지 않습니다. 사용자가 지우겠다고 하면, 다른 프로젝트가 쓰지 않는지 먼저 확인받습니다. 이런 줄만 있으면 묻지 않고 갱신도 하지 않습니다. 아래 판단에서는 이 줄을 뺍니다.
 - `NEW` 만 있으면 묻지 않고 갱신합니다. `DRIFTED`·`ORPHANED` 가 있으면 Step 3 정책 룰과 같이 AskUserQuestion 으로 확인한 뒤에만 갱신하고, headless 에서는 건너뜁니다:
   ```bash
   atelier code-style update --plugin-root "${CLAUDE_PLUGIN_ROOT}" --project-dir "${CLAUDE_PROJECT_DIR:-.}"

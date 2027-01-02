@@ -254,7 +254,7 @@ pub fn outside_note(real: &str, is_shipped: bool) -> String {
     let advice = if is_shipped {
         "the plugin has this rule too, so do not delete it".to_string()
     } else {
-        format!("if no one needs it, delete {real} yourself")
+        format!("other projects may use it; if no one needs it, delete {real} yourself")
     };
     format!("outside the project, so not removed — {advice}")
 }
