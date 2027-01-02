@@ -184,9 +184,23 @@ impl<'w> Workspace<'w> {
         rule_files(self.deps, &self.paths.source_dir(group))
     }
 
-    /// The copies present, once every rule of `group` is known to be either
-    /// readable or missing.
+    /// The copies present, to judge against the plugin.
     fn copies(&self, group: &Group) -> Result<BTreeSet<String>, String> {
+        self.copies_when_readable(group, &self.sources(group)?)
+    }
+
+    fn copies_to_remove(&self, group: &Group) -> Result<BTreeSet<String>, String> {
+        self.copies_when_readable(group, &BTreeSet::new())
+    }
+
+    /// The copies present, once every rule of `group` is known to be either
+    /// readable or missing. Only the rules in `read_anywhere` have to be
+    /// readable when the real file is outside the project.
+    fn copies_when_readable(
+        &self,
+        group: &Group,
+        read_anywhere: &BTreeSet<String>,
+    ) -> Result<BTreeSet<String>, String> {
         self.require_readable_folder(group)?;
         let dir = self.paths.install_dir(group);
         if !self.deps.fs.is_dir(&dir) {
@@ -194,11 +208,18 @@ impl<'w> Workspace<'w> {
         }
         let sources = self.sources(group)?;
         for file in entry_names(self.deps, &dir)? {
-            if self.knows(group, &file) || sources.contains(&file) {
+            let is_rule = self.knows(group, &file) || sources.contains(&file);
+            let is_read = read_anywhere.contains(&file) || !self.is_file_outside(group, &file)?;
+            if is_rule && is_read {
                 self.require_readable_rule(group, &file)?;
             }
         }
         rule_files(self.deps, &dir)
+    }
+
+    fn is_file_outside(&self, group: &Group, file: &str) -> Result<bool, String> {
+        let copy = self.copy_path(group, file);
+        Ok(self.deps.fs.exists(&copy) && outside_project(self.deps, self.paths, &copy)?.is_some())
     }
 
     fn has_copy(&self, group: &Group, file: &str) -> Result<bool, String> {
@@ -413,7 +434,7 @@ impl<'w> Workspace<'w> {
                 remove(name, folder, Fix::Unlink { target });
                 continue;
             }
-            for file in self.copies(group)? {
+            for file in self.copies_to_remove(group)? {
                 let copy = self.copy_path(group, &file);
                 let fix = match (self.link_out(&copy)?, self.deps.fs.link_target(&copy)) {
                     (Some(LinkOut { target, .. }), _) => Fix::Unlink { target },

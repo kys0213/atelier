@@ -8,6 +8,7 @@
 #   - PATH 에 절대 경로 항목 없음, atelier CLI 나 bash 미설치 → exit 0 (무음 — atelier 미사용 환경 배려)
 #   - 설치 버전 < 플러그인 버전 → 업데이트 안내 한 줄 출력 후 exit 0
 #   - 최신/상위 버전 → exit 0 (무음)
+#   - SemVer 가 아닌 버전, 비교할 수 없음 → exit 0 (업데이트 안내 없음)
 
 if [ "${1-}" != in-bash ]; then
   # `.` 으로 읽지 못하면 sh 는 0 이 아닌 코드로 바로 끝난다. subshell 에서 먼저 읽어 원인만 stderr 에 남긴다.
@@ -52,29 +53,15 @@ if [[ -z "$INSTALLED_VERSION" ]]; then
 fi
 
 # --- SemVer 비교 ---
-compare_semver() {
-  local a="${1#v}" b="${2#v}"
-  local a_core="${a%%-*}" b_core="${b%%-*}"
-  IFS='.' read -r a_major a_minor a_patch <<< "$a_core"
-  IFS='.' read -r b_major b_minor b_patch <<< "$b_core"
+VERSION_ORDER="${PLUGIN_ROOT}/scripts/version-order.sh"
+# 읽다가 실패하면 이 셸이 바로 끝날 수 있어 subshell 에서 먼저 읽는다.
+# shellcheck source=SCRIPTDIR/../scripts/version-order.sh
+(. "$VERSION_ORDER") || exit 0
+# shellcheck source=SCRIPTDIR/../scripts/version-order.sh
+. "$VERSION_ORDER"
+ORDER=$(compare_versions "$INSTALLED_VERSION" "$PLUGIN_VERSION") || exit 0
 
-  a_major=${a_major:-0}; a_minor=${a_minor:-0}; a_patch=${a_patch:-0}
-  b_major=${b_major:-0}; b_minor=${b_minor:-0}; b_patch=${b_patch:-0}
-
-  for field in major minor patch; do
-    local va="a_$field" vb="b_$field"
-    if (( ${!va} < ${!vb} )); then return 2; fi
-    if (( ${!va} > ${!vb} )); then return 1; fi
-  done
-  return 0
-}
-
-set +e
-compare_semver "$INSTALLED_VERSION" "$PLUGIN_VERSION"
-CMP=$?
-set -e
-
-if [[ "$CMP" -eq 2 ]]; then
+if [[ "$ORDER" == "-1" ]]; then
   echo "atelier CLI 업데이트 필요: v${INSTALLED_VERSION} → v${PLUGIN_VERSION}. /atelier:update 를 실행하세요."
 fi
 
