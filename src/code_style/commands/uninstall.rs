@@ -1,9 +1,14 @@
-use crate::code_style::commands::{apply, join, CodeStyleDeps, Workspace};
-use crate::code_style::core::types::{ApplyReport, CodeStylePaths, Group, Selection};
+use crate::code_style::commands::{apply, join, outside_project, CodeStyleDeps, Workspace};
+use crate::code_style::core::types::{
+    ApplyReport, CodeStylePaths, Group, Selection, INSTALL_ROOT_REL,
+};
+use crate::shared::text::escape_unprintable;
 use std::collections::BTreeSet;
+use std::path::Path;
 
 /// Backs up and removes the selected languages' and apps' copies. Removing
-/// the last language removes base, every app and the install record too.
+/// the last language removes base, every app and the install record too. What
+/// a symbolic link leads to is never removed.
 pub fn run(
     deps: &CodeStyleDeps,
     paths: &CodeStylePaths,
@@ -32,6 +37,8 @@ pub fn run(
         }
     }
 
+    require_rules_in_project(deps, paths)?;
+
     let leaves_no_language = installed_langs
         .iter()
         .all(|lang| selection.langs.contains(lang));
@@ -47,11 +54,51 @@ pub fn run(
     for group in &removed {
         record.remove(group);
     }
-    let report = apply(deps, ws.removals(&removed)?)?;
+    let report = apply(&ws, ws.removals(&removed)?)?;
     if leaves_no_language {
         ws.remove_record()?;
     } else {
         ws.save_record(&record)?;
     }
     Ok(report)
+}
+
+fn require_rules_in_project(deps: &CodeStyleDeps, paths: &CodeStylePaths) -> Result<(), String> {
+    let Some(rules) = outside_project(deps, paths, &paths.install_root())? else {
+        return Ok(());
+    };
+
+    let mut folder = paths.project_dir.clone();
+    let mut link = folder.clone();
+    let mut was_inside = true;
+    for part in INSTALL_ROOT_REL.split('/') {
+        folder = format!("{folder}/{part}");
+        let is_inside = outside_project(deps, paths, &folder)?.is_none();
+        if was_inside && !is_inside {
+            link = folder.clone();
+        }
+        was_inside = is_inside;
+    }
+    let shown = |path: &Path| escape_unprintable(&path.to_string_lossy());
+    let elsewhere = match project_of(&rules) {
+        Some(other) => format!(", or run uninstall with --project-dir {}", shown(other)),
+        None => String::new(),
+    };
+    Err(format!(
+        "the rules are outside the project, so nothing was changed: \
+         {link} is a symbolic link, and the rules are really in {rules}. \
+         To detach only this project, remove that link yourself; \
+         whatever else it leads to is detached too. \
+         To remove the rules for everyone who uses them, \
+         delete what is in {rules} yourself{elsewhere}.",
+        link = escape_unprintable(&link),
+        rules = shown(&rules),
+    ))
+}
+
+fn project_of(rules: &Path) -> Option<&Path> {
+    if !rules.ends_with(INSTALL_ROOT_REL) {
+        return None;
+    }
+    rules.ancestors().nth(INSTALL_ROOT_REL.split('/').count())
 }
