@@ -3,6 +3,7 @@
 //! (no parent creation) and its test doubles stay as they are, while the
 //! verbatim-copy judgement drift already owns is reused unchanged.
 
+use crate::code_style::core::obstacle::Obstacle;
 use crate::drift::core::artifact::{ArtifactFs, RealArtifactFs};
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
@@ -17,6 +18,9 @@ pub struct DirEntries {
 }
 
 pub trait RuleTreeFs: ArtifactFs {
+    /// `false` only when nothing is at `path`. What is there but cannot be
+    /// read as a file is an error.
+    fn has_file(&self, path: &str) -> Result<bool, Obstacle>;
     fn is_dir(&self, path: &str) -> bool;
     fn list_dir(&self, path: &str) -> Result<DirEntries, String>;
     /// Writes `content`, creating any missing parent directories first.
@@ -35,8 +39,25 @@ pub trait RuleTreeFs: ArtifactFs {
 }
 
 impl RuleTreeFs for RealArtifactFs {
+    fn has_file(&self, path: &str) -> Result<bool, Obstacle> {
+        let file = Path::new(path);
+        let opened = std::fs::metadata(file).and_then(|found| {
+            // Opening a pipe waits for its other end.
+            if found.is_file() {
+                std::fs::File::open(file).map(|_| true)
+            } else {
+                Ok(false)
+            }
+        });
+        match opened {
+            Ok(true) => Ok(true),
+            Ok(false) => Err(Obstacle::NotAFile(file.to_path_buf())),
+            Err(error) => Obstacle::find(file, &error).map_or(Ok(false), Err),
+        }
+    }
+
     fn is_dir(&self, path: &str) -> bool {
-        std::path::Path::new(path).is_dir()
+        Path::new(path).is_dir()
     }
 
     fn list_dir(&self, path: &str) -> Result<DirEntries, String> {
@@ -57,7 +78,7 @@ impl RuleTreeFs for RealArtifactFs {
     }
 
     fn write_creating_parents(&self, path: &str, content: &str) -> Result<(), String> {
-        if let Some(parent) = std::path::Path::new(path).parent() {
+        if let Some(parent) = Path::new(path).parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
         self.write(path, content)

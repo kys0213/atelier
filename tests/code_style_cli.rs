@@ -28,6 +28,7 @@ impl Fixture {
             ("rust", "rust-naming.md"),
             ("base", "comments.md"),
             ("cli", "cli-output.md"),
+            ("library", "library-api.md"),
         ] {
             write(&fx.source(group, file), &format!("# {group}/{file}\n"));
         }
@@ -50,7 +51,7 @@ impl Fixture {
     fn source(&self, group: &str, file: &str) -> String {
         let dir = match group {
             "base" => "base".to_string(),
-            "cli" => format!("app/{group}"),
+            "cli" | "library" => format!("app/{group}"),
             lang => format!("lang/{lang}"),
         };
         self.at(&format!("plugin/rules/code-style/{dir}/{file}"))
@@ -661,4 +662,895 @@ fn a_record_with_a_key_twice_is_refused_and_kept() {
             );
         }
     }
+}
+
+const INSTALL_DIR: &str = "project/.claude/rules/atelier/code-style";
+
+/// Every path under `dir` with when it was written and the content or the
+/// target it has.
+fn tree(dir: &Path) -> Vec<(std::path::PathBuf, std::time::SystemTime, Vec<u8>)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        let kind = meta.file_type();
+        let content = if kind.is_symlink() {
+            let target = std::fs::read_link(&path).unwrap();
+            target.to_str().unwrap().as_bytes().to_vec()
+        } else if kind.is_dir() {
+            found.extend(tree(&path));
+            Vec::new()
+        } else {
+            std::fs::read(&path).unwrap()
+        };
+        found.push((path, meta.modified().unwrap(), content));
+    }
+    found.sort();
+    found
+}
+
+/// A project with `go` installed, `comments.md` left out, and no record.
+fn without_a_record() -> Fixture {
+    let fx = Fixture::new();
+    fx.cmd("install", &["go"]).assert().success();
+    std::fs::remove_file(fx.copy("base", "comments.md")).unwrap();
+    std::fs::remove_file(fx.at(&format!("{INSTALL_DIR}/installed.json"))).unwrap();
+    fx
+}
+
+fn link(target: &str, path: &str) {
+    std::fs::create_dir_all(Path::new(path).parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(target, path).unwrap();
+}
+
+type Call = (&'static str, &'static [&'static str]);
+
+/// Calls that all need the record.
+const CALLS: &[Call] = &[
+    ("check", &[]),
+    ("check", &["--lang", "go"]),
+    ("install", &["--lang", "rust"]),
+    ("update", &[]),
+    ("restore", &["--rule", "base/comments.md"]),
+    ("uninstall", &["--lang", "go"]),
+];
+
+/// Runs every command, and names those that did not stop with 2, said that
+/// nothing is installed, gave no `reason`, or changed a file in or around the
+/// project.
+fn commands_that_went_on(
+    fx: &Fixture,
+    reason: &str,
+    around: impl Fn(&mut dyn FnMut()),
+) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for (sub, args) in CALLS {
+        let before = tree(fx.tmp.path());
+        let mut output = None;
+        around(&mut || output = Some(fx.cmd(sub, &[]).args(*args).output().unwrap()));
+        let output = output.unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let has_stopped = output.status.code() == Some(2)
+            && output.stdout.is_empty()
+            && stderr.starts_with("Error: ")
+            && stderr.contains(reason)
+            && !stderr.contains("not installed")
+            && !stderr.contains("no code-style language installed");
+        if !has_stopped || tree(fx.tmp.path()) != before {
+            wrong.push(format!("{sub} {args:?}: {:?} {stderr}", output.status));
+        }
+    }
+    wrong
+}
+
+#[test]
+fn a_record_that_is_there_but_not_a_readable_file_stops_every_command() {
+    let record = format!("{INSTALL_DIR}/installed.json");
+    let mut wrong = Vec::new();
+    for (state, copies, reason) in [
+        (
+            "link to a missing folder",
+            "no copies",
+            "broken symbolic link",
+        ),
+        (
+            "link to a missing folder",
+            "every copy",
+            "broken symbolic link",
+        ),
+        (
+            "link to a missing folder",
+            "a rule left out",
+            "broken symbolic link",
+        ),
+        (
+            "link to a missing file",
+            "a rule left out",
+            "broken symbolic link",
+        ),
+        (
+            "link to a missing file outside",
+            "a rule left out",
+            "broken symbolic link",
+        ),
+        ("link to itself", "a rule left out", "installed.json: "),
+        ("folder", "no copies", "not a regular file"),
+        ("folder", "a rule left out", "not a regular file"),
+        ("device", "a rule left out", "not a regular file"),
+    ] {
+        let fx = match copies {
+            "no copies" => Fixture::new(),
+            "every copy" => {
+                let fx = without_a_record();
+                write(&fx.copy("base", "comments.md"), "# base/comments.md\n");
+                fx
+            }
+            _ => without_a_record(),
+        };
+        let path = fx.at(&record);
+        match state {
+            "link to a missing folder" => link("gone/record", &path),
+            "link to a missing file" => link("gone", &path),
+            "link to a missing file outside" => {
+                write(&fx.at("outside/other.json"), "{}");
+                link(&fx.at("outside/installed.json"), &path);
+            }
+            "link to itself" => link("installed.json", &path),
+            "folder" => std::fs::create_dir_all(&path).unwrap(),
+            "device" => link("/dev/null", &path),
+            _ => panic!("no way to make {state}"),
+        }
+        for call in commands_that_went_on(&fx, reason, |run| run()) {
+            wrong.push(format!("{state}, {copies}: {call}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn an_install_folder_that_cannot_be_looked_into_stops_every_command() {
+    let mut wrong = Vec::new();
+    for (path, is_link, reason) in [
+        (INSTALL_DIR, false, "is not a folder"),
+        ("project/.claude", false, "is not a folder"),
+        (INSTALL_DIR, true, "broken symbolic link"),
+        ("project/.claude", true, "broken symbolic link"),
+    ] {
+        let fx = Fixture::new();
+        if is_link {
+            link("gone", &fx.at(path));
+        } else {
+            write(&fx.at(path), "");
+        }
+        for call in commands_that_went_on(&fx, reason, |run| run()) {
+            wrong.push(format!("{path} (link: {is_link}): {call}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_folder_without_permission_stops_every_command() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let set_mode = |path: &str, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    let mut wrong = Vec::new();
+    for (folder, mode) in [
+        (INSTALL_DIR, 0o600),
+        (INSTALL_DIR, 0o000),
+        ("project/.claude/rules", 0o000),
+    ] {
+        let fx = Fixture::new();
+        fx.cmd("install", &["go"]).assert().success();
+        std::fs::remove_file(fx.copy("base", "comments.md")).unwrap();
+        let folder = fx.at(folder);
+        let record = fx.at(&format!("{INSTALL_DIR}/installed.json"));
+        set_mode(&folder, mode);
+        let is_root = std::fs::symlink_metadata(&record).is_ok();
+        set_mode(&folder, 0o755);
+        if is_root {
+            return;
+        }
+        let without_permission = |run: &mut dyn FnMut()| {
+            set_mode(&folder, mode);
+            run();
+            set_mode(&folder, 0o755);
+        };
+        for call in commands_that_went_on(&fx, "no permission to read", without_permission) {
+            wrong.push(format!("{folder} {mode:o}: {call}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_record_behind_a_link_is_read_and_written() {
+    let fx = Fixture::new();
+    fx.cmd("install", &["go"]).assert().success();
+    std::fs::remove_file(fx.copy("base", "comments.md")).unwrap();
+    let record = fx.at(&format!("{INSTALL_DIR}/installed.json"));
+    let shared = fx.at("shared.json");
+    std::fs::rename(&record, &shared).unwrap();
+    link(&shared, &record);
+
+    fx.cmd("check", &[])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("base/comments.md=EXCLUDED"));
+    fx.cmd("install", &["rust"]).assert().success();
+    assert!(std::fs::read_to_string(&shared).unwrap().contains("rust"));
+    assert_eq!(std::fs::read_link(&record).unwrap(), Path::new(&shared));
+}
+
+#[test]
+fn an_install_without_a_record_is_still_read_from_its_folders() {
+    let fx = without_a_record();
+    fx.cmd("check", &[])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("code-style/go/go-naming.md=OK"))
+        .stdout(predicate::str::contains("code-style/base/comments.md=NEW"));
+    fx.cmd("uninstall", &["go"]).assert().success();
+    assert!(!Path::new(&fx.copy("go", "go-naming.md")).exists());
+    fx.cmd("check", &[])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("NEW"));
+}
+
+const LOSS: &str = "Without the old record, rules you left out on purpose come back.";
+
+/// `go` and `apps` installed with `comments.md` left out, and `moved` put
+/// aside as `kept`.
+fn with_a_part_put_aside(moved: &str, apps: &[&str]) -> Fixture {
+    let fx = Fixture::new();
+    fx.cmd("install", &["go"]).args(apps).assert().success();
+    std::fs::remove_file(fx.copy("base", "comments.md")).unwrap();
+    std::fs::rename(fx.at(moved), fx.at("kept")).unwrap();
+    fx
+}
+
+fn assert_stops_with(fx: &Fixture, message: &str) {
+    fx.cmd("check", &[])
+        .assert()
+        .code(2)
+        .stdout(predicate::str::is_empty())
+        .stderr(format!(
+            "Error: cannot read the install record: {message} {LOSS}\n"
+        ));
+}
+
+fn assert_works_and_leaves_the_rule_out(fx: &Fixture) {
+    let is_left_out = || {
+        fx.cmd("check", &[])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("base/comments.md=EXCLUDED"));
+    };
+    is_left_out();
+    fx.cmd("update", &[]).assert().success();
+    fx.cmd("install", &["go"]).assert().success();
+    is_left_out();
+}
+
+/// What `check` answers once the obstacle is gone but the record is too.
+enum Without {
+    Record,
+    Install,
+}
+
+struct Advice {
+    /// What is put aside before the obstacle takes its place.
+    moved: String,
+    block: fn(&Fixture),
+    message: fn(&Fixture) -> String,
+    put_back: fn(&Fixture),
+    clear: fn(&Fixture),
+    left: Without,
+}
+
+fn record_of(fx: &Fixture) -> String {
+    fx.at(&format!("{INSTALL_DIR}/installed.json"))
+}
+
+fn put_kept_at(fx: &Fixture, path: &str) {
+    std::fs::create_dir_all(Path::new(path).parent().unwrap()).unwrap();
+    std::fs::rename(fx.at("kept"), path).unwrap();
+}
+
+fn move_away(fx: &Fixture, path: &str) {
+    std::fs::rename(path, fx.at("away")).unwrap();
+}
+
+#[test]
+fn doing_what_the_error_says_makes_the_commands_work_again() {
+    let record = format!("{INSTALL_DIR}/installed.json");
+    let cases = [
+        Advice {
+            moved: record.clone(),
+            block: |fx| link(&fx.at("shared/gone/record.json"), &record_of(fx)),
+            message: |fx| {
+                format!(
+                    "{} is a broken symbolic link to {}, and the folder {} is missing. Put the folder back with the record in it or fix the link, then re-run. Or remove the link and run install.",
+                    record_of(fx),
+                    fx.at("shared/gone/record.json"),
+                    fx.at("shared")
+                )
+            },
+            put_back: |fx| put_kept_at(fx, &fx.at("shared/gone/record.json")),
+            clear: |fx| std::fs::remove_file(record_of(fx)).unwrap(),
+            left: Without::Record,
+        },
+        Advice {
+            moved: record.clone(),
+            block: |fx| link("gone.json", &record_of(fx)),
+            message: |fx| {
+                format!(
+                    "{} is a broken symbolic link to gone.json, and the file {} is missing. Put the record back there or fix the link, then re-run. Or remove the link and run install.",
+                    record_of(fx),
+                    fx.at(&format!("{INSTALL_DIR}/gone.json"))
+                )
+            },
+            put_back: |fx| {
+                std::fs::remove_file(record_of(fx)).unwrap();
+                link(&fx.at("kept"), &record_of(fx));
+            },
+            clear: |fx| std::fs::remove_file(record_of(fx)).unwrap(),
+            left: Without::Record,
+        },
+        Advice {
+            moved: record.clone(),
+            block: |fx| {
+                link(&fx.at("folder/record.json"), &record_of(fx));
+                link("gone", &fx.at("folder"));
+            },
+            message: |fx| {
+                format!(
+                    "{} is a broken symbolic link to {}, and the folder {} is missing. Put the folder back with the record in it or fix the link, then re-run. Or remove the link and run install.",
+                    record_of(fx),
+                    fx.at("folder/record.json"),
+                    fx.at("gone")
+                )
+            },
+            put_back: |fx| put_kept_at(fx, &fx.at("gone/record.json")),
+            clear: |fx| std::fs::remove_file(record_of(fx)).unwrap(),
+            left: Without::Record,
+        },
+        Advice {
+            moved: record.clone(),
+            block: |fx| std::fs::create_dir(record_of(fx)).unwrap(),
+            message: |fx| {
+                format!(
+                    "{} is not a regular file. Move it away and put the record back, then re-run. Or move it away and run install.",
+                    record_of(fx)
+                )
+            },
+            put_back: |fx| {
+                move_away(fx, &record_of(fx));
+                put_kept_at(fx, &record_of(fx));
+            },
+            clear: |fx| move_away(fx, &record_of(fx)),
+            left: Without::Record,
+        },
+        Advice {
+            moved: "project/.claude".to_string(),
+            block: |fx| link("gone", &fx.at("project/.claude")),
+            message: |fx| {
+                format!(
+                    "{} is a broken symbolic link to gone, and the folder {} is missing. Put the folder back with the record in it or fix the link, then re-run. Or remove the link and run install.",
+                    fx.at("project/.claude"),
+                    fx.at("project/gone")
+                )
+            },
+            put_back: |fx| put_kept_at(fx, &fx.at("project/gone")),
+            clear: |fx| std::fs::remove_file(fx.at("project/.claude")).unwrap(),
+            left: Without::Install,
+        },
+        Advice {
+            moved: "project/.claude/rules".to_string(),
+            block: |fx| write(&fx.at("project/.claude/rules"), ""),
+            message: |fx| {
+                format!(
+                    "{} is not a folder. Move it away and put the folder back with the record in it, then re-run. Or move it away and run install.",
+                    fx.at("project/.claude/rules")
+                )
+            },
+            put_back: |fx| {
+                move_away(fx, &fx.at("project/.claude/rules"));
+                put_kept_at(fx, &fx.at("project/.claude/rules"));
+            },
+            clear: |fx| move_away(fx, &fx.at("project/.claude/rules")),
+            left: Without::Install,
+        },
+    ];
+    for (case, apps) in cases
+        .iter()
+        .flat_map(|case| [(case, &[][..]), (case, &["--app", "cli"])])
+    {
+        let fx = with_a_part_put_aside(&case.moved, apps);
+        (case.block)(&fx);
+        assert_stops_with(&fx, &(case.message)(&fx));
+        (case.put_back)(&fx);
+        assert_works_and_leaves_the_rule_out(&fx);
+
+        let fx = with_a_part_put_aside(&case.moved, apps);
+        (case.block)(&fx);
+        (case.clear)(&fx);
+        let (code, answer) = match case.left {
+            Without::Record => (1, "base/comments.md=NEW"),
+            Without::Install => (2, "code-style=NOT_INSTALLED"),
+        };
+        fx.cmd("check", &[])
+            .assert()
+            .code(code)
+            .stdout(predicate::str::contains(answer))
+            .stdout(predicate::str::contains("ORPHANED").not());
+        fx.cmd("install", &["go"]).args(apps).assert().success();
+        let checked = fx
+            .cmd("check", &[])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("base/comments.md=OK"));
+        if !apps.is_empty() {
+            checked.stdout(predicate::str::contains("cli/cli-output.md=OK"));
+        }
+    }
+}
+
+#[test]
+fn giving_the_permission_the_error_asks_for_makes_the_commands_work_again() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let set_mode = |path: &str, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    for (denied, mode, is_linked) in [
+        (format!("{INSTALL_DIR}/installed.json"), 0o600, false),
+        (INSTALL_DIR.to_string(), 0o700, false),
+        ("project/.claude/rules".to_string(), 0o700, false),
+        ("outside".to_string(), 0o700, true),
+    ] {
+        let fx = with_a_part_put_aside(&format!("{INSTALL_DIR}/installed.json"), &[]);
+        if is_linked {
+            put_kept_at(&fx, &fx.at("outside/record.json"));
+            link(&fx.at("outside/record.json"), &record_of(&fx));
+        } else {
+            put_kept_at(&fx, &record_of(&fx));
+        }
+        let denied = fx.at(&denied);
+        set_mode(&denied, 0o000);
+        let is_root = std::fs::read(record_of(&fx)).is_ok();
+        let checked = fx.cmd("check", &[]).output().unwrap();
+        set_mode(&denied, mode);
+        if is_root {
+            return;
+        }
+        assert_eq!(checked.status.code(), Some(2), "{denied}");
+        assert!(checked.stdout.is_empty(), "{denied}");
+        assert_eq!(
+            String::from_utf8(checked.stderr).unwrap(),
+            format!(
+                "Error: cannot read the install record: no permission to read {denied}. Give your user permission to read and write it, and to open it if it is a folder, then re-run. {LOSS}\n"
+            )
+        );
+        assert_works_and_leaves_the_rule_out(&fx);
+    }
+}
+
+#[test]
+fn an_unreadable_record_is_one_line_when_its_paths_have_line_breaks() {
+    let fx = Fixture::new();
+    let root = "a\nfake=OK/.claude/rules/atelier/code-style";
+    link("b\n\u{1b}[2K", &fx.at(&format!("{root}/installed.json")));
+    let shown = fx.at(r"a\u{a}fake=OK/.claude/rules/atelier/code-style");
+    atelier()
+        .args(["code-style", "check", "--plugin-root", &fx.plugin_root()])
+        .args(["--project-dir", &fx.at("a\nfake=OK")])
+        .assert()
+        .code(2)
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::starts_with(format!(
+            "Error: cannot read the install record: {shown}/installed.json is a broken symbolic link to b\\u{{a}}\\u{{1b}}[2K, and the file {shown}/b\\u{{a}}\\u{{1b}}[2K is missing."
+        )))
+        .stderr(predicate::function(|text: &str| text.lines().count() == 1));
+}
+
+#[test]
+fn a_first_install_works_whatever_empty_folders_are_there() {
+    for (made, linked) in [
+        (None, None),
+        (Some("project/.claude"), None),
+        (Some("project/.claude/rules"), None),
+        (Some("project/.claude/rules/atelier"), None),
+        (Some(INSTALL_DIR), None),
+        (None, Some("project/.claude")),
+        (None, Some("project/.claude/rules")),
+        (None, Some(INSTALL_DIR)),
+    ] {
+        let fx = Fixture::new();
+        if let Some(folder) = made {
+            std::fs::create_dir_all(fx.at(folder)).unwrap();
+        }
+        if let Some(folder) = linked {
+            std::fs::create_dir(fx.at("shared")).unwrap();
+            link(&fx.at("shared"), &fx.at(folder));
+        }
+        let case = format!("made: {made:?}, linked: {linked:?}");
+        let run = |sub: &str, langs: &[&str]| fx.cmd(sub, langs).output().unwrap();
+
+        let checked = run("check", &[]);
+        assert!(
+            status_line_says_not_installed(&checked),
+            "{case}: {checked:?}"
+        );
+        let installed = run("install", &["go"]);
+        assert_eq!(installed.status.code(), Some(0), "{case}: {installed:?}");
+        assert!(Path::new(&record_of(&fx)).is_file(), "{case}");
+        assert_eq!(run("check", &[]).status.code(), Some(0), "{case}");
+        if let Some(folder) = linked {
+            assert_eq!(
+                std::fs::read_link(fx.at(folder)).unwrap(),
+                Path::new(&fx.at("shared")),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn apps_stay_apps_when_the_unreadable_record_is_removed() {
+    for (sub, args) in [
+        (
+            "install",
+            &["--lang", "go", "--lang", "rust", "--app", "cli"][..],
+        ),
+        ("install", &["--lang", "go"]),
+        ("update", &[]),
+    ] {
+        let fx = Fixture::new();
+        fx.cmd("install", &["go", "rust"])
+            .args(["--app", "cli"])
+            .assert()
+            .success();
+        std::fs::remove_file(record_of(&fx)).unwrap();
+        link("gone.json", &record_of(&fx));
+        fx.cmd("check", &[]).assert().code(2);
+        std::fs::remove_file(record_of(&fx)).unwrap();
+
+        fx.cmd(sub, &[]).args(args).assert().success();
+        let record: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(record_of(&fx)).unwrap()).unwrap();
+        let case = format!("{sub} {args:?}");
+        assert_eq!(record["langs"], serde_json::json!(["go", "rust"]), "{case}");
+        assert_eq!(record["apps"], serde_json::json!(["cli"]), "{case}");
+        let is_kept = || {
+            fx.cmd("check", &[])
+                .assert()
+                .success()
+                .stdout(predicate::str::contains("cli/cli-output.md=OK"));
+        };
+        is_kept();
+        fx.cmd("update", &[]).assert().success();
+        is_kept();
+    }
+}
+
+#[test]
+fn an_app_without_a_record_is_not_a_language() {
+    let without_a_record = || {
+        let fx = Fixture::new();
+        fx.cmd("install", &["go"])
+            .args(["--app", "cli"])
+            .assert()
+            .success();
+        std::fs::remove_file(record_of(&fx)).unwrap();
+        fx
+    };
+
+    let fx = without_a_record();
+    fx.cmd("uninstall", &["cli"]).assert().code(2);
+    fx.cmd("uninstall", &[])
+        .args(["--app", "cli"])
+        .assert()
+        .success();
+    assert!(!Path::new(&fx.copy("cli", "cli-output.md")).exists());
+    fx.cmd("check", &[]).assert().success();
+
+    let fx = without_a_record();
+    fx.cmd("uninstall", &["go"]).assert().success();
+    assert!(!Path::new(&fx.copy("cli", "cli-output.md")).exists());
+
+    let fx = Fixture::new();
+    write(&fx.copy("cli", "cli-output.md"), "# cli/cli-output.md\n");
+    let checked = fx.cmd("check", &[]).output().unwrap();
+    assert!(status_line_says_not_installed(&checked), "{checked:?}");
+}
+
+#[test]
+fn a_project_dir_that_is_not_a_folder_is_not_to_be_moved_away() {
+    let fx = Fixture::new();
+    write(&fx.at("notes.txt"), "mine\n");
+    link("gone", &fx.at("broken"));
+    link("notes.txt", &fx.at("alias"));
+    let not_a_folder = |path: &str| format!("{} is not a folder", fx.at(path));
+    for (dir, cause) in [
+        ("notes.txt", not_a_folder("notes.txt")),
+        ("notes.txt/project", not_a_folder("notes.txt")),
+        ("alias", not_a_folder("alias")),
+        (
+            "broken",
+            format!(
+                "{} is a broken symbolic link to gone, and the folder {} is missing",
+                fx.at("broken"),
+                fx.at("gone")
+            ),
+        ),
+    ] {
+        for (sub, args) in CALLS {
+            let before = tree(fx.tmp.path());
+            atelier()
+                .args(["code-style", sub, "--plugin-root", &fx.plugin_root()])
+                .args(["--project-dir", &fx.at(dir)])
+                .args(*args)
+                .assert()
+                .code(2)
+                .stdout(predicate::str::is_empty())
+                .stderr(format!(
+                    "Error: cannot read the install record: {cause}. Check that --project-dir is the folder of the project, then re-run.\n"
+                ));
+            assert_eq!(tree(fx.tmp.path()), before, "{dir}: {sub} {args:?}");
+        }
+    }
+}
+
+#[test]
+fn an_app_taken_out_does_not_come_back_when_the_record_is_lost() {
+    let fx = Fixture::new();
+    fx.cmd("install", &["go"])
+        .args(["--app", "cli"])
+        .assert()
+        .success();
+    fx.cmd("uninstall", &[])
+        .args(["--app", "cli"])
+        .assert()
+        .success();
+    std::fs::remove_file(record_of(&fx)).unwrap();
+    link("gone.json", &record_of(&fx));
+    fx.cmd("check", &[]).assert().code(2);
+    std::fs::remove_file(record_of(&fx)).unwrap();
+    fx.cmd("install", &["go"]).assert().success();
+
+    fx.cmd("check", &[])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("cli-output.md").not());
+    fx.cmd("update", &[]).assert().success();
+    assert!(!Path::new(&fx.copy("cli", "cli-output.md")).exists());
+}
+
+#[test]
+fn a_folder_named_like_an_app_without_its_rules_is_not_the_app() {
+    let mut wrong = Vec::new();
+    for file in [None, Some("mine.md"), Some("notes.txt")] {
+        for (sub, args, code) in [
+            ("check", &[][..], None),
+            ("update", &[], Some(0)),
+            ("uninstall", &["--app", "cli"], Some(2)),
+            ("uninstall", &["--lang", "go"], Some(0)),
+        ] {
+            let fx = Fixture::new();
+            fx.cmd("install", &["go"]).assert().success();
+            std::fs::remove_file(record_of(&fx)).unwrap();
+            std::fs::create_dir(fx.at(&format!("{INSTALL_DIR}/cli"))).unwrap();
+            if let Some(file) = file {
+                write(&fx.copy("cli", file), "mine\n");
+            }
+
+            let output = fx.cmd(sub, &[]).args(args).output().unwrap();
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let has_lost_a_file = sub == "uninstall"
+                && file.is_some_and(|file| !Path::new(&fx.copy("cli", file)).is_file());
+            if code.is_some_and(|code| output.status.code() != Some(code))
+                || stdout.contains("cli-output.md")
+                || Path::new(&fx.copy("cli", "cli-output.md")).exists()
+                || has_lost_a_file
+            {
+                wrong.push(format!(
+                    "{file:?} {sub} {args:?}: {:?} {stdout}",
+                    output.status.code()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn without_a_language_only_the_chosen_apps_are_removed_until_none_is_left() {
+    let apps_only = || {
+        let fx = Fixture::new();
+        for (group, file) in [
+            ("base", "comments.md"),
+            ("cli", "cli-output.md"),
+            ("library", "library-api.md"),
+        ] {
+            write(&fx.copy(group, file), &format!("# {group}/{file}\n"));
+        }
+        fx
+    };
+    let is_there =
+        |fx: &Fixture, group: &str, file: &str| Path::new(&fx.copy(group, file)).exists();
+
+    let fx = apps_only();
+    fx.cmd("uninstall", &[])
+        .args(["--app", "cli"])
+        .assert()
+        .success();
+    assert!(!is_there(&fx, "cli", "cli-output.md"));
+    assert!(is_there(&fx, "library", "library-api.md"));
+    assert!(is_there(&fx, "base", "comments.md"));
+
+    let fx = apps_only();
+    fx.cmd("uninstall", &[])
+        .args(["--app", "cli", "--app", "library"])
+        .assert()
+        .success();
+    assert!(!is_there(&fx, "cli", "cli-output.md"));
+    assert!(!is_there(&fx, "library", "library-api.md"));
+    assert!(!is_there(&fx, "base", "comments.md"));
+    assert!(!Path::new(&record_of(&fx)).exists());
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Folder {
+    Absent,
+    Installed,
+    Empty,
+    BackupOnly,
+}
+
+const FOLDERS: [Folder; 4] = [
+    Folder::Absent,
+    Folder::Installed,
+    Folder::Empty,
+    Folder::BackupOnly,
+];
+
+const GROUPS: [(&str, &[&str]); 4] = [
+    ("go", &["go-errors.md", "go-naming.md"]),
+    ("rust", &["rust-naming.md"]),
+    ("cli", &["cli-output.md"]),
+    ("library", &["library-api.md"]),
+];
+
+fn project_with(state: [Folder; 4], has_record: bool) -> Fixture {
+    let fx = Fixture::new();
+    write(&fx.copy("base", "comments.md"), "# base/comments.md\n");
+    let mut rules = vec!["base/comments.md".to_string()];
+    let mut installed = Vec::new();
+    for ((group, files), folder) in GROUPS.into_iter().zip(state) {
+        if folder != Folder::Absent {
+            std::fs::create_dir(fx.at(&format!("{INSTALL_DIR}/{group}"))).unwrap();
+        }
+        for file in files {
+            let content = format!("# {group}/{file}\n");
+            match folder {
+                Folder::Absent | Folder::Empty => {}
+                Folder::Installed => {
+                    write(&fx.copy(group, file), &content);
+                    rules.push(format!("{group}/{file}"));
+                }
+                Folder::BackupOnly => write(&fx.copy(group, &format!("{file}.bak-1")), &content),
+            }
+        }
+        if folder == Folder::Installed {
+            installed.push(group);
+        }
+    }
+    if has_record {
+        let (langs, apps): (Vec<&str>, Vec<&str>) = installed
+            .into_iter()
+            .partition(|group| ["go", "rust"].contains(group));
+        let record = serde_json::json!({"langs": langs, "apps": apps, "rules": rules});
+        write(&record_of(&fx), &record.to_string());
+    }
+    fx
+}
+
+fn outcome(fx: &Fixture, sub: &str, args: &[&str]) -> (Option<i32>, String, Vec<String>) {
+    let output = fx
+        .cmd(sub, &[])
+        .args(args)
+        .env("HOME", fx.at("home"))
+        .output()
+        .unwrap();
+    let without_the_run = |text: &str| {
+        let mut parts = text.split(".bak-");
+        let mut shown = parts.next().unwrap().to_string();
+        for part in parts {
+            shown.push_str(".bak");
+            shown.push_str(part.trim_start_matches(|c: char| c.is_ascii_digit() || c == '-'));
+        }
+        shown.replace(fx.tmp.path().to_str().unwrap(), "")
+    };
+    let printed = [output.stdout, output.stderr].map(|bytes| String::from_utf8(bytes).unwrap());
+    let left = tree(&fx.tmp.path().join("project"))
+        .into_iter()
+        .filter(|(path, _, _)| *path != Path::new(&record_of(fx)))
+        .map(|(path, _, content)| {
+            let content = String::from_utf8(content).unwrap();
+            without_the_run(&format!("{}: {content}", path.display()))
+        })
+        .collect();
+    (
+        output.status.code(),
+        without_the_run(&printed.join("--\n")),
+        left,
+    )
+}
+
+const CALLS_ON_ANY_STATE: &[Call] = &[
+    ("check", &[]),
+    ("update", &[]),
+    ("uninstall", &["--lang", "go"]),
+    ("uninstall", &["--lang", "go", "--lang", "rust"]),
+    ("uninstall", &["--app", "cli"]),
+    ("uninstall", &["--app", "cli", "--app", "library"]),
+    ("uninstall", &["--lang", "go", "--app", "cli"]),
+];
+
+fn every_state() -> impl Iterator<Item = [Folder; 4]> {
+    (0..256).map(|n| [n / 64, n / 16 % 4, n / 4 % 4, n % 4].map(|folder| FOLDERS[folder]))
+}
+
+fn has_no_rules(folder: Folder) -> bool {
+    matches!(folder, Folder::Empty | Folder::BackupOnly)
+}
+
+fn has_a_folder_without_rules_that_counts_as_a_language(state: &[Folder; 4]) -> bool {
+    state.iter().any(|folder| has_no_rules(*folder))
+}
+
+#[test]
+fn a_lost_record_changes_nothing_when_every_rule_is_there() {
+    let mut wrong = Vec::new();
+    for state in
+        every_state().filter(|state| !has_a_folder_without_rules_that_counts_as_a_language(state))
+    {
+        for (sub, args) in CALLS_ON_ANY_STATE {
+            let expected = outcome(&project_with(state, true), sub, args);
+            let found = outcome(&project_with(state, false), sub, args);
+            if found != expected {
+                wrong.push(format!(
+                    "{state:?} {sub} {args:?}: {expected:?} -> {found:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn no_command_puts_the_rules_of_an_app_in_its_folder_without_rules() {
+    let more_calls: &[Call] = &[
+        ("install", &["--lang", "go"]),
+        ("restore", &["--rule", "base/comments.md"]),
+    ];
+    let mut wrong = Vec::new();
+    for state in every_state() {
+        for (sub, args) in CALLS_ON_ANY_STATE.iter().chain(more_calls) {
+            let fx = project_with(state, false);
+            fx.cmd(sub, &[]).args(*args).output().unwrap();
+            for ((group, files), folder) in GROUPS.into_iter().zip(state).skip(2) {
+                if has_no_rules(folder)
+                    && files
+                        .iter()
+                        .any(|file| Path::new(&fx.copy(group, file)).exists())
+                {
+                    wrong.push(format!("{state:?} {sub} {args:?}: {group}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

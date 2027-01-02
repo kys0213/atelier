@@ -86,8 +86,14 @@ impl<'w> Workspace<'w> {
             None => subdirs(deps, &paths.install_root())?
                 .into_iter()
                 .filter(|dir| dir != Group::Base.name())
-                .map(Group::Lang)
-                .collect(),
+                .map(|dir| {
+                    let app = Group::App(dir.clone());
+                    let is_app = apps.contains(&dir)
+                        && !rule_files(deps, &paths.source_dir(&app))?
+                            .is_disjoint(&rule_files(deps, &paths.install_dir(&app))?);
+                    Ok(if is_app { app } else { Group::Lang(dir) })
+                })
+                .collect::<Result<_, String>>()?,
         };
         Ok(Workspace {
             deps,
@@ -408,11 +414,10 @@ impl<'w> Workspace<'w> {
     }
 
     fn remove_record(&self) -> Result<(), String> {
-        let path = self.paths.record_path();
-        if self.deps.fs.exists(&path) {
-            self.deps.fs.remove_file(&path)?;
+        if self.record.is_none() {
+            return Ok(());
         }
-        Ok(())
+        self.deps.fs.remove_file(&self.paths.record_path())
     }
 }
 
@@ -461,26 +466,24 @@ fn load_record(
     paths: &CodeStylePaths,
 ) -> Result<Option<InstallRecord>, String> {
     let path = paths.record_path();
-    if !deps.fs.exists(&path) {
-        return match deps.fs.link_target(&path) {
-            Some(target) => Err(unreadable_record(&path, &target)),
-            None => Ok(None),
+    let is_there = deps.fs.has_file(&path).map_err(|obstacle| {
+        let problem = if deps.fs.is_dir(&paths.project_dir) {
+            None
+        } else {
+            obstacle.for_project_dir()
         };
+        format!(
+            "cannot read the install record: {}",
+            problem.unwrap_or_else(|| obstacle.for_record())
+        )
+    })?;
+    if !is_there {
+        return Ok(None);
     }
     let content = read_copy(deps, &path)?;
     InstallRecord::parse(&content)
         .map(Some)
         .map_err(|e| format!("{path}: {e}"))
-}
-
-fn unreadable_record(link: &str, target: &str) -> String {
-    escape_unprintable(&format!(
-        "cannot read the install record: {link} is a symbolic link to {target}, \
-         which does not lead to a regular file that can be reached. \
-         Put the record back or fix the link so that it leads to the record, then re-run. \
-         Or remove the link and run install. \
-         Without the old record, rules you left out on purpose come back."
-    ))
 }
 
 /// Where `path` really is, unless that is in the project.

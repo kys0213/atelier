@@ -399,7 +399,11 @@ fn uninstall_removes_only_the_link_to_a_group() {
 #[test]
 fn nothing_behind_a_link_is_removed_without_a_record() {
     for linked in [PARENTS.as_slice(), &["go", "cli", "base"]].concat() {
-        for args in ["--lang go", "--lang go --lang rust --lang cli"] {
+        for args in [
+            "--lang go",
+            "--lang go --lang rust",
+            "--lang go --lang rust --app cli",
+        ] {
             let sb = Sandbox::new();
             std::fs::remove_file(sb.installed("installed.json")).unwrap();
             let (path, code) = match linked.strip_prefix('.') {
@@ -870,21 +874,13 @@ fn a_kept_rule_is_one_line_when_its_real_path_has_a_line_break() {
 fn a_kept_rule_the_plugin_has_is_not_offered_for_deletion() {
     let note =
         "outside the project, so not removed — the plugin has this rule too, so do not delete it";
-    for (group, file, has_record) in [
-        ("cli", "output.md", false),
-        ("cli", "output.md", true),
-        ("base", "comments.md", true),
-    ] {
+    for (group, file) in [("cli", "output.md"), ("base", "comments.md")] {
         let sb = Sandbox::new();
         let record = sb.installed("installed.json");
-        if has_record {
-            let json = std::fs::read_to_string(&record).unwrap();
-            let mut json: serde_json::Value = serde_json::from_str(&json).unwrap();
-            json["langs"].as_array_mut().unwrap().push(group.into());
-            write(&record, &json.to_string());
-        } else {
-            std::fs::remove_file(&record).unwrap();
-        }
+        let json = std::fs::read_to_string(&record).unwrap();
+        let mut json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        json["langs"].as_array_mut().unwrap().push(group.into());
+        write(&record, &json.to_string());
         sb.swap_for_link(&sb.installed(group), &sb.at("outside/shared"));
         write(&sb.at("outside/shared/errors.md"), "# another rule\n");
         let before = rules(&sb.at("outside"));
