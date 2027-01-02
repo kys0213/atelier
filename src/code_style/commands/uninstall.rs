@@ -1,4 +1,6 @@
-use crate::code_style::commands::{apply, join, outside_project, CodeStyleDeps, Fix, Workspace};
+use crate::code_style::commands::{
+    apply, finds_a_shipped_rule, join, outside_project, CodeStyleDeps, Fix, Workspace,
+};
 use crate::code_style::core::types::{
     ApplyReport, CodeStylePaths, Group, Selection, INSTALL_ROOT_REL,
 };
@@ -46,7 +48,8 @@ pub fn run(
         && (!selection.langs.is_empty()
             || installed_apps
                 .iter()
-                .all(|app| selection.apps.contains(app)));
+                .all(|app| selection.apps.contains(app)))
+        && is_sure_of_a_language(&ws, selection)?;
     let removed: BTreeSet<Group> = if leaves_no_language {
         ws.installed.iter().cloned().chain([Group::Base]).collect()
     } else {
@@ -80,6 +83,21 @@ pub fn run(
         ws.save_record(&record)?;
     }
     Ok(report)
+}
+
+/// Without a record, a folder counts as a language also when it has none of
+/// the rules the plugin ships. Taking out only such folders leaves the rest.
+fn is_sure_of_a_language(ws: &Workspace, selection: &Selection) -> Result<bool, String> {
+    if ws.record.is_some() || selection.langs.is_empty() {
+        return Ok(true);
+    }
+    for lang in &selection.langs {
+        let lang = Group::Lang(lang.clone());
+        if finds_a_shipped_rule(ws.deps, ws.paths, &lang)? == Some(true) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn require_allowed(deps: &CodeStyleDeps, path: &str, change: Change) -> Result<(), String> {

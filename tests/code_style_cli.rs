@@ -2641,9 +2641,54 @@ fn a_folder_that_permissions_hide_counts_without_a_record() {
     }
 }
 
+/// No record, the rules of an app and base, and no rule of the plugin in the
+/// folder of `group`. Gives the app rule that is there.
+fn beside_an_app(group: &str) -> (Fixture, String) {
+    use Folder::{Absent, Installed};
+    let (state, app, file) = if group == "cli" {
+        (
+            [Absent, Absent, Absent, Installed],
+            "library",
+            "library-api.md",
+        )
+    } else {
+        ([Absent, Absent, Installed, Absent], "cli", "cli-output.md")
+    };
+    let fx = project_with(state, false);
+    let app_rule = fx.copy(app, file);
+    (fx, app_rule)
+}
+
 #[test]
-fn rules_of_your_own_in_a_folder_without_shipped_rules_are_left_alone() {
-    for group in ["go", "cli"] {
+fn rules_of_your_own_without_a_record_are_orphaned_and_taken_out_alone() {
+    for group in ["go", "cli", "common"] {
+        let (fx, app_rule) = beside_an_app(group);
+        let mine = fx.copy(group, "mine.md");
+        write(&mine, "mine\n");
+
+        fx.cmd("check", &[])
+            .assert()
+            .code(1)
+            .stdout(predicate::str::contains(format!(
+                "{group}/mine.md=ORPHANED"
+            )));
+        fx.cmd("uninstall", &[group]).assert().success();
+
+        assert!(!Path::new(&mine).exists(), "{group}");
+        let folder = Path::new(&mine).parent().unwrap();
+        let left: Vec<String> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+            .collect();
+        assert_eq!(left, ["mine\n"], "{group}");
+        assert!(Path::new(&app_rule).is_file(), "{group}");
+        assert!(Path::new(&fx.copy("base", "comments.md")).is_file());
+    }
+}
+
+#[test]
+fn rules_of_your_own_without_a_record_are_checked_beside_a_language() {
+    for group in ["go", "cli", "common"] {
         let fx = Fixture::new();
         fx.cmd("install", &["rust"]).assert().success();
         std::fs::remove_file(record_of(&fx)).unwrap();
@@ -2651,11 +2696,52 @@ fn rules_of_your_own_in_a_folder_without_shipped_rules_are_left_alone() {
 
         fx.cmd("check", &[])
             .assert()
-            .success()
-            .stdout(predicate::str::contains("mine.md").not());
-        fx.cmd("update", &[]).assert().success();
-        fx.cmd("uninstall", &["rust"]).assert().success();
-        assert!(Path::new(&fx.copy(group, "mine.md")).is_file(), "{group}");
+            .code(1)
+            .stdout(predicate::str::contains(format!(
+                "{group}/mine.md=ORPHANED"
+            )));
+    }
+}
+
+#[test]
+fn a_linked_folder_without_shipped_rules_is_only_unlinked_without_a_record() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for group in ["go", "cli", "common"] {
+        for target in ["outside/shared", "project/shared"] {
+            for (file, mode) in [
+                (None, 0o755),
+                (Some("go-errors.md.bak-1"), 0o755),
+                (Some("mine.md"), 0o755),
+                (Some("mine.md"), 0o400),
+            ] {
+                if group == "cli" && mode == 0o400 {
+                    continue;
+                }
+                let (fx, app_rule) = beside_an_app(group);
+                let real = fx.at(target);
+                std::fs::create_dir_all(&real).unwrap();
+                if let Some(file) = file {
+                    write(&format!("{real}/{file}"), "shared\n");
+                }
+                let folder = fx.at(&format!("{INSTALL_DIR}/{group}"));
+                link(&real, &folder);
+                let before = tree(Path::new(&real));
+                let set_mode = |mode| {
+                    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(mode)).unwrap();
+                };
+
+                set_mode(mode);
+                let output = fx.cmd("uninstall", &[group]).output().unwrap();
+                set_mode(0o755);
+
+                let case = format!("{group} {target} {file:?} {mode:o}: {output:?}");
+                assert_eq!(output.status.code(), Some(0), "{case}");
+                assert!(std::fs::symlink_metadata(&folder).is_err(), "{case}");
+                assert_eq!(tree(Path::new(&real)), before, "{case}");
+                assert!(Path::new(&app_rule).is_file(), "{case}");
+                assert!(Path::new(&fx.copy("base", "comments.md")).is_file());
+            }
+        }
     }
 }
 

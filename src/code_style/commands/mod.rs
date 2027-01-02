@@ -88,7 +88,7 @@ impl<'w> Workspace<'w> {
             .transpose()?;
         let installed = match &record {
             Some(record) => record.groups().into_iter().collect(),
-            None => installed_by_its_rules(deps, paths, &langs, &apps)?,
+            None => installed_by_its_rules(deps, paths, &apps)?,
         };
         Ok(Workspace {
             deps,
@@ -603,7 +603,6 @@ fn with_apps_out_of_the_langs(
 fn installed_by_its_rules(
     deps: &CodeStyleDeps,
     paths: &CodeStylePaths,
-    langs: &BTreeSet<String>,
     apps: &BTreeSet<String>,
 ) -> Result<BTreeSet<Group>, String> {
     let mut installed = BTreeSet::new();
@@ -611,22 +610,22 @@ fn installed_by_its_rules(
         if name == Group::Base.name() {
             continue;
         }
-        let is_shipped = langs.contains(&name) || apps.contains(&name);
-        let group = if apps.contains(&name) {
-            Group::App(name)
-        } else {
-            Group::Lang(name)
-        };
-        let is_installed = if is_shipped {
-            may_have_a_shipped_rule(deps, paths, &group)?
-        } else {
-            may_have_an_entry(deps, paths, &group, |name| name.ends_with(RULE_EXT))?
-        };
-        if is_installed {
-            installed.insert(group);
+        let app = Group::App(name.clone());
+        let lang = Group::Lang(name.clone());
+        if apps.contains(&name) && may_have_a_shipped_rule(deps, paths, &app)? {
+            installed.insert(app);
+        } else if counts_as_a_language(deps, &paths.install_dir(&lang))? {
+            installed.insert(lang);
         }
     }
     Ok(installed)
+}
+
+fn counts_as_a_language(deps: &CodeStyleDeps, folder: &str) -> Result<bool, String> {
+    let is_link = deps.fs.link_target(folder).is_some();
+    Ok(is_link
+        || entries_when_readable(deps, folder)?
+            .is_none_or(|entries| entries.iter().any(|name| name.ends_with(RULE_EXT))))
 }
 
 fn may_have_a_shipped_rule(
@@ -634,23 +633,30 @@ fn may_have_a_shipped_rule(
     paths: &CodeStylePaths,
     group: &Group,
 ) -> Result<bool, String> {
-    let sources = rule_files(deps, &paths.source_dir(group))?;
-    may_have_an_entry(deps, paths, group, |name| sources.contains(name))
+    Ok(finds_a_shipped_rule(deps, paths, group)?.unwrap_or(true))
 }
 
-/// Whether the install of `group` has an entry that `is_wanted`, readable or
-/// not. `true` also for a folder that cannot be looked into.
-fn may_have_an_entry(
+/// `None` when the folder of `group` cannot be looked into.
+fn finds_a_shipped_rule(
     deps: &CodeStyleDeps,
     paths: &CodeStylePaths,
     group: &Group,
-    is_wanted: impl Fn(&str) -> bool,
-) -> Result<bool, String> {
-    let dir = paths.install_dir(group);
-    match deps.fs.has_dir(&dir) {
-        Ok(true) => Ok(entry_names(deps, &dir)?.iter().any(|name| is_wanted(name))),
-        Ok(false) => Ok(false),
-        Err(_) => Ok(true),
+) -> Result<Option<bool>, String> {
+    let sources = rule_files(deps, &paths.source_dir(group))?;
+    let entries = entries_when_readable(deps, &paths.install_dir(group))?;
+    Ok(entries.map(|entries| !entries.is_disjoint(&sources)))
+}
+
+/// The names in `folder`, none when it is missing. `None` when it cannot be
+/// looked into.
+fn entries_when_readable(
+    deps: &CodeStyleDeps,
+    folder: &str,
+) -> Result<Option<BTreeSet<String>>, String> {
+    match deps.fs.has_dir(folder) {
+        Ok(true) => entry_names(deps, folder).map(Some),
+        Ok(false) => Ok(Some(BTreeSet::new())),
+        Err(_) => Ok(None),
     }
 }
 
