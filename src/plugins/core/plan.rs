@@ -150,6 +150,8 @@ pub struct Plan {
     pub left: Vec<String>,
     /// What the user has to do.
     pub todo: Vec<String>,
+    /// Whether the rules and the guard are left to the old plugin.
+    pub is_beside_old: bool,
     /// Whether something is left that only the record tells from the user's.
     pub keeps_record: bool,
 }
@@ -241,6 +243,7 @@ impl Planner<'_> {
             kept: draft.kept,
             left: draft.left,
             todo: draft.todo,
+            is_beside_old: self.has_old_plugin,
             keeps_record,
         })
     }

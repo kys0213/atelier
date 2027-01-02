@@ -167,11 +167,10 @@ impl State {
         settings.is_ok_and(|settings| settings.names_plugin(PLUGIN_ID))
     }
 
-    /// The names of the block and the rules that are as the record tells.
-    pub fn recorded(&self) -> BTreeSet<&'static str> {
-        let is_it = |text: Option<&str>, recorded: &Option<String>| {
-            recorded.is_some() && text.map(digest) == *recorded
-        };
+    /// The names of the block and the rules that are as atelier left them, also
+    /// where it removed them.
+    pub fn as_left(&self) -> BTreeSet<&'static str> {
+        let is_it = |text: Option<&str>, recorded: &Option<String>| text.map(digest) == *recorded;
         let content = self.claude_md.content.as_ref().ok();
         let content = content.and_then(Option::as_deref).unwrap_or_default();
         let block = block::find(content).ok().flatten();

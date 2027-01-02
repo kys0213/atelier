@@ -4,7 +4,8 @@
 use super::place::Tools;
 use crate::plugins::core::apply::{Applier, Done};
 use crate::plugins::core::claude::{
-    old_marketplace, ClaudeCode, Listed, OldPlugin, Own, Plugins, OLD_REPOSITORY,
+    old_marketplace, old_removal_command, ClaudeCode, Listed, OldPlugin, Own, Plugins,
+    OLD_REPOSITORY,
 };
 use crate::plugins::core::item::{Item, Items};
 use crate::plugins::core::plan::{Plan, Planner, Request};
@@ -39,19 +40,17 @@ pub fn install_old(
     let installed = claude.install(&arguments);
     match Listed::by(claude, None) {
         Listed::Plugins(Plugins { old: Some(old), .. }) if old.is_on => Ok(old),
-        Listed::Plugins(plugins) => Err(match (plugins.old.and_then(|old| old.error), installed) {
-            (Some(why), _) => unloaded(&why),
-            (None, Ok(())) => format!("{PLUGIN_ID} 이 켜지지 않았습니다"),
-            (None, Err(error)) => {
-                error.told(&[&["plugin", "install"], arguments.as_slice()].concat())
-            }
-        }),
+        Listed::Plugins(plugins) => Err(
+            match (plugins.old.and_then(|old| old.problem()), installed) {
+                (Some(problem), _) => problem,
+                (None, Ok(())) => format!("{PLUGIN_ID} 이 켜지지 않았습니다"),
+                (None, Err(error)) => {
+                    error.told(&[&["plugin", "install"], arguments.as_slice()].concat())
+                }
+            },
+        ),
         Listed::NoClaude(why) | Listed::Failed(why) => Err(why),
     }
-}
-
-fn unloaded(why: &str) -> String {
-    format!("Claude Code가 {PLUGIN_ID} 을 온전히 로드하지 못했습니다 ({why})")
 }
 
 /// Why it ended in the middle.
@@ -132,15 +131,11 @@ impl Migration {
                 false => Err(wrong),
             };
         };
-        let problem = match &old.error {
-            Some(why) => Some(format!("{}. 설정을 이어받으려면 고친", unloaded(why))),
-            None if !old.is_on => Some(format!(
-                "{PLUGIN_ID} 이 꺼져 있습니다. 설정을 이어받으려면 Claude Code의 /plugin에서 켠"
-            )),
-            None => None,
-        };
-        wrong.extend(problem.map(|problem| {
-            format!("{problem} 뒤 다시 실행하세요. 이어받지 않고 새로 설치하려면 먼저 지우세요: claude plugin uninstall {PLUGIN_ID} --scope user")
+        wrong.extend(old.problem().map(|problem| {
+            format!(
+                "{problem}. 설정을 이어받으려면 Claude Code의 /plugin에서 켜거나 오류를 고친 뒤 다시 실행하세요. 이어받지 않고 새로 설치하려면 먼저 지우세요: {}",
+                old_removal_command()
+            )
         }));
         let market = old_marketplace(tools.claude).unwrap_or_else(|why| {
             wrong.push(why);
@@ -206,7 +201,7 @@ impl Migration {
             let settings = tools.layout.settings();
             let state = State::read(tools.layout, &record.written);
             if !record.is_moving() {
-                record.start_moving(before, &state.recorded());
+                record.start_moving(before, &state.as_left());
             }
             if let Some(text) = state.settings?.text() {
                 backups.push(tools.disk.back_up(&settings, text)?);

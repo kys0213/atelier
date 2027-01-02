@@ -1,7 +1,7 @@
 //! How the installation stands.
 
 use crate::git::core::guard_registration::UserGuards;
-use crate::plugins::core::claude::{Listed, Own};
+use crate::plugins::core::claude::{old_removal_command, Listed, OldPlugin, Own};
 use crate::plugins::core::folder::{PlacedFolder, PluginFiles};
 use crate::plugins::core::item::{Item, Items};
 use crate::plugins::core::layout::Layout;
@@ -163,7 +163,14 @@ impl Inspection<'_> {
             let ids = plugins.from_marketplaces.join(", ");
             let mut detail = format!("{ids} 플러그인이 설치되어 있어 이 스킬은 로드되지 않습니다");
             if plugins.others().is_empty() {
-                detail += &format!(". 옛 플러그인을 바꾸려면: {INSTALL}");
+                let problem = plugins.old.as_ref().and_then(OldPlugin::problem);
+                detail += &match problem {
+                    None => format!(". 옛 플러그인을 바꾸려면: {INSTALL}"),
+                    Some(problem) => format!(
+                        ". {problem}. 이 스킬을 쓰려면 옛 플러그인을 지우세요: {}",
+                        old_removal_command()
+                    ),
+                };
             }
             return (Status::Shadowed, detail);
         }
@@ -182,7 +189,7 @@ impl Inspection<'_> {
             None => {
                 return (
                     Status::Unknown,
-                    "Claude Code의 플러그인 목록에 없습니다. Claude Code를 업데이트하세요"
+                    "Claude Code의 플러그인 목록에 없습니다. Claude Code를 업데이트하세요. 조직의 관리 설정이 막았을 수도 있습니다"
                         .to_string(),
                 )
             }

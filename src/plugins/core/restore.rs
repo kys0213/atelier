@@ -58,6 +58,7 @@ impl Planner<'_> {
             kept: draft.kept,
             left: draft.left,
             todo: draft.todo,
+            is_beside_old: false,
             keeps_record: false,
         })
     }

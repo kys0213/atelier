@@ -90,6 +90,24 @@ pub struct OldPlugin {
     pub folder: Option<String>,
 }
 
+impl OldPlugin {
+    /// Why it is not what Claude Code loads.
+    pub fn problem(&self) -> Option<String> {
+        match &self.error {
+            Some(why) => Some(format!(
+                "Claude Code가 {PLUGIN_ID} 을 온전히 로드하지 못했습니다 ({why})"
+            )),
+            None if !self.is_on => Some(format!("{PLUGIN_ID} 이 꺼져 있습니다")),
+            None => None,
+        }
+    }
+}
+
+/// What the user can run without atelier.
+pub fn old_removal_command() -> String {
+    format!("claude plugin uninstall {PLUGIN_ID} --scope user")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InFolder {
     pub scope: String,

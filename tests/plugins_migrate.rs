@@ -414,9 +414,12 @@ fn an_earlier_installation_is_there_again_when_it_is_taken_back() {
             }
             let fault = Fault::UninstallTurnsOwnOff;
             computer.claude.fault.set(Some(fault));
-            assert_code(&computer.run(&more), 1);
+            assert_code(&computer.run(&with(&[Item::PushCheck])), 1);
             computer.claude.recover();
             assert_same(&installation(computer), &before, told);
+            let current = ".atelier/agents/claude-code/current";
+            let manifest = format!("{current}/.claude-plugin/plugin.json");
+            assert_eq!(computer.has(&manifest), computer.has(current), "{told}");
         });
     }
 }
@@ -558,11 +561,88 @@ fn a_migration_after_a_stopped_restoration_can_be_taken_back() {
         computer.done(&SKILLS_ONLY);
         computer
     }
+    fn without_rules() -> Computer {
+        let computer = with_old();
+        computer.done(&without(&[Item::Rules]));
+        computer
+    }
     let old = with_old().files();
-    after_every_kill(migrated, &Act::Restore, |computer, told| {
-        let ran = computer.run(&SKILLS_ONLY);
-        assert_eq!(ran.code, Some(0), "{told}: {}", ran.text);
-        computer.done(&Act::Restore);
+    for prepared in [migrated, without_rules] {
+        after_every_kill(prepared, &Act::Restore, |computer, told| {
+            let ran = computer.run(&SKILLS_ONLY);
+            assert_eq!(ran.code, Some(0), "{told}: {}", ran.text);
+            computer.done(&Act::Restore);
+            assert_restored(computer, &old, told);
+        });
+    }
+}
+
+#[test]
+fn going_back_tells_whether_there_is_a_guard() {
+    let computer = with_old();
+    computer.done(&SKILLS_ONLY);
+    let ran = computer.run(&Act::Restore);
+    assert_told(&ran, "옛 플러그인과 guard가");
+    assert!(!ran.text.contains("guard가 없습니다"), "{}", ran.text);
+
+    let computer = with_old();
+    computer.done(&without(&[Item::Guard]));
+    let ran = computer.run(&Act::Restore);
+    assert_code(&ran, 0);
+    assert!(!ran.text.contains("옛 플러그인과 guard가"), "{}", ran.text);
+    assert_told(&ran, "guard가 없습니다");
+}
+
+#[test]
+fn what_the_user_removed_stays_away_after_a_stopped_restoration() {
+    fn removed() -> Computer {
+        let computer = with_old();
+        computer.done(&SKILLS_ONLY);
+        fs::remove_file(computer.path(OLD_RULE)).unwrap();
+        computer.write(CLAUDE_MD, "# mine\n");
+        computer
+    }
+    after_every_kill(removed, &Act::Restore, |computer, told| {
+        computer.run(&Act::Restore);
+        assert!(!computer.has(OLD_RULE), "{told}");
+        assert_eq!(computer.read(CLAUDE_MD), "# mine\n", "{told}");
+    });
+}
+
+#[test]
+fn a_migration_after_a_stopped_uninstall_takes_over_the_same() {
+    fn stopped() -> Computer {
+        let computer = with_old();
+        let fault = Fault::UninstallDoesNothing;
+        computer.claude.fault.set(Some(fault));
+        assert_code(&computer.run(&SKILLS_ONLY), 1);
+        computer.claude.recover();
+        computer
+    }
+    let whole = with_old();
+    whole.done(&SKILLS_ONLY);
+    after_every_kill(stopped, &Act::Uninstall, |computer, told| {
+        computer.run(&SKILLS_ONLY);
+        assert_eq!(computer.status().text, whole.status().text, "{told}");
+    });
+}
+
+#[test]
+fn rules_that_changed_can_still_be_restored_when_neither_loads() {
+    let old = with_old().files();
+    after_every_kill(with_old, &SKILLS_ONLY, |computer, told| {
+        let is_moving =
+            |computer: &Computer| computer.read(".atelier/install.json").contains("under_way");
+        if computer.claude.has_old() || !is_moving(computer) {
+            return;
+        }
+        computer.claude.is_own_off.set(true);
+        assert_code(&computer.run(&SKILLS_ONLY), 1);
+        assert!(computer.claude.has_old(), "{told}");
+        computer.claude.recover();
+        if computer.read(".atelier/install.json").contains("moved") {
+            computer.done(&Act::Restore);
+        }
         assert_restored(computer, &old, told);
     });
 }
@@ -703,15 +783,45 @@ fn the_new_skills_stay_when_the_old_plugin_does_not_install() {
 
 #[test]
 fn the_new_skills_stay_when_the_old_plugin_does_not_load() {
+    for (fault, told) in [
+        (Fault::InstallDoesNotLoad, "Hook load failed"),
+        (Fault::InstallFindsNoFolder, "Plugin directory not found"),
+    ] {
+        let computer = with_old();
+        let old = computer.files();
+        computer.done(&SKILLS_ONLY);
+        computer.claude.fault.set(Some(fault));
+        for _ in 0..2 {
+            let ran = computer.run(&Act::Restore);
+            assert_code(&ran, 1);
+            assert_told(&ran, told);
+            assert_eq!(computer.status_of("skills"), "OK");
+        }
+        computer.claude.recover();
+        for plugin in computer.claude.installed.borrow_mut().iter_mut() {
+            plugin.error = None;
+        }
+        computer.done(&Act::Restore);
+        assert_restored(&computer, &old, told);
+    }
+}
+
+#[test]
+fn an_old_plugin_that_neither_loads_nor_goes_away_is_told() {
     let computer = with_old();
     computer.done(&SKILLS_ONLY);
-    computer.claude.fault.set(Some(Fault::InstallDoesNotLoad));
-    for _ in 0..2 {
-        let ran = computer.run(&Act::Restore);
+    computer.claude.add(Installed {
+        error: Some("Hook load failed"),
+        ..OLD
+    });
+    let remove = format!("claude plugin uninstall {OLD_PLUGIN} --scope user");
+    for ran in [computer.run(&Act::Restore), computer.status()] {
         assert_code(&ran, 1);
         assert_told(&ran, "Hook load failed");
-        assert_eq!(computer.status_of("skills"), "OK");
+        assert_told(&ran, &remove);
+        assert!(!ran.text.contains("그대로 둡니다"), "{}", ran.text);
     }
+    assert!(computer.claude.has_old());
 }
 
 #[test]

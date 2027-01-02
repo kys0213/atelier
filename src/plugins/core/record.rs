@@ -99,11 +99,11 @@ impl Record {
         self.items.extend(names);
     }
 
-    /// Starts replacing the old plugin. `recorded` names what is still as it was
-    /// written: the backup from before that is the one to go back to.
-    pub fn start_moving(&mut self, before: Option<Record>, recorded: &BTreeSet<&str>) {
+    /// Starts replacing the old plugin. `as_left` names what nobody else changed
+    /// since an earlier migration: the backup from before that one stays.
+    pub fn start_moving(&mut self, before: Option<Record>, as_left: &BTreeSet<&str>) {
         let mut backups = self.moved.take().unwrap_or_default().backups;
-        backups.retain(|name, _| recorded.contains(name.as_str()));
+        backups.retain(|name, _| as_left.contains(name.as_str()));
         self.moved = Some(Moved {
             is_under_way: true,
             before: before.map(Box::new),

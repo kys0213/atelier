@@ -142,6 +142,23 @@ fn the_commands_told_beside_the_old_plugin_work() {
 }
 
 #[test]
+fn a_migration_that_stopped_is_told_to_go_on() {
+    let home = with_rules();
+    let path = ".atelier/install.json";
+    let mut record = home.record();
+    let moved = json!({ "under_way": true, "version": "0.68.3", "agent_teams": true });
+    record["agents"]["claude-code"]["moved"] = moved;
+    home.write(path, &record.to_string());
+    let ran = home.run(&format!("{SYNC_BLOCK} --plugin-root other"));
+    assert_eq!(ran.code, 2, "{}", ran.stdout);
+    assert!(!ran.stderr.contains("plugins update"), "{}", ran.stderr);
+    let command = "plugins install --agent claude-code";
+    let is_told = |line: &str| line.ends_with(&format!("atelier {command}"));
+    assert!(ran.stderr.lines().any(is_told), "{}", ran.stderr);
+    home.done(&format!("{command} --yes"));
+}
+
+#[test]
 fn other_files_are_written_as_before() {
     let home = with_rules();
     home.write("mine/CLAUDE.md", &home.read(".claude/CLAUDE.md"));

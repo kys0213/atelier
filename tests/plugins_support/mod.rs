@@ -49,6 +49,9 @@ pub const OLD: Installed = Installed {
     error: None,
 };
 
+/// With this error alone, the one in the skills folder is loaded.
+pub const NO_FOLDER: &str = "Plugin directory not found at path: /gone";
+
 /// What `claude plugin install` and `uninstall` do besides what they say.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Fault {
@@ -62,6 +65,7 @@ pub enum Fault {
     UninstallBreaksClaudeMd,
     InstallDoesNothing,
     InstallDoesNotLoad,
+    InstallFindsNoFolder,
     /// As if the command was killed after it.
     InstallEndsTheLists,
 }
@@ -120,7 +124,7 @@ impl FakeClaude {
         let installed = self.installed.borrow();
         installed
             .iter()
-            .any(|plugin| plugin.scope == "user" && plugin.error.is_none())
+            .any(|plugin| plugin.scope == "user" && plugin.error != Some(NO_FOLDER))
     }
 
     fn is_own_loaded(&self) -> bool {
@@ -222,11 +226,12 @@ impl ClaudeCode for FakeClaude {
         self.calls.borrow_mut().push(call);
         let fault = self.fault.get();
         if fault != Some(Fault::InstallDoesNothing) && !self.has_old() {
-            let is_broken = fault == Some(Fault::InstallDoesNotLoad);
-            self.add(Installed {
-                error: is_broken.then_some("Hook load failed"),
-                ..OLD
-            });
+            let error = match fault {
+                Some(Fault::InstallDoesNotLoad) => Some("Hook load failed"),
+                Some(Fault::InstallFindsNoFolder) => Some(NO_FOLDER),
+                _ => None,
+            };
+            self.add(Installed { error, ..OLD });
         }
         self.are_lists_over
             .set(fault == Some(Fault::InstallEndsTheLists));

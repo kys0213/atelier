@@ -184,10 +184,10 @@ impl Applier<'_> {
         let is_recorded = record.is_some();
         let mut record = record.unwrap_or_default();
         record.choose(&plan.items);
-        // An earlier run can have set it, and only an install ends it.
-        record.is_removed |= plan.keeps_record;
-        // The old plugin has the rules and the guard then.
-        if plan.edits.is_empty() {
+        // An earlier run can have set it, and only an install ends it. What a
+        // migration takes over is then chosen again.
+        record.is_removed |= plan.keeps_record || record.is_moving();
+        if plan.is_beside_old {
             record.written.forget_what_is_known_without();
         }
         if is_recorded {

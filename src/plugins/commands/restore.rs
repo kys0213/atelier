@@ -4,10 +4,14 @@ use super::change::{approve, halted, refused, Ending};
 use super::migrate::{install_old, reinstall_command};
 use super::place::Tools;
 use super::render;
+use crate::git::core::guard_registration::UserGuards;
 use crate::plugins::core::apply::Applier;
-use crate::plugins::core::claude::{old_marketplace, Listed, OldPlugin, OLD_REPOSITORY};
+use crate::plugins::core::claude::{
+    old_marketplace, old_removal_command, Listed, OldPlugin, Own, OLD_REPOSITORY,
+};
 use crate::plugins::core::plan::{Plan, Planner};
 use crate::plugins::core::record::{Moved, Record};
+use crate::plugins::core::settings::Settings;
 use crate::plugins::core::state::State;
 use crate::shared::dialog::{Mode, FAILED, OK, UNCHANGED};
 use crate::shared::output::{Ask, Output};
@@ -47,15 +51,12 @@ pub fn run(
     }
     approve(tools, &plan, true, mode, ask, output)?;
 
+    let had_old = old.is_some();
     let old = match old.filter(|old| old.is_on) {
         Some(old) => old,
         None => match install(tools, &moved) {
             Ok(old) => old,
-            Err(why) => {
-                let why =
-                    format!("옛 플러그인이 켜진 것을 확인하지 못해 새 스킬을 그대로 둡니다: {why}");
-                return Ok(halted(&why, COMMAND, output));
-            }
+            Err(why) => return Ok(halted(&keep_skills(tools, had_old, &why), COMMAND, output)),
         },
     };
     // Claude Code wrote the settings again.
@@ -74,7 +75,7 @@ pub fn run(
         Err(why) => return Ok(halted(&why, COMMAND, output)),
     }
     output.print(&todo);
-    tell(&moved, &old, output);
+    tell(tools, &moved, &old, output);
     Ok(if has_todo { FAILED } else { OK })
 }
 
@@ -96,7 +97,31 @@ fn install(tools: &Tools, moved: &Moved) -> Result<OldPlugin, String> {
     install_old(tools.claude, plugin, moved.agent_teams)
 }
 
-fn tell(moved: &Moved, old: &OldPlugin, output: &mut Output) {
+/// Claude Code loads no skills in place of an old plugin that it finds and does
+/// not load. Tells how it ended.
+fn keep_skills(tools: &Tools, had_old: bool, why: &str) -> String {
+    let Listed::Plugins(plugins) = Listed::by(tools.claude, None) else {
+        return format!("옛 플러그인이 켜졌는지 확인하지 못해 새 스킬을 지우지 않았습니다: {why}");
+    };
+    if plugins.old.is_none() || plugins.own == Some(Own::On) {
+        return format!("옛 플러그인이 켜지지 않아 새 스킬을 그대로 둡니다: {why}");
+    }
+    let is_gone = !had_old && {
+        // The list tells whether it worked.
+        let _ = tools.claude.uninstall(PLUGIN_ID);
+        let listed = Listed::by(tools.claude, None);
+        matches!(listed, Listed::Plugins(plugins) if plugins.old.is_none())
+    };
+    match is_gone {
+        true => format!("옛 플러그인이 켜지지 않아 다시 지우고 새 스킬을 그대로 둡니다: {why}"),
+        false => format!(
+            "옛 플러그인이 켜지지 않고, 그 때문에 새 스킬도 로드되지 않습니다: {why}. 새 스킬을 쓰려면 옛 플러그인을 지우세요: {}",
+            old_removal_command()
+        ),
+    }
+}
+
+fn tell(tools: &Tools, moved: &Moved, old: &OldPlugin, output: &mut Output) {
     output.line(&format!(
         "\n옛 플러그인 {PLUGIN_ID} {} 으로 되돌렸습니다. 열려 있는 Claude Code 세션은 다시 시작하세요",
         old.version
@@ -104,5 +129,10 @@ fn tell(moved: &Moved, old: &OldPlugin, output: &mut Output) {
     if moved.version != old.version {
         output.line(&format!("옮기기 전에 쓰던 버전은 {} 입니다", moved.version));
     }
-    output.line("CLI를 지우지 마세요. 옛 플러그인과 guard가 ~/.local/bin/atelier를 실행합니다");
+    let settings = Settings::read(&tools.layout.settings());
+    let has_guard = settings.is_ok_and(|it| it.guards(&[]) != UserGuards::default());
+    output.line(match has_guard {
+        true => "CLI를 지우지 마세요. 옛 플러그인과 guard가 ~/.local/bin/atelier를 실행합니다",
+        false => "CLI를 지우지 마세요. 옛 플러그인이 ~/.local/bin/atelier를 실행합니다\n개인 설정에 guard가 없습니다. 등록하려면: atelier git setup guard --project-dir . --scope user",
+    });
 }

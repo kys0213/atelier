@@ -128,6 +128,9 @@ impl Installed {
     }
 
     fn ways_out(&self) -> String {
+        if self.record.is_moving() {
+            return format!("To finish replacing the old plugin with the skills, run: {INSTALL}");
+        }
         let settings = Settings::read(&self.layout.settings());
         match settings.is_ok_and(|settings| settings.names_plugin(PLUGIN_ID)) {
             true => format!(
