@@ -187,6 +187,11 @@ impl GuardCommand {
         rest
     }
 
+    /// Also with a name that only the shell knows.
+    pub fn names_default_branch(&self) -> bool {
+        self.args_without_default_branch().len() != self.args.len()
+    }
+
     /// Nothing in the arguments but what atelier itself writes.
     pub fn has_only_own_args(&self) -> bool {
         let rest = self.args_without_default_branch();

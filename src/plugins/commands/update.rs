@@ -19,13 +19,13 @@ pub fn run(
 ) -> Result<i32, Ending> {
     let refuse = |why: &[String], output: &mut Output| refused(why, COMMAND, output);
     let record = tools.record().map_err(|why| refuse(&[why], output))?;
-    let Some(record) = record else {
+    let Some(record) = record.filter(|record| !record.is_removed) else {
         return Ok(unrecorded(tools, output));
     };
     let state = State::read(tools.layout, &record.written);
     let (has_old_plugin, has_claude) = match Listed::by(tools.claude, None) {
         Listed::Plugins(plugins) => (plugins.has_old(), true),
-        Listed::NoClaude(_) => (false, false),
+        Listed::NoClaude(_) => (state.names_old_plugin(), false),
         Listed::Failed(why) => return Err(refuse(&[why], output)),
     };
     let planner = Planner {

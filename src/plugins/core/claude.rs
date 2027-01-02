@@ -42,8 +42,16 @@ pub struct Plugins {
     /// The ID of each from a marketplace, turned off or not. Claude Code then
     /// does not load the one in the skills folder.
     pub from_marketplaces: Vec<String>,
-    /// Whether the one in the skills folder is on.
-    pub own: Option<bool>,
+    /// The one in the skills folder.
+    pub own: Option<Own>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Own {
+    On,
+    Off,
+    /// Why some of it is not loaded.
+    Broken(String),
 }
 
 impl Plugins {
@@ -61,7 +69,15 @@ impl Plugins {
             let scope = entry.get("scope")?.as_str()?;
             let is_on = entry.get("enabled")?.as_bool()?;
             if id == NEW_ID {
-                plugins.own = Some(is_on);
+                let errors = entry["errors"].as_array().into_iter().flatten();
+                let errors: Vec<String> = errors
+                    .map(|error| error.as_str().map_or(error.to_string(), str::to_string))
+                    .collect();
+                plugins.own = Some(match (errors.is_empty(), is_on) {
+                    (false, _) => Own::Broken(errors.join(", ")),
+                    (true, true) => Own::On,
+                    (true, false) => Own::Off,
+                });
             } else if !["project", "local"].contains(&scope) {
                 plugins.from_marketplaces.push(id.to_string());
             }
@@ -104,7 +120,15 @@ pub fn check_loads(claude: &dyn ClaudeCode, files: &PluginFiles) -> Result<(), S
     fs::create_dir_all(config_dir.join("skills")).map_err(failed)?;
     symlink(&plugin, config_dir.join("skills/atelier")).map_err(failed)?;
     match Listed::by(claude, Some(&config_dir)) {
-        Listed::Plugins(plugins) if plugins.own == Some(true) => Ok(()),
+        Listed::Plugins(Plugins {
+            own: Some(Own::On), ..
+        }) => Ok(()),
+        Listed::Plugins(Plugins {
+            own: Some(Own::Broken(why)),
+            ..
+        }) => Err(format!(
+            "Claude Code가 스킬 폴더의 플러그인을 온전히 로드하지 못합니다: {why}"
+        )),
         Listed::Plugins(_) => Err(
             "이 Claude Code는 스킬 폴더의 플러그인을 로드하지 않습니다. Claude Code를 업데이트하세요. 조직의 관리 설정이 막았을 수도 있습니다"
                 .to_string(),

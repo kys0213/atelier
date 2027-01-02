@@ -37,9 +37,11 @@ fn lines(tools: &Tools) -> Vec<Line> {
 
 pub const TITLE: &str = "에이전트 도구에 놓은 것";
 
-/// What `atelier status` tells.
-pub fn summary(tools: &Tools) -> String {
-    let is_unused = match tools.record() {
+/// What `atelier status` tells. `has_old_plugin` is `None` when it is unknown.
+pub fn summary(tools: &Tools, has_old_plugin: Option<bool>) -> String {
+    let record = tools.record();
+    let record = record.map(|record| record.filter(|record| !record.is_removed));
+    let is_unused = match record {
         Ok(None) => {
             let state = State::read(tools.layout, &Default::default());
             matches!(state.link, Link::None | Link::Other)
@@ -47,7 +49,14 @@ pub fn summary(tools: &Tools) -> String {
         Ok(Some(_)) | Err(_) => false,
     };
     if is_unused {
-        return format!("{TITLE}\n  claude-code: 놓지 않았습니다. 놓으려면: {INSTALL}\n");
+        let more = match has_old_plugin {
+            Some(false) => format!(". 놓으려면: {INSTALL}"),
+            Some(true) => {
+                ". 지금은 옛 플러그인을 계속 쓰세요. 옮기는 방법은 준비하고 있습니다".to_string()
+            }
+            None => String::new(),
+        };
+        return format!("{TITLE}\n  claude-code: 놓지 않았습니다{more}\n");
     }
     let lines = lines(tools);
     let skills = lines.iter().find(|line| line.name == SKILLS);

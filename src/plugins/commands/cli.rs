@@ -41,7 +41,8 @@ enum Commands {
     /// to do or unknown, 2: usage). 0 does not mean that the guard blocks:
     /// look for `claude-code/guard=ENFORCED`. It cannot see a hook turned off
     /// by the settings of a repository, by managed settings or by an argument
-    /// of `claude`
+    /// of `claude`. Nor can it see that Claude Code does not apply your
+    /// settings because of another wrong value in the same file
     Status(StatusArgs),
 }
 

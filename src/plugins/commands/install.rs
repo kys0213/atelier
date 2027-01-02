@@ -45,11 +45,13 @@ pub fn run(
         return Err(refuse(&wrong, output));
     }
 
-    let before = match &record {
+    let installed = record.as_ref().filter(|record| !record.is_removed);
+    let is_first = installed.is_none();
+    let before = match installed {
         Some(record) => record.items(),
         None => state.unchanged(),
     };
-    let asks = record.is_none()
+    let asks = is_first
         && options.mode == Mode::Ask
         && options.with.is_empty()
         && options.without.is_empty();
@@ -78,10 +80,10 @@ pub fn run(
         "Claude Code에 놓는 것: {}",
         render::chosen(&plan.items)
     ));
-    if record.is_none() && !before.is_empty() {
+    if is_first && !before.is_empty() {
         output.line(&format!("이미 쓰고 있어 이어받는 것: {}", names(&before)));
     }
-    let is_recorded = record.as_ref().map(Record::items) == Some(plan.items.clone());
+    let is_recorded = !is_first && record.as_ref().map(Record::items) == Some(plan.items.clone());
     let has_changes = plan.changes_something() || !is_recorded;
     approve(tools, &plan, has_changes, options.mode, ask, output)?;
     if options.mode == Mode::Unasked {
@@ -120,9 +122,8 @@ fn unready(tools: &Tools, state: &State) -> Vec<String> {
     match Listed::by(tools.claude, None) {
         Listed::Plugins(plugins) if !plugins.from_marketplaces.is_empty() => {
             wrong.push(format!(
-                "플러그인 {ids} 이 설치되어 있습니다. Claude Code는 이름이 같은 둘 가운데 그 플러그인만 로드합니다. 계속 쓰려면 이 명령을 실행하지 마세요. 바꾸려면 먼저 지우세요: claude plugin uninstall {id}",
-                ids = plugins.from_marketplaces.join(", "),
-                id = plugins.from_marketplaces[0],
+                "플러그인 {} 이 설치되어 있습니다. Claude Code는 이름이 같은 둘 가운데 그 플러그인만 로드합니다. 지금은 그 플러그인을 계속 쓰세요. 옮기는 방법은 준비하고 있습니다",
+                plugins.from_marketplaces.join(", "),
             ));
         }
         Listed::Plugins(_) => {}

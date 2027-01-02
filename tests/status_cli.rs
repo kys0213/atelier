@@ -61,6 +61,18 @@ fn an_old_plugin_is_reported_with_the_way_out_in_order() {
 }
 
 #[test]
+fn the_skills_are_offered_only_without_the_old_plugin() {
+    let install = "atelier plugins install";
+    report(&listing(json!([]))).stdout(contains(install));
+    for version in ["0.68.0", "0.68.3"] {
+        report(&listing(json!([plugin(version, "user")])))
+            .stdout(contains(install).not())
+            .stdout(contains("claude plugin uninstall").not())
+            .stdout(contains("옛 플러그인을 계속 쓰세요"));
+    }
+}
+
+#[test]
 fn each_project_folder_gets_its_own_update_command() {
     report(&listing(json!([
         plugin("0.68.0", "user"),

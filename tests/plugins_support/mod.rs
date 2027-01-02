@@ -30,6 +30,8 @@ pub struct FakeClaude {
     /// Plugins from a marketplace that the user installed.
     pub installed: Vec<&'static str>,
     pub is_own_off: bool,
+    /// Why the plugin in the skills folder is not loaded as a whole.
+    pub own_errors: Vec<&'static str>,
     /// Does not know plugins in the skills folder.
     pub is_old: bool,
     /// The settings of the user.
@@ -53,12 +55,16 @@ impl ClaudeCode for FakeClaude {
         let manifest = config_dir.join("skills/atelier/.claude-plugin/plugin.json");
         if let (Ok(manifest), false) = (fs::read_to_string(manifest), self.is_old) {
             let manifest: Value = serde_json::from_str(&manifest).unwrap();
-            plugins.push(json!({
+            let mut own = json!({
                 "id": format!("{}@skills-dir", manifest["name"].as_str().unwrap()),
                 "scope": "user",
                 "enabled": installed.is_empty() && !self.is_own_off,
                 "version": manifest["version"],
-            }));
+            });
+            if !self.own_errors.is_empty() {
+                own["errors"] = json!(self.own_errors);
+            }
+            plugins.push(own);
         }
         Ok(serde_json::to_vec(&plugins).unwrap())
     }

@@ -141,6 +141,8 @@ pub struct Plan {
     pub left: Vec<String>,
     /// What the user has to do.
     pub todo: Vec<String>,
+    /// Whether something is left that only the record tells from the user's.
+    pub keeps_record: bool,
 }
 
 impl Plan {
@@ -214,6 +216,18 @@ impl Planner<'_> {
             let [guard, teams] = wishes.map(|item| request.wish(item, self.record));
             self.settings(guard, teams, &mut draft);
         }
+        let mut keeps_record = false;
+        if *request == Request::Uninstall {
+            let unknown = &self.state.unknown_rules;
+            draft.todo.extend(unknown.iter().map(|path| {
+                format!(
+                    "{} 은 이 버전이 모르는 규칙이라 지우지 않습니다. 직접 지우거나, 설치한 버전의 atelier로 제거하세요",
+                    path.display()
+                )
+            }));
+            let has_teams = self.has_old_plugin && self.written().agent_teams;
+            keeps_record = has_teams || !unknown.is_empty();
+        }
         if !draft.refused.is_empty() {
             return Err(draft.refused);
         }
@@ -224,6 +238,7 @@ impl Planner<'_> {
             kept: draft.kept,
             left: draft.left,
             todo: draft.todo,
+            keeps_record,
         })
     }
 

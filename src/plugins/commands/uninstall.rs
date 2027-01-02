@@ -23,7 +23,7 @@ pub fn run(
     let state = State::read(tools.layout, &written.unwrap_or_default());
     let has_old_plugin = match Listed::by(tools.claude, None) {
         Listed::Plugins(plugins) => plugins.has_old(),
-        Listed::NoClaude(_) => false,
+        Listed::NoClaude(_) => state.names_old_plugin(),
         Listed::Failed(why) => return Err(refuse(&[why], output)),
     };
     let planner = Planner {
@@ -35,7 +35,8 @@ pub fn run(
     let plan = planner
         .plan(&Request::Uninstall)
         .map_err(|why| refuse(&why, output))?;
-    let has_changes = plan.changes_something() || record.is_some();
+    let is_installed = record.as_ref().is_some_and(|record| !record.is_removed);
+    let has_changes = plan.changes_something() || is_installed;
     approve(tools, &plan, has_changes, mode, ask, output)?;
 
     let has_todo = !plan.todo.is_empty();

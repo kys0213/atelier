@@ -17,6 +17,19 @@ pub enum OldPluginStatus {
     Unverified(UnverifiedReason),
 }
 
+impl OldPluginStatus {
+    /// `None` when it is unknown.
+    pub fn is_installed(&self) -> Option<bool> {
+        match self {
+            OldPluginStatus::NotInstalled => Some(false),
+            OldPluginStatus::UpToDate
+            | OldPluginStatus::Outdated(_)
+            | OldPluginStatus::Unverified(UnverifiedReason::UnreadableVersion(_)) => Some(true),
+            OldPluginStatus::Unverified(_) => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnverifiedReason {
     List(ListError),

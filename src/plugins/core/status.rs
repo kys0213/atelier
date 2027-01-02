@@ -1,7 +1,7 @@
 //! How the installation stands.
 
 use crate::git::core::guard_registration::UserGuards;
-use crate::plugins::core::claude::{ClaudeCode, Listed};
+use crate::plugins::core::claude::{ClaudeCode, Listed, Own};
 use crate::plugins::core::folder::{PlacedFolder, PluginFiles};
 use crate::plugins::core::item::{Item, Items};
 use crate::plugins::core::layout::Layout;
@@ -129,7 +129,7 @@ impl Inspection<'_> {
             let detail = format!("{}: {why}. 다시 놓으려면: {INSTALL}", link.display());
             (Status::Missing, detail)
         };
-        let is_recorded = self.record.is_some();
+        let is_recorded = self.record.is_some_and(|record| !record.is_removed);
         let folder = match &self.state.link {
             Link::None | Link::Other if !is_recorded => {
                 return (Status::NotInstalled, String::new())
@@ -155,8 +155,12 @@ impl Inspection<'_> {
             return (Status::Shadowed, detail);
         }
         match plugins.own {
-            Some(true) => {}
-            Some(false) => {
+            Some(Own::On) => {}
+            Some(Own::Broken(why)) => {
+                let detail = format!("{version}, Claude Code가 온전히 로드하지 못했습니다: {why}");
+                return (Status::Unknown, detail);
+            }
+            Some(Own::Off) => {
                 return (
                     Status::Disabled,
                     format!("{version}, Claude Code의 /plugin에서 껐습니다"),
@@ -269,7 +273,7 @@ impl Inspection<'_> {
         }
         (
             Status::Enforced,
-            "저장소 설정, 관리 설정, 실행 인자가 hook을 껐는지는 알 수 없습니다".to_string(),
+            "저장소 설정, 관리 설정, 실행 인자가 hook을 껐는지와, 개인 설정 파일의 다른 값이 틀려 Claude Code가 그 파일을 적용하지 않았는지는 알 수 없습니다".to_string(),
         )
     }
 

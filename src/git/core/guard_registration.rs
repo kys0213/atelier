@@ -374,7 +374,7 @@ fn written_hook(guard: &GuardHook) -> WrittenHook {
 /// A default branch in the settings of the user is a choice of the user: it
 /// leaves the other repositories without protection.
 fn is_own(guard: &GuardHook, written: &[WrittenHook]) -> bool {
-    let has_no_choice = is_untouched(guard) && guard.command.fixed_default_branch().is_none();
+    let has_no_choice = is_untouched(guard) && !guard.command.names_default_branch();
     has_no_choice || written.contains(&written_hook(guard))
 }
 

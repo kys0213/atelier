@@ -3,6 +3,7 @@ mod plugins_support;
 use atelier::plugins::core::item::Item;
 use atelier::status::core::claude_cli::ListError;
 use plugins_support::{assert_same, with, Act, Computer, EVERYTHING, OLD_PLUGIN, SKILLS_ONLY};
+use serde_json::json;
 use std::fs;
 use std::time::Duration;
 
@@ -115,6 +116,47 @@ fn skills_that_claude_code_does_not_load_are_told() {
 
     computer.claude.fails = Some(ListError::TimedOut(Duration::from_secs(5)));
     assert_eq!(computer.status_of("skills"), "UNKNOWN");
+}
+
+#[test]
+fn skills_that_claude_code_loads_with_errors_are_told() {
+    let mut computer = Computer::new();
+    computer.done(&EVERYTHING);
+    computer.claude.own_errors = vec!["Hook load failed", "Path not found"];
+    let ran = computer.status();
+    assert_eq!(ran.code, Some(1));
+    for error in &computer.claude.own_errors {
+        assert!(ran.text.contains(error), "{}", ran.text);
+    }
+    for item in ["skills", "style", "push-check"] {
+        assert_eq!(computer.status_of(item), "UNKNOWN", "{item}");
+    }
+}
+
+#[test]
+fn what_it_cannot_know_about_the_guard_is_told() {
+    let computer = Computer::new();
+    computer.done(&with(&[Item::Guard]));
+    let told = computer.status().text;
+    let line = told.lines().find(|line| line.contains("guard=ENFORCED"));
+    for limit in ["저장소 설정", "관리 설정", "실행 인자", "다른 값이 틀려"] {
+        assert!(line.unwrap().contains(limit), "{limit}: {told}");
+    }
+}
+
+#[test]
+fn a_guard_of_an_earlier_form_is_told_and_brought_up_to_date() {
+    let computer = Computer::new();
+    let guard = |matcher: &str, target: &str| {
+        let command = format!("atelier git guard {target}");
+        json!({ "matcher": matcher, "hooks": [{ "type": "command", "command": command }] })
+    };
+    let guards = [guard("Write|Edit", "write"), guard("Bash", "commit")];
+    let settings = json!({ "hooks": { "PreToolUse": guards } });
+    computer.write(SETTINGS, &settings.to_string());
+    assert_eq!(computer.status_of("guard"), "OUTDATED");
+    computer.done(&SKILLS_ONLY);
+    assert_eq!(computer.status_of("guard"), "ENFORCED");
 }
 
 #[test]
