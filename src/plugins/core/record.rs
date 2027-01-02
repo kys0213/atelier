@@ -1,0 +1,123 @@
+//! What was chosen and written for Claude Code, in `~/.atelier/install.json`.
+
+use crate::git::core::guard_registration::WrittenHook;
+use crate::plugins::core::item::{Item, Items};
+use crate::shared::store::{Document, StoreError, LOCK_WAIT};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+const AGENTS: &str = "agents";
+const CLAUDE_CODE: &str = "claude-code";
+
+/// Fields and items this version does not know are kept.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Record {
+    /// The folder with the settings that were changed.
+    pub config_dir: String,
+    items: Vec<String>,
+    #[serde(default)]
+    pub written: Written,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Written {
+    /// The name of the plugin folder that is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// The digest of the block in `CLAUDE.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<String>,
+    /// The digest of each policy rule.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rules: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guard: Vec<WrittenHook>,
+    /// Only when there was no value before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_teams: bool,
+    /// The files and items where the user had something else already.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub kept: BTreeSet<String>,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
+}
+
+impl Record {
+    pub fn new(config_dir: String) -> Self {
+        Record {
+            config_dir,
+            ..Record::default()
+        }
+    }
+
+    pub fn items(&self) -> Items {
+        let known = self.items.iter().filter_map(|name| Item::parse(name));
+        known.collect()
+    }
+
+    pub fn choose(&mut self, items: &Items) {
+        self.items.retain(|name| Item::parse(name).is_none());
+        let names = items.iter().map(|item| item.name().to_string());
+        self.items.extend(names);
+    }
+}
+
+impl Written {
+    /// Whether something of `item` outside of the plugin folder was written.
+    pub fn has(&self, item: Item) -> bool {
+        match item {
+            Item::Rules => self.block.is_some() || !self.rules.is_empty(),
+            Item::Guard => !self.guard.is_empty(),
+            Item::AgentTeams => self.agent_teams,
+            Item::Style | Item::PushCheck | Item::ModelCheck => false,
+        }
+    }
+}
+
+/// `None` when nothing was installed for Claude Code.
+pub fn read(document: &Document) -> Result<Option<Record>, String> {
+    let fields = document.read().map_err(|error| error.to_string())?;
+    let Some(agents) = fields.and_then(|mut fields| fields.shift_remove(AGENTS)) else {
+        return Ok(None);
+    };
+    let wrong = |why: String| format!("{}: `{AGENTS}` {why}", document.path().display());
+    let Value::Object(mut agents) = agents else {
+        return Err(wrong("가 객체가 아닙니다".to_string()));
+    };
+    let record = agents.shift_remove(CLAUDE_CODE).map(serde_json::from_value);
+    record
+        .transpose()
+        .map_err(|error| wrong(format!("의 `{CLAUDE_CODE}`를 읽을 수 없습니다 ({error})")))
+}
+
+/// Removes the record when it is `None`.
+pub fn save(document: &Document, record: Option<&Record>) -> Result<(), StoreError> {
+    let saved = document.update(LOCK_WAIT, |fields| {
+        let mut agents = match fields.shift_remove(AGENTS) {
+            None => Map::new(),
+            Some(Value::Object(agents)) => agents,
+            Some(_) => {
+                return Err(StoreError::FileChanged {
+                    path: document.path().to_path_buf(),
+                })
+            }
+        };
+        match record {
+            Some(record) => {
+                let record = serde_json::to_value(record).expect("a record is JSON");
+                agents.insert(CLAUDE_CODE.to_string(), record);
+            }
+            None => {
+                agents.shift_remove(CLAUDE_CODE);
+            }
+        }
+        if !agents.is_empty() {
+            fields.insert(AGENTS.to_string(), Value::Object(agents));
+        }
+        Ok(())
+    });
+    saved.map(|_| ())
+}

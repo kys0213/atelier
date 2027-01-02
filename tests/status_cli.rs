@@ -245,7 +245,7 @@ fn the_help_tells_what_status_shows_and_its_exit_codes() {
         let help = String::from_utf8(run.success().get_output().stdout.clone()).unwrap();
         help.split_whitespace().collect::<Vec<_>>().join(" ")
     };
-    let shows = "Show the CLI version, the automations in Orca, and whether an old atelier plugin can overwrite this CLI";
+    let shows = "Show the CLI version, the automations in Orca, what is installed for coding agents, and whether an old atelier plugin can overwrite this CLI";
     assert!(help(&["--help"]).contains(shows));
     let own = help(&["status", "--help"]);
     for part in [

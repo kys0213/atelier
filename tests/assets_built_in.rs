@@ -36,6 +36,7 @@ fn has_every_file_a_plugin_user_gets_as_it_is_in_the_repository() {
         ".claude-plugin/plugin.json",
         "commands",
         "hooks",
+        "install",
         "output-styles",
         "rules",
         "scripts",

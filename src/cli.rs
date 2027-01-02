@@ -8,7 +8,7 @@ use clap::Parser;
 #[command(
     name = "atelier",
     version,
-    about = "Unified development workflow CLI (ade, check, config, drift, code-style, git, session, orchestrator, status)"
+    about = "Unified development workflow CLI (ade, check, config, drift, code-style, git, session, orchestrator, plugins, status)"
 )]
 pub struct AtelierCli {
     #[command(subcommand)]
@@ -73,8 +73,15 @@ pub enum AtelierCommand {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Show the CLI version, the automations in Orca, and whether an old atelier
-    /// plugin can overwrite this CLI
+    /// Skills and rules for coding agents (install / update / uninstall / status)
+    #[command(disable_help_flag = true)]
+    Plugins {
+        /// Arguments forwarded verbatim to the plugins subsystem
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Show the CLI version, the automations in Orca, what is installed for
+    /// coding agents, and whether an old atelier plugin can overwrite this CLI
     #[command(disable_help_flag = true)]
     Status {
         /// Arguments forwarded verbatim to the status subsystem
@@ -118,6 +125,10 @@ pub fn run() -> i32 {
         AtelierCommand::Orchestrator { args } => {
             let argv = std::iter::once("orchestrator".to_string()).chain(args);
             crate::orchestrator::run_from(argv)
+        }
+        AtelierCommand::Plugins { args } => {
+            let argv = std::iter::once("plugins".to_string()).chain(args);
+            crate::plugins::run_from(argv)
         }
         AtelierCommand::Status { args } => {
             let argv = std::iter::once("status".to_string()).chain(args);

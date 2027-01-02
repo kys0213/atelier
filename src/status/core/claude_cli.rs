@@ -4,6 +4,7 @@ use crate::shared::executable::ResolvedCommand;
 use crate::status::core::process_group::{EndingSignalsBlocked, ProcessGroup};
 use std::fmt;
 use std::io::{ErrorKind, Read};
+use std::path::PathBuf;
 use std::process::{ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
@@ -74,11 +75,30 @@ pub trait PluginList {
 pub struct ClaudeCli {
     command: ResolvedCommand,
     timeout: Duration,
+    folder: Option<PathBuf>,
+    config_dir: Option<PathBuf>,
 }
 
 impl ClaudeCli {
     pub fn new(command: ResolvedCommand, timeout: Duration) -> Self {
-        Self { command, timeout }
+        Self {
+            command,
+            timeout,
+            folder: None,
+            config_dir: None,
+        }
+    }
+
+    /// The list also has the plugins of the project it is asked in.
+    pub fn in_folder(self, folder: PathBuf) -> Self {
+        Self {
+            folder: Some(folder),
+            ..self
+        }
+    }
+
+    pub fn with_config_dir(self, config_dir: Option<PathBuf>) -> Self {
+        Self { config_dir, ..self }
     }
 
     fn collect(&self, stdout: ChildStdout, deadline: Instant) -> Result<Vec<u8>, ListError> {
@@ -109,6 +129,12 @@ impl PluginList for ClaudeCli {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        if let Some(folder) = &self.folder {
+            command.current_dir(folder);
+        }
+        if let Some(config_dir) = &self.config_dir {
+            command.env("CLAUDE_CONFIG_DIR", config_dir);
+        }
         let stdout = group
             .start(&mut command)
             .map_err(|e| match e.kind() {

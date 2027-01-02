@@ -1,4 +1,5 @@
 use crate::ade::commands::place::{points_elsewhere, Place};
+use crate::plugins::commands as plugins;
 use crate::shared::clock::SystemClock;
 use crate::shared::executable::{resolve_command, LookupError};
 use crate::shared::panic::hide_panic_messages;
@@ -16,7 +17,7 @@ use std::path::PathBuf;
 #[command(
     name = "status",
     version,
-    about = "Show the CLI version, the automations in Orca, and whether an old atelier plugin can overwrite this CLI (read-only; exit 0: shown, also when something is left for you or could not be read, 1: the report could not be written, 2: usage)"
+    about = "Show the CLI version, the automations in Orca, what is installed for coding agents, and whether an old atelier plugin can overwrite this CLI (read-only; exit 0: shown, also when something is left for you or could not be read, 1: the report could not be written, 2: usage)"
 )]
 pub struct Cli {}
 
@@ -40,13 +41,30 @@ pub fn run(_cli: Cli) -> i32 {
         })),
     };
     let version = env!("CARGO_PKG_VERSION");
-    let report = format!("atelier {version}\n\n{}\n{}", in_orca(), render(&status));
+    let report = format!(
+        "atelier {version}\n\n{}\n{}\n{}",
+        in_orca(),
+        in_agents(),
+        render(&status)
+    );
     match std::io::stdout().write_all(report.as_bytes()) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("Error: cannot write the report: {e}");
             1
         }
+    }
+}
+
+fn in_agents() -> String {
+    let failed = |why: &str| format!("{}\n  실패: {why}\n", plugins::TITLE);
+    let home = match AtelierHome::new(std::env::var_os("HOME")) {
+        Ok(home) => home,
+        Err(error) => return failed(&error.to_string()),
+    };
+    match plugins::place::Place::new(&home) {
+        Ok(place) => place.with(plugins::status::summary),
+        Err(why) => failed(&why),
     }
 }
 

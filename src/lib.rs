@@ -7,6 +7,7 @@ pub mod config;
 pub mod drift;
 pub mod git;
 pub mod orchestrator;
+pub mod plugins;
 pub mod session;
 pub mod shared;
 pub mod sources;
