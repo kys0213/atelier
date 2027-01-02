@@ -1,7 +1,8 @@
-use crate::drift::commands::{read_source, scope_installed, DriftDeps};
+use crate::drift::commands::{require_source, scope_installed, DriftDeps};
 use crate::drift::core::artifact::back_up;
 use crate::drift::core::types::{
-    scan_markers, ArtifactContent, DriftPaths, SyncReport, SyncTarget, POLICY_RULES,
+    scan_markers, template_policy_rule_rel, ArtifactContent, DriftPaths, SyncReport, SyncTarget,
+    POLICY_RULES, TEMPLATE_CLAUDE_MD_REL,
 };
 
 pub fn run(
@@ -28,12 +29,12 @@ pub fn run(
                 .iter()
                 .map(|file| paths.user_rule_copy(file))
                 .collect();
-            let pairs: Vec<(String, String)> = POLICY_RULES
+            let names: Vec<&str> = POLICY_RULES
                 .iter()
-                .filter(|file| name.is_none_or(|n| n == **file))
-                .map(|file| (paths.user_rule_copy(file), paths.template_policy_rule(file)))
+                .copied()
+                .filter(|file| name.is_none_or(|n| n == *file))
                 .collect();
-            sync_verbatim_copies(deps, target, &pairs, scope_installed(deps, &scope))
+            sync_user_rules(deps, paths, &names, scope_installed(deps, &scope))
         }
     }
 }
@@ -50,10 +51,7 @@ fn read_target(deps: &DriftDeps, path: &str) -> Result<String, String> {
 }
 
 fn sync_claude_md(deps: &DriftDeps, paths: &DriftPaths) -> Result<SyncReport, String> {
-    let template_path = paths.template_claude_md();
-    if !deps.fs.exists(&template_path) {
-        return Err(format!("plugin source file not found: {template_path}"));
-    }
+    require_source(deps, paths, TEMPLATE_CLAUDE_MD_REL)?;
     let user_path = &paths.claude_md;
     if !deps.fs.exists(user_path) {
         return Err(format!(
@@ -100,7 +98,7 @@ fn sync_claude_md(deps: &DriftDeps, paths: &DriftPaths) -> Result<SyncReport, St
         ));
     }
 
-    let template = read_source(deps, &template_path)?;
+    let template = paths.source.read(deps.fs, TEMPLATE_CLAUDE_MD_REL)?;
     let stamp = deps.clock.backup_timestamp();
     let backup_path = back_up(deps.fs, user_path, &content, &stamp)?;
 
@@ -128,25 +126,25 @@ fn sync_claude_md(deps: &DriftDeps, paths: &DriftPaths) -> Result<SyncReport, St
     })
 }
 
-fn sync_verbatim_copies(
+fn sync_user_rules(
     deps: &DriftDeps,
-    target: SyncTarget,
-    pairs: &[(String, String)],
+    paths: &DriftPaths,
+    names: &[&str],
     install_missing: bool,
 ) -> Result<Vec<SyncReport>, String> {
     let mut jobs = Vec::new();
-    for (copy_path, template_path) in pairs {
-        if !deps.fs.exists(template_path) {
-            return Err(format!("plugin source file not found: {template_path}"));
-        }
-        let current = if deps.fs.exists(copy_path) {
-            Some(read_target(deps, copy_path)?)
+    for name in names {
+        let original = template_policy_rule_rel(name);
+        require_source(deps, paths, &original)?;
+        let copy_path = paths.user_rule_copy(name);
+        let current = if deps.fs.exists(&copy_path) {
+            Some(read_target(deps, &copy_path)?)
         } else if install_missing {
             None
         } else {
             return Err(format!("not installed: {copy_path} — run /atelier:setup"));
         };
-        let source = read_source(deps, template_path)?;
+        let source = paths.source.read(deps.fs, &original)?;
         jobs.push((copy_path, current, source));
     }
 
@@ -154,12 +152,12 @@ fn sync_verbatim_copies(
     let mut reports = Vec::new();
     for (copy_path, current, source) in jobs {
         let backup = current
-            .map(|current| back_up(deps.fs, copy_path, &current, &stamp))
+            .map(|current| back_up(deps.fs, &copy_path, &current, &stamp))
             .transpose()?;
-        deps.fs.write(copy_path, &source)?;
+        deps.fs.write(&copy_path, &source)?;
         reports.push(SyncReport {
-            target,
-            path: copy_path.clone(),
+            target: SyncTarget::UserRules,
+            path: copy_path,
             backup,
         });
     }

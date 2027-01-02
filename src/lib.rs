@@ -1,4 +1,5 @@
 pub mod ade;
+pub mod assets;
 pub mod check;
 pub mod cli;
 pub mod code_style;

@@ -7,6 +7,7 @@
 //! compiles this module separately into every test crate).
 #![allow(dead_code)]
 
+use atelier::assets::source::PluginSource;
 use atelier::drift::commands::DriftDeps;
 use atelier::drift::core::artifact::{ArtifactFs, BackupClock};
 use atelier::drift::core::types::{
@@ -49,7 +50,7 @@ pub fn block(body: &str) -> String {
 /// The standard argument set pointing at the fixture roots.
 pub fn paths() -> DriftPaths {
     DriftPaths {
-        plugin_root: PLUGIN_ROOT.to_string(),
+        source: PluginSource::Folder(PLUGIN_ROOT.to_string()),
         claude_md: USER_CLAUDE_MD.to_string(),
         user_rules_dir: USER_RULES_DIR.to_string(),
     }

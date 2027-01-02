@@ -3,6 +3,7 @@
 mod code_style_mocks;
 
 use assert_cmd::Command;
+use atelier::assets::source::PluginSource;
 use atelier::code_style::commands::{update, CodeStyleDeps};
 use atelier::code_style::core::types::{ApplyReport, CodeStylePaths, Selection};
 use atelier::drift::core::artifact::create_artifact_fs;
@@ -1823,7 +1824,7 @@ fn update_with_the_clock_still(sb: &Sandbox) -> Result<ApplyReport, String> {
             clock: &FixedClock,
         },
         &CodeStylePaths {
-            plugin_root: sb.at("plugin").to_str().unwrap().to_string(),
+            source: PluginSource::Folder(sb.at("plugin").to_str().unwrap().to_string()),
             project_dir: sb.at("project").to_str().unwrap().to_string(),
         },
         &Selection::default(),

@@ -7,6 +7,7 @@
 //! compiles this module separately into every test crate).
 #![allow(dead_code)]
 
+use atelier::assets::source::PluginSource;
 use atelier::code_style::commands::CodeStyleDeps;
 use atelier::code_style::core::obstacle::Obstacle;
 use atelier::code_style::core::rule_fs::{DirEntries, RuleTreeFs};
@@ -106,7 +107,7 @@ pub fn full_record(langs: &[&str], apps: &[&str]) -> String {
 
 pub fn paths() -> CodeStylePaths {
     CodeStylePaths {
-        plugin_root: PLUGIN_ROOT.to_string(),
+        source: PluginSource::Folder(PLUGIN_ROOT.to_string()),
         project_dir: PROJECT_DIR.to_string(),
     }
 }

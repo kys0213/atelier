@@ -1,6 +1,7 @@
 //! Errors exit 2, which Claude Code reads as "block" from a hook — safe only
 //! while drift commands are not registered as hooks.
 
+use crate::assets::source::PluginSource;
 use crate::drift::commands;
 use crate::drift::commands::DriftDeps;
 use crate::drift::core::artifact::{create_artifact_fs, create_backup_clock};
@@ -42,8 +43,9 @@ pub enum Commands {
 #[derive(Args)]
 pub struct PathArgs {
     /// Plugin root holding the source template and rules files
+    /// (default: the originals built into this binary)
     #[arg(long = "plugin-root")]
-    plugin_root: String,
+    plugin_root: Option<String>,
     /// User CLAUDE.md path (default: $HOME/.claude/CLAUDE.md)
     #[arg(long = "claude-md")]
     claude_md: Option<String>,
@@ -66,7 +68,7 @@ impl PathArgs {
             }
         }
         Ok(DriftPaths {
-            plugin_root: self.plugin_root,
+            source: PluginSource::from_flag(self.plugin_root),
             claude_md: home_based(self.claude_md, "--claude-md", ".claude/CLAUDE.md")?,
             user_rules_dir: home_based(
                 self.user_rules_dir,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate THIRD-PARTY-LICENSES.md from Cargo.lock and the pinned toolchain, or verify it with --check."""
+"""Generate THIRD-PARTY-LICENSES.md from Cargo.lock, the pinned toolchain and NOTICE.md, or verify it with --check."""
 import hashlib
 import html
 import json
@@ -160,6 +160,18 @@ def toolchain_components(version, licenses=ROOT / "LICENSES"):
         yield component, [(file, recorded_text(home / file, **recorded[file])) for file in sorted(recorded)]
 
 
+def built_in_works(root=ROOT):
+    """Read the works that the rules and skills in the binary come from."""
+    works = (root / "NOTICE.md").read_text(encoding="utf-8").split("\n## ")[1:]
+    for work in works:
+        title, _, body = work.partition("\n")
+        files = re.findall(r"`([^`]*(?:LICENSE-|LICENSES/)[^`]*\.txt)`", body)
+        if files:
+            yield title, body.strip("\n"), [(f, normalized((root / f).read_text(encoding="utf-8"))) for f in files]
+        elif "`THIRD-PARTY-LICENSES.md`" not in body:
+            sys.exit(f"NOTICE.md names no license file for {title}")
+
+
 def render():
     toolchain = pinned_toolchain()
     notices = toolchain_notices(toolchain)
@@ -224,6 +236,11 @@ def render():
         lines.append("| " + " | ".join(component[k] for k in ("name", "version", "license", "source", "binaries")) + " |")
         for file, text in texts:
             add(f"{component['name']} {component['version']} (`{file}`)", text)
+    lines += ["", "## Works in the rules and skills", "", "The binary holds the files under `assets/`."]
+    for title, body, texts in built_in_works():
+        lines += ["", f"### {title}", "", body]
+        for file, text in texts:
+            add(f"{title} (`{file}`)", text)
     for text, names in sorted(users.items(), key=lambda item: item[1]):
         lines += ["", "## " + ", ".join(names), "", "````text", text, "````"]
     return "\n".join(lines) + "\n"
@@ -233,7 +250,7 @@ def main():
     expected = render()
     if sys.argv[1:] == ["--check"]:
         if not OUTPUT.exists() or OUTPUT.read_text(encoding="utf-8") != expected:
-            sys.exit("THIRD-PARTY-LICENSES.md does not match Cargo.lock and the toolchain; run scripts/third-party-licenses.py")
+            sys.exit("THIRD-PARTY-LICENSES.md does not match Cargo.lock, the toolchain and NOTICE.md; run scripts/third-party-licenses.py")
         print("third-party licenses: ok")
     elif sys.argv[1:]:
         sys.exit("usage: third-party-licenses.py [--check]")

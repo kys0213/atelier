@@ -67,6 +67,11 @@ jobs:
         run: npm install -g @anthropic-ai/claude-code@2.1.318
       - run: claude plugin validate assets
       - run: claude plugin test assets
+      - name: Check the plugin built into the binary
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$toolchain" --profile minimal
+          PLUGIN_TEST_CLAUDE=$(command -v claude) cargo test --locked --test assets_built_in
 
   secrets:
     runs-on: ubuntu-latest

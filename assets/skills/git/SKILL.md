@@ -64,7 +64,7 @@ CLI 인자 형식·출력 계약·git 정책(커밋 형식·브랜치 명명·PR
 "커밋해줘 / push 해줘 / PR 만들어줘" 요청 시:
 
 1. **변경사항 확인**: `git status` + `git diff --stat`. 변경이 없으면 안내 후 종료.
-2. **안전 검사**: 현재 브랜치가 기본 브랜치(main/master)이면 경고하고 AskUserQuestion 으로 확인 — 거부 시 `git switch -c` 로 새 브랜치 생성을 제안. (PreToolUse guard 가 차단하기도 함.)
+2. **안전 검사**: 현재 브랜치가 기본 브랜치(main/master)이면 경고하고 사용자에게 물어 확인 (질문 도구가 있으면 그 도구로) — 거부 시 `git switch -c` 로 새 브랜치 생성을 제안. (PreToolUse guard 가 차단하기도 함.)
 3. **커밋 메시지 판단**: 사용자가 메시지를 주면 그대로, 없으면 변경 내용을 분석해 type/scope/description 을 결정. 브랜치명에서 Jira 티켓을 감지해 형식을 선택. 민감 파일(`.env`, `credentials*` 등)은 스테이징에서 제외.
 4. **PR pre-check (PR 요청 시)**: diff 스코프를 확정하기 **전에** 브랜치·머지 상태를 검증합니다. 아래 3가지 확인 없이 PR 스코프를 확정하지 않습니다.
    1. **base 와의 관계 확인**: `git fetch origin --prune` 후 `git log --oneline origin/<base>..HEAD` 로 base 에 없는 커밋만 스코프에 담기는지 확인
@@ -158,7 +158,7 @@ hook 차단 여부와 **별개로 에이전트 스스로 지키는 정책**입�
 
 보호 브랜치(기본 브랜치·`develop`·추가 지정 브랜치)에서 저장소 파일을 바꾸는 시도는 **즉시 차단**하고 브랜치 생성을 제안합니다. hook 우회는 브랜치와 무관하게 항상 차단합니다.
 
-| Hook | Matcher | 검사 대상 |
+| Hook | Matcher (Claude Code) | 검사 대상 |
 |------|---------|----------|
 | Write/Edit Guard | `Write\|Edit` | 파일 생성/수정 (Write 도구) |
 | Commit Guard | `Bash` | `git commit`, git 저장소 안 파일을 바꾸는 Bash 명령, hook 우회 |
@@ -170,7 +170,7 @@ Commit Guard(`guard commit`)가 보는 Bash 명령:
 - **내부를 확인할 수 없는 실행 (`--opaque-exec`, 기본 차단)**: 스크립트·인라인 코드를 실행하는 `node`/`python`/`ruby`/`perl`/`deno`/`bun`/`sh`, `./x`, `source`, `eval`, 파싱 불가 명령, 해석 안 되는 `$VAR` 대상. 같은 명령에서 앞서 리터럴 절대경로로 대입한 변수(`L=/tmp/x; mkdir -p $L`)는 명령 줄 전체가 단순한 형태(맨 앞의 대입 + 일반 명령)일 때만 펼쳐서 판정합니다. 조건부 대입·치환·반복문·`cd` 등이 섞이면 펼치지 않습니다 (허용 형태는 `references/cli-reference.md` §2).
 
 1. PreToolUse hook → `atelier git guard write` 또는 `atelier git guard commit` 실행
-2. hook 우회면 브랜치와 무관하게 exit 2 로 차단. 보호 브랜치에서 수정이 확정되면 exit 2 로 차단 → Claude가 `git switch -c`로 새 브랜치 생성 → 재시도 시 pass
+2. hook 우회면 브랜치와 무관하게 exit 2 로 차단. 보호 브랜치에서 수정이 확정되면 exit 2 로 차단 → 에이전트가 `git switch -c`로 새 브랜치 생성 → 재시도 시 pass
 3. 내부를 확인할 수 없는 실행도 기본으로 exit 2 로 차단합니다. 저장소 파일을 바꾸지 않는 조회면 인터프리터·스크립트 없이(`ls`·`cat`·`grep` 등) 다시 시도하고, 바꾼다면 `git switch -c`로 새 브랜치를 만든 뒤 재시도합니다. `--opaque-exec ask` 면 exit 0 + stdout JSON(`permissionDecision: "ask"`)으로 사용자 확인을 요청합니다.
 4. 각 대상은 **그 대상이 속한 저장소의 브랜치**로 판정합니다 (다른 저장소·worktree 는 그 저장소의 브랜치 기준). Write 도구도 같은 규칙입니다. 같은 명령 줄에서 `git switch -c <b>`·`git switch <b>`·`git checkout -b <b>` 뒤에 `&&` 로 이어진 명령은 `<b>` 기준으로 판정하고, `;`·`||`·줄바꿈 뒤나 이름을 알 수 없는 브랜치(`git checkout main`·`git switch -`)로 다시 전환한 뒤는 원래 브랜치 기준입니다.
 5. git 을 실행하지 못하거나 git 이 저장소를 읽지 못하면 차단합니다 (소유자가 다른 폴더, 깨진 git 설정 등). 메시지의 복구 방법은 사용자에게 부탁하고, `safe.directory` 를 스스로 등록하지 않습니다. git 저장소가 아닌 폴더는 통과합니다
@@ -192,7 +192,7 @@ hook 의 등록·비활성화·재설정은 통합 setup 의 hook 관리 모드�
 | `references/conflict-resolution.md` | rebase 충돌의 ours/theirs 반전 gotcha·파일별 분할정복 정책 (mechanical git 은 모델이 직접) | "충돌 해결해줘" / rebase 중 |
 
 > hook·guard·구조화 read(reviews) 만 `atelier git` CLI 로 위임하고, 커밋·브랜치·PR 은 정책을 적용해 plain git/gh 로 실행합니다. references 는 **판단·정책**이 필요한 부분을 담습니다.
-> 여러 변경의 머지 조정(순서·worktree 통합)이 필요하면 `orchestrator` skill 로 위임합니다.
+> 여러 변경의 머지 조정(순서·worktree 통합)이 필요하면 `orchestrator` skill 로 위임합니다. 그 skill 이 설치돼 있지 않으면 의존 순서대로 하나씩 직접 머지합니다.
 
 ---
 

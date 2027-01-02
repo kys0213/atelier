@@ -67,7 +67,7 @@ Andrej Karpathy 는 LLM 출력을 이해하기 쉽게 만드는 형식을 네 �
 
 ## 골격
 
-템플릿 `${CLAUDE_PLUGIN_ROOT}/skills/communicate/assets/report-template.html` 을 복사해서 채운다.
+스킬 폴더(`SKILL.md` 가 있는 폴더)의 템플릿 `assets/report-template.html` 을 복사해서 채운다.
 
 Karpathy 가 제안한 대로 **ASD-STE100 을 빌려 쓴다.** 문장은 전면 수준이다 (`writing-standards.md §문장`). 구조도 STE100 이 나누는 descriptive writing, procedural writing, safety instructions 를 따른다. 섹션마다 이 셋 중 하나만 담는다. 아래 표는 이 셋을 차례로 `설명`, `절차`, `안전 지시` 로 적는다.
 
@@ -88,7 +88,7 @@ Karpathy 가 제안한 대로 **ASD-STE100 을 빌려 쓴다.** 문장은 전면
 
 ### 변화형 골격
 
-**바뀌는 것을 다루는 보고서**는 2·3·5·6번 자리를 아래로 바꿔 쓴다. 설계 검토, 장애 원인 분석과 재발 방지, 개선 제안, 마이그레이션 계획이 여기에 든다. 템플릿은 `${CLAUDE_PLUGIN_ROOT}/skills/communicate/assets/report-template-change.html` 이다.
+**바뀌는 것을 다루는 보고서**는 2·3·5·6번 자리를 아래로 바꿔 쓴다. 설계 검토, 장애 원인 분석과 재발 방지, 개선 제안, 마이그레이션 계획이 여기에 든다. 템플릿은 스킬 폴더의 `assets/report-template-change.html` 이다.
 
 고르는 기준: 결론을 "지금은 A 인데 B 로 바꾼다(바꾸자)"로 쓸 수 있고, 지금 구조에서 깨지는 지점을 셀 수 있으면 변화형이다. 바뀌는 것이 없는 조사 결과, 진행 보고, 인수인계, 결정 전의 선택지 비교는 기본 골격을 쓴다.
 
@@ -226,10 +226,10 @@ classDef added fill:#dafbe1,stroke:#1a7f37,stroke-width:2px,color:#1f2328
 
 ## 렌더링 검증 (전달 전 필수)
 
-다이어그램은 실제로 그려져야 전달된다. 파일을 쓴 쪽이 전달 전에 실행한다.
+다이어그램은 실제로 그려져야 전달된다. 파일을 쓴 쪽이 전달 전에 실행한다. 이 문서의 명령에서 `<스킬 폴더>` 는 `SKILL.md` 가 있는 폴더의 절대 경로로 바꾼다.
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/report/render-report.mjs" reports/2026-10-20-payment-retry.html
+node "<스킬 폴더>/scripts/render-report.mjs" reports/2026-10-20-payment-retry.html
 ```
 
 스크립트는 같은 입력에 같은 결과를 낸다.
@@ -262,7 +262,7 @@ Mermaid 버전은 템플릿 로더에 `mermaid@11.17.2` 로 고정돼 있다. �
 검증이 끝났는지는 파일 상태로 정한다. 검증을 통과한 파일만 다이어그램이 SVG 로 구워지고 로더가 지워진다. 그래서 브라우저가 없는 쪽(위임을 맡긴 쪽, 도구 없는 환경)도 파일만으로 판정할 수 있다.
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/report/render-report.mjs" --check reports/2026-10-20-payment-retry.html 2>&1 | tail -1
+node "<스킬 폴더>/scripts/render-report.mjs" --check reports/2026-10-20-payment-retry.html 2>&1 | tail -1
 ```
 
 `--check` 는 브라우저를 띄우지 않고 파일을 바꾸지 않는다. 종료 코드는 위 표와 같다.
@@ -294,7 +294,7 @@ grep -o '<figure class="diagram"><svg' <파일> | wc -l
 - **커밋**: 사용자가 요청할 때만 한다.
 - **채팅 보고**: 파일 경로, 결론 2~3줄, 검증 명령의 마지막 출력 한 줄(§파일만 보고 판정)만 쓴다. 레포트 내용을 채팅에 다시 옮기지 않는다. 레포트의 용어 사전에 있는 용어도 채팅에서 다시 풀지 않는다 — 같은 정보는 한 자리에 한 번만.
 - **외부 게시**(위키 업로드·슬랙 첨부): `SKILL.md §외부 전송 2단계` 를 따른다. 로컬 파일을 만드는 것은 전송이 아니다.
-- **위임**: sub-agent 에 맡길 때는 템플릿 경로(기본 또는 변화형), 저장 경로, 검증 명령을 prompt 에 함께 넣고, 검증 명령의 마지막 출력 한 줄을 보고받는다. 받은 쪽은 전달 전에 `--check` 로 파일 상태를 다시 본다.
+- **위임**: sub-agent 에 맡길 때는 템플릿 경로(기본 또는 변화형)와 검증 명령은 스킬 폴더를 절대 경로로 바꿔 저장 경로와 함께 prompt 에 넣고, 검증 명령의 마지막 출력 한 줄을 보고받는다. 받은 쪽은 전달 전에 `--check` 로 파일 상태를 다시 본다.
 
 ---
 

@@ -3202,7 +3202,10 @@ fn output_of_several_lines_keeps_its_lines() {
     assert_eq!(code, Some(0));
     assert_eq!(shown.lines().count(), 5, "{shown}");
 
-    let usage = atelier().args(["code-style", "check"]).output().unwrap();
+    let usage = atelier()
+        .args(["code-style", "check", "--unknown"])
+        .output()
+        .unwrap();
     assert_eq!(usage.status.code(), Some(2));
     let usage = String::from_utf8(usage.stderr).unwrap();
     assert!(usage.contains("\n\nUsage: code-style check "), "{usage}");

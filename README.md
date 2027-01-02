@@ -175,7 +175,7 @@ cargo build --release --locked
 |---|---|
 | `src/`, `tests/` | CLI 와 그 테스트 |
 | `install.sh` | CLI 를 설치, 업데이트, 되돌리는 스크립트 |
-| `assets/` | 코딩 에이전트가 읽는 산출물: 스킬, 커맨드, hook, 규칙, 템플릿, output style 과 그 테스트. 설명은 [`assets/README.md`](assets/README.md) |
+| `assets/` | 코딩 에이전트가 읽는 산출물: 스킬, 커맨드, hook, 규칙, 템플릿, output style 과 그 테스트. 테스트와 README 를 뺀 나머지는 빌드할 때 바이너리에 들어가요. 설명은 [`assets/README.md`](assets/README.md) |
 | `spec/` | 제품의 정책 |
 | `plans/` | 작성 시점의 설계 기록 |
 | `release-notes/` | 버전마다 사용자에게 알릴 내용. 릴리즈 본문의 앞부분이 돼요 |
@@ -185,7 +185,7 @@ cargo build --release --locked
 
 PR 을 올리기 전에 실행해요. CI 도 같은 검사를 하고, 이력의 비밀 값도 검사해요.
 
-`install.sh` 를 BusyBox 로도 시험하려면 Linux 에서 `INSTALL_TEST_BUSYBOX=$(command -v busybox) cargo test --locked --test install_sh` 를 실행해요.
+`install.sh` 를 BusyBox 로도 시험하려면 Linux 에서 `INSTALL_TEST_BUSYBOX=$(command -v busybox) cargo test --locked --test install_sh` 를 실행해요. 바이너리에 든 산출물을 Claude Code 가 플러그인으로 받아들이는지 보려면 `PLUGIN_TEST_CLAUDE=$(command -v claude) cargo test --locked --test assets_built_in` 을 실행해요.
 
 ```bash
 cargo fmt --check
@@ -275,4 +275,4 @@ git fetch origin && git merge origin/main && git push origin HEAD
 
 ## 라이선스
 
-[MIT](LICENSE). 다른 저작물에서 가져온 내용은 [NOTICE.md](NOTICE.md), 바이너리에 드는 Rust 의존성, 표준 라이브러리, musl 은 [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md) 에 있어요.
+[MIT](LICENSE). 다른 저작물에서 가져온 내용은 [NOTICE.md](NOTICE.md), 바이너리에 드는 것(Rust 의존성, 표준 라이브러리, musl, 규칙과 스킬의 원작)의 고지는 [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md) 에 있어요.

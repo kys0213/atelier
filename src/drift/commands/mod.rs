@@ -3,18 +3,21 @@ pub mod cli;
 pub mod sync;
 
 use crate::drift::core::artifact::{ArtifactFs, BackupClock};
-use crate::drift::core::types::ArtifactContent;
+use crate::drift::core::types::DriftPaths;
 
 pub struct DriftDeps<'a> {
     pub fs: &'a dyn ArtifactFs,
     pub clock: &'a dyn BackupClock,
 }
 
-fn read_source(deps: &DriftDeps, path: &str) -> Result<String, String> {
-    match deps.fs.read(path)? {
-        ArtifactContent::Utf8(content) => Ok(content),
-        ArtifactContent::NonUtf8 => Err(format!("plugin source file is not valid UTF-8: {path}")),
+fn require_source(deps: &DriftDeps, paths: &DriftPaths, rel: &str) -> Result<(), String> {
+    if paths.source.has_file(deps.fs, rel) {
+        return Ok(());
     }
+    Err(format!(
+        "plugin source file not found: {}",
+        paths.source.locate(rel)
+    ))
 }
 
 fn scope_installed(deps: &DriftDeps, copies: &[String]) -> bool {

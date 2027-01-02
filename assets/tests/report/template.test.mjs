@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { describe, test } from 'node:test'
 import vm from 'node:vm'
 
-import { bakeDiagrams, inspectReport } from '../../scripts/report/bake.mjs'
+import { bakeDiagrams, inspectReport } from '../../skills/communicate/scripts/bake.mjs'
 
 const read = (name) => readFileSync(new URL(`../../skills/communicate/assets/${name}`, import.meta.url), 'utf8')
 const TEMPLATES = {

@@ -48,7 +48,7 @@ Epic 2 ([#766](https://github.com/kys0213/kys-claude-plugin/issues/766))에서 c
 `output-styles/communicate.md` 가 `force-for-plugin` 으로 플러그인 활성화 시 자동 적용되어,
 매 턴의 채팅 응답을 communicate 스킬의 기준선(결론 먼저 · 해요체 단문 · 개조식 · 군더더기 제거 · 표준 용어와 용어 사전)으로 정제합니다.
 대화 밖 독자용 산출물(슬랙 공유·PR 본문·문서)은 여전히 `/atelier:communicate` skill 이 담당합니다.
-보고서(분석·조사·진행 보고)는 표·Mermaid 다이어그램 위주에 섹션을 탭으로 넘겨 보는 반응형 단일 파일 HTML 레포트로 만듭니다. 설계 검토·장애 분석처럼 바뀌는 것을 다루는 보고서는 "지금 → 바뀐 뒤 → 남는 위험" 변화형 골격(`report-template-change.html`)을 씁니다. 다이어그램은 SVG 로 구워 넣습니다 (`scripts/report/render-report.mjs` 로 렌더링·탭·가로 넘침 검증, `--check` 로 브라우저 없이 파일 상태만 판정).
+보고서(분석·조사·진행 보고)는 표·Mermaid 다이어그램 위주에 섹션을 탭으로 넘겨 보는 반응형 단일 파일 HTML 레포트로 만듭니다. 설계 검토·장애 분석처럼 바뀌는 것을 다루는 보고서는 "지금 → 바뀐 뒤 → 남는 위험" 변화형 골격(`report-template-change.html`)을 씁니다. 다이어그램은 SVG 로 구워 넣습니다 (`skills/communicate/scripts/render-report.mjs` 로 렌더링·탭·가로 넘침 검증, `--check` 로 브라우저 없이 파일 상태만 판정).
 
 capability 슬래시(commit-and-pr, prioritize-issues, hook-config, scaffold-conventions 등)는
 모두 위 관심사 진입점으로 흡수되었습니다 — 슬래시 없이 자연어로 요청해도 해당 skill 이 자동 트리거됩니다.
@@ -95,9 +95,9 @@ atelier status                            # Orca 자동화의 상태와, 새 CLI
 `check` 는 CLAUDE.md `[coding-style]` 블록과 `~/.claude/rules/atelier/` 룰 복사본을 플러그인 원본과
 비교해 `<check>=<STATUS>` 라인으로 보고하고 (exit 0 무드리프트 / 1 드리프트 / 2 오류),
 `sync --target <claude-md|user-rules>` 는 백업(`<file>.bak-<timestamp>`) 후 해당 산출물만
-원본으로 갱신합니다 — 신규 설치는 setup 담당이고, sync 는 이미 설치한 정책 룰에 새 버전이 추가한 파일만 채웁니다. drift 가 다루는 룰은 user scope 에만 설치합니다.
+원본으로 갱신합니다. 원본은 `--plugin-root` 의 폴더이고, 생략하면 바이너리에 든 것입니다 — 신규 설치는 setup 담당이고, sync 는 이미 설치한 정책 룰에 새 버전이 추가한 파일만 채웁니다. drift 가 다루는 룰은 user scope 에만 설치합니다.
 
-`code-style` 은 `/atelier:code-style`·`/atelier:update` 명세가 호출합니다. 룰 원본은 세 층 — `rules/code-style/base/`(언어 무관),
+`code-style` 은 `/atelier:code-style`·`/atelier:update` 명세가 호출합니다. 원본을 찾는 곳은 `drift` 와 같습니다. 룰 원본은 세 층 — `rules/code-style/base/`(언어 무관),
 `lang/<언어>/`(`--lang`), `app/<성격>/`(`--app`, 예: cli·library) — 이고, 프로젝트 `.claude/rules/atelier/code-style/` 아래에
 나란히(`base/`, `<언어>/`, `<성격>/`) 그대로 복사합니다. 같은 `<name>=<STATUS>` 형식과 exit 규칙으로 점검합니다
 (원본에서 없어진 룰은 `ORPHANED`, 프로젝트가 지운 룰은 `EXCLUDED`. 설치된 언어가 없으면 `code-style=NOT_INSTALLED` 한 줄과 exit 2). 설치된 언어·앱 성격과 건넨 룰은 `installed.json` 에 기록하고,

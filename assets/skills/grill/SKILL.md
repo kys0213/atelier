@@ -1,6 +1,6 @@
 ---
 name: grill
-description: Use this before creative work — creating features, building components, adding functionality, or modifying behavior — and whenever a request is ambiguous. Syncs intent with the user, asking one question at a time only where the decision is the user's to make (the approval points in CLAUDE.md); generates a design from scratch when none exists, and checks a plan only for open decisions and proven defects. 트리거 - 새 기능, 설계해줘, 만들어줘, 이거 어떻게 할까, 계획 검토, 심문, grill me.
+description: Use this before creative work — creating features, building components, adding functionality, or modifying behavior — and whenever a request is ambiguous. Syncs intent with the user, asking one question at a time only where the decision is the user's to make (the approval points in CLAUDE.md or AGENTS.md); generates a design from scratch when none exists, and checks a plan only for open decisions and proven defects. 트리거 - 새 기능, 설계해줘, 만들어줘, 이거 어떻게 할까, 계획 검토, 심문, grill me.
 version: 1.0.0
 ---
 
@@ -20,7 +20,7 @@ version: 1.0.0
 
 - **질문은 한 번에 하나씩만** 하라. 여러 질문으로 압도하지 않는다.
 - 질문이 코드베이스 탐색으로 답해질 수 있다면, 묻지 말고 코드베이스를 탐색하라.
-- 가능하면 객관식을 선호한다 (AskUserQuestion) — 답하기 쉬운 형태가 동기화를 빠르게 한다.
+- 가능하면 객관식을 선호한다 (질문 도구가 있으면 그 도구로) — 답하기 쉬운 형태가 동기화를 빠르게 한다.
 - 해석이 갈리는 곳과 암묵적 trade-off 를 드러내는 데 집중한다. 동의가 아니라 이해가 목표다.
 - 유연하게: 답이 새 가지를 열면 그 가지로 내려간다. 정해진 체크리스트를 강제하지 않고 대상의 형태에 맞춰 움직인다.
 
@@ -80,7 +80,7 @@ version: 1.0.0
 
 모든 가지가 해소되어 미결·의문 목록이 비면(§미결·의문 해소 게이트) 합의된 결정 목록을 요약한다 — 마지막 줄은 `미결: 없음`이거나, 사용자가 보류한 항목의 목록이다. 그다음 필요에 따라:
 
-- **코드 변경**: 필요하면 Plan Mode 로 *어떻게* 바꿀지 구현 계획을 세우고, 실행은 `orchestrator` 의 작은 작업 기준을 넘으면 `orchestrator` 로 넘겨 작업자에게 맡긴다. 넘지 않으면 직접 해도 된다. 합의된 결정 목록과 구현 계획을 **프로젝트 루트의 `plans/YYYY-MM-DD-<slug>.md` 로 저장하고 커밋한다**. Plan Mode 의 plan 파일은 repo 밖(`~/.claude/plans/`)에 생기므로 그대로 두면 기록이 남지 않는다 — 승인된 내용을 이 경로로 옮기는 것까지가 핸드오프다. plan 헤더의 승인 출처는 사실대로 적는다 — 사용자가 답한 승인 지점이 있었으면 `grill 합의`, 없었으면 `없음`이다. `없음` 인 plan 은 승인 근거가 아니어서 orchestrator 가 자기 규칙으로 승인이나 면제를 정한다. 합의가 있었으면 합의된 결정 목록이 orchestrator 의 **설계 승인 마커** 입력이 되고, 저장한 plan 경로가 마커의 근거 경로가 된다 — orchestrator 는 마커나 면제 판정 없이 구현 에이전트를 dispatch 하지 않는다. 보류된 미결이 남아 있으면 자율 구현으로 넘기지 않는다 — 넘겨도 orchestrator 가 구현 전에 hard stop 한다.
+- **코드 변경**: 필요하면 Plan Mode 로 *어떻게* 바꿀지 구현 계획을 세우고, 실행은 `orchestrator` 의 작은 작업 기준을 넘으면 `orchestrator` 로 넘겨 작업자에게 맡긴다. 넘지 않거나 `orchestrator` 가 설치돼 있지 않으면 직접 해도 된다. 합의된 결정 목록과 구현 계획을 **프로젝트 루트의 `plans/YYYY-MM-DD-<slug>.md` 로 저장하고 커밋한다**. Plan Mode 의 plan 파일은 repo 밖(Claude Code 는 `~/.claude/plans/`)에 생기므로 그대로 두면 기록이 남지 않는다 — 승인된 내용을 이 경로로 옮기는 것까지가 핸드오프다. plan 헤더의 승인 출처는 사실대로 적는다 — 사용자가 답한 승인 지점이 있었으면 `grill 합의`, 없었으면 `없음`이다. `없음` 인 plan 은 승인 근거가 아니어서 orchestrator 가 자기 규칙으로 승인이나 면제를 정한다. 합의가 있었으면 합의된 결정 목록이 orchestrator 의 **설계 승인 마커** 입력이 되고, 저장한 plan 경로가 마커의 근거 경로가 된다 — orchestrator 는 마커나 면제 판정 없이 구현 에이전트를 dispatch 하지 않는다. 보류된 미결이 남아 있으면 자율 구현으로 넘기지 않는다 — 넘겨도 orchestrator 가 구현 전에 hard stop 한다.
 - **장기 스펙 문서**: `spec-write` 로 정해진 구조(DESIGN/concerns/flows)에 맞춰 형식화한다. 미결이 없으면 미결 섹션은 `없음`으로, 보류된 미결이 있으면 그 항목만 미결 사항 섹션에 격리해 넘긴다.
 
 ## 책임 경계
