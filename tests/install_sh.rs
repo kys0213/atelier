@@ -623,12 +623,18 @@ fn record_installed_skills(s: &Sandbox, record: &str) {
     fs::write(folder.join("install.json"), record).unwrap();
 }
 
+const RESTORE_PLUGIN: &str = "plugins uninstall --agent claude-code --restore-plugin\n";
+
 /// Something is left of an installation that was removed.
 const WITH_A_REST: &str =
     "{\n  \"schema\": 1,\n  \"agents\": {\n    \"claude-code\": {\n      \"removed\": true\n    }\n  }\n}\n";
 
 const WITH_SKILLS: &str =
     "{\n  \"schema\": 1,\n  \"agents\": {\n    \"claude-code\": {\n      \"written\": {\n        \"folder\": \"1.1.0-1\"\n      }\n    }\n  }\n}\n";
+
+/// The skills replaced the old plugin.
+const WITH_MOVED_SKILLS: &str =
+    "{\n  \"schema\": 1,\n  \"agents\": {\n    \"claude-code\": {\n      \"written\": {\n        \"folder\": \"1.1.0-1\"\n      },\n      \"moved\": {\n        \"version\": \"0.68.3\"\n      }\n    }\n  }\n}\n";
 
 /// Stopped while it replaced the old plugin, after an earlier removal.
 const WHILE_MOVING: &str =
@@ -676,10 +682,13 @@ fn a_version_without_skills_is_not_installed_over_them() {
     in_each_shell(|s| {
         s.install_existing("1.1.0");
         s.publish("1.0.0");
-        for record in [WITH_SKILLS, WHILE_MOVING] {
+        for (record, command) in [
+            (WITH_SKILLS, "plugins uninstall --agent claude-code\n"),
+            (WITH_MOVED_SKILLS, RESTORE_PLUGIN),
+            (WHILE_MOVING, RESTORE_PLUGIN),
+        ] {
             record_installed_skills(s, record);
-            let out = s.fails(&["1.0.0"]);
-            out.reports("plugins uninstall --agent claude-code");
+            s.fails(&["1.0.0"]).reports(command);
             assert_eq!(s.installed(), "atelier 1.1.0\n");
         }
 
