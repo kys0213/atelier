@@ -242,9 +242,23 @@ impl<'w> Workspace<'w> {
         } else {
             ": the rule then counts as new, and install brings it in".to_string()
         };
-        let link = self.deps.fs.link_target(&copy);
-        let problem = obstacle.for_rules(&copy, link.as_deref(), &once_gone);
+        let problem = if obstacle.is_missing_file() && self.leads_out_to_another_name(&copy)? {
+            obstacle.for_misnamed_rule(file, &once_gone)
+        } else {
+            let link = self.deps.fs.link_target(&copy);
+            obstacle.for_rules(&copy, link.as_deref(), &once_gone)
+        };
         Err(format!("cannot read the rule {rule}: {problem}"))
+    }
+
+    fn leads_out_to_another_name(&self, copy: &str) -> Result<bool, String> {
+        let real = self.deps.fs.written_path(copy)?;
+        Ok(real.file_name() != Path::new(copy).file_name() && self.is_outside(&real)?)
+    }
+
+    fn is_outside(&self, real: &Path) -> Result<bool, String> {
+        let project = self.deps.fs.real_path(&self.paths.project_dir)?;
+        Ok(!real.starts_with(project))
     }
 
     fn folder_outside(&self, group: &Group) -> Result<Option<PathBuf>, String> {
@@ -423,7 +437,7 @@ impl<'w> Workspace<'w> {
                 Err(e) => (format!("that cannot be followed ({e})"), "fix it"),
                 Ok(real) => {
                     let shown = real.to_string_lossy();
-                    let wrong = if real.starts_with(fs.real_path(&self.paths.project_dir)?) {
+                    let wrong = if !self.is_outside(&real)? {
                         continue;
                     } else if real.file_name() != Some(name) {
                         format!("is not named {}", name.to_string_lossy())

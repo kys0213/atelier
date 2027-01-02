@@ -1119,6 +1119,69 @@ fn a_rule_linked_to_a_file_with_another_name_stops_before_any_change() {
 }
 
 #[test]
+fn putting_a_missing_file_back_is_advised_only_when_its_name_can_stay() {
+    type Prepare = fn(&Sandbox) -> PathBuf;
+    let cases: [(&str, Prepare, bool); 5] = [
+        ("outside", |sb| sb.at("outside/errors.md"), true),
+        (
+            "outside, another name",
+            |sb| sb.at("outside/notes.md"),
+            false,
+        ),
+        (
+            "outside, another name behind a link",
+            |sb| {
+                link(Path::new("notes.md"), &sb.at("outside/errors.md"));
+                sb.at("outside/errors.md")
+            },
+            false,
+        ),
+        (
+            "in the project, another name",
+            |sb| sb.at("project/notes.md"),
+            true,
+        ),
+        (
+            "outside, the name behind a link with another name",
+            |sb| {
+                link(Path::new("errors.md"), &sb.at("outside/notes.md"));
+                sb.at("outside/notes.md")
+            },
+            true,
+        ),
+    ];
+    for (case, prepare, can_go_back) in cases {
+        let sb = with_work_to_do();
+        let target = prepare(&sb);
+        replace_with_link(&sb.installed("go/errors.md"), &target);
+
+        for args in WRITING {
+            let output = sb.run(args);
+
+            let stderr = text(&output.stderr);
+            assert_eq!(output.status.code(), Some(2), "{case}, {args}: {stderr}");
+            let advice = if can_go_back {
+                " is missing. Put the file back there or fix the link, then re-run. Or remove the link: "
+            } else {
+                " is missing. Point it to a file named errors.md to fix the link, then re-run. Or remove the link: "
+            };
+            assert!(stderr.contains(advice), "{case}, {args}: {stderr}");
+        }
+
+        if can_go_back {
+            std::fs::write(&target, "mine\n").unwrap();
+        } else {
+            write(&sb.at("elsewhere/errors.md"), "mine\n");
+            replace_with_link(&sb.installed("go/errors.md"), &sb.at("elsewhere/errors.md"));
+        }
+        for args in WRITING {
+            let output = sb.run(args);
+            assert_eq!(output.status.code(), Some(0), "{case}, {args}: {output:?}");
+        }
+    }
+}
+
+#[test]
 fn a_wrong_link_is_named_on_one_line_when_its_target_has_a_line_break() {
     let sb = with_work_to_do();
     write(&sb.at("outside/a\nb.md"), "mine\n");
