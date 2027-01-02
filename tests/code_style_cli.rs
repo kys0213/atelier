@@ -2560,6 +2560,22 @@ fn a_language_with_every_rule_deleted_and_no_record_is_not_installed() {
 }
 
 #[test]
+fn a_language_without_rules_is_not_the_last_one_to_take_out() {
+    use Folder::{Absent, BackupOnly, Empty, Installed};
+    for (state, lang) in [
+        ([BackupOnly, Absent, Installed, Absent], "go"),
+        ([Absent, Absent, Empty, Installed], "cli"),
+    ] {
+        let fx = project_with(state, false);
+        let before = tree(fx.tmp.path());
+
+        fx.cmd("uninstall", &[lang]).assert().code(2);
+
+        assert_eq!(tree(fx.tmp.path()), before, "{lang}");
+    }
+}
+
+#[test]
 fn rules_of_your_own_in_a_folder_without_shipped_rules_are_left_alone() {
     for group in ["go", "cli"] {
         let fx = Fixture::new();

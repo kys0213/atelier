@@ -310,6 +310,35 @@ fn what_the_error_says_leaves_out_only_what_was_named() {
 }
 
 #[test]
+fn the_error_offers_an_app_recorded_as_a_language_as_an_app() {
+    for apps in [&[][..], &["cli"]] {
+        for (args, install) in [
+            ("uninstall --lang go", "install --lang rust --app cli"),
+            ("uninstall --app cli", "install --lang go --lang rust"),
+        ] {
+            let sb = Sandbox::new();
+            let record = sb.installed("installed.json");
+            let json = std::fs::read_to_string(&record).unwrap();
+            let mut json: serde_json::Value = serde_json::from_str(&json).unwrap();
+            json["langs"] = serde_json::json!(["cli", "go", "rust"]);
+            json["apps"] = serde_json::json!(apps);
+            write(&record, &json.to_string());
+            sb.swap_for_link(&sb.at("project/.claude"), &sb.at("outside"));
+
+            let stopped = sb.run(args);
+
+            let case = format!("{apps:?}, {args}: {stopped:?}");
+            assert_eq!(stopped.status.code(), Some(2), "{case}");
+            assert_eq!(
+                install_of_the_rest(&stopped.stderr),
+                Some(install),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_error_offers_to_install_only_what_the_plugin_has() {
     for (gone, args, install) in [
         (
@@ -1177,40 +1206,39 @@ fn a_kept_rule_is_one_line_when_its_real_path_has_a_line_break() {
 fn a_kept_rule_the_plugin_has_is_not_offered_for_deletion() {
     let note =
         "outside the project, so not removed — the plugin has this rule too, so do not delete it";
-    for (group, file) in [("cli", "output.md"), ("base", "comments.md")] {
-        let sb = Sandbox::new();
-        let record = sb.installed("installed.json");
-        let json = std::fs::read_to_string(&record).unwrap();
-        let mut json: serde_json::Value = serde_json::from_str(&json).unwrap();
-        json["langs"].as_array_mut().unwrap().push(group.into());
-        write(&record, &json.to_string());
-        sb.swap_for_link(&sb.installed(group), &sb.at("outside/shared"));
-        write(&sb.at("outside/shared/errors.md"), "# another rule\n");
-        let before = rules(&sb.at("outside"));
-        let shipped = sb.installed(group).join(file);
-        let own = sb.installed(group).join("errors.md");
-        let own_note = advice(&sb.installed(group), "errors.md");
+    let (group, file) = ("base", "comments.md");
+    let sb = Sandbox::new();
+    let record = sb.installed("installed.json");
+    let json = std::fs::read_to_string(&record).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    json["langs"].as_array_mut().unwrap().push(group.into());
+    write(&record, &json.to_string());
+    sb.swap_for_link(&sb.installed(group), &sb.at("outside/shared"));
+    write(&sb.at("outside/shared/errors.md"), "# another rule\n");
+    let before = rules(&sb.at("outside"));
+    let shipped = sb.installed(group).join(file);
+    let own = sb.installed(group).join("errors.md");
+    let own_note = advice(&sb.installed(group), "errors.md");
 
-        for _ in 0..2 {
-            let (code, stdout) = sb.check();
-            assert_eq!(code, Some(1), "{group}: {stdout}");
-            for (file, path, note) in [(file, &shipped, note), ("errors.md", &own, &own_note)] {
-                let line = format!(
-                    "code-style/{group}/{file}=ORPHANED ({} — {note})\n",
-                    path.display()
-                );
-                assert!(stdout.contains(&line), "{group}: {stdout}");
-            }
-
-            let output = sb.run("update");
-            assert_eq!(output.status.code(), Some(0), "{group}: {output:?}");
-            let stdout = text(&output.stdout);
-            for (path, note) in [(&shipped, note), (&own, &own_note)] {
-                let line = format!("kept: {} ({note})\n", path.display());
-                assert!(stdout.contains(&line), "{group}: {stdout}");
-            }
-            assert_eq!(rules(&sb.at("outside")), before, "{group}");
+    for _ in 0..2 {
+        let (code, stdout) = sb.check();
+        assert_eq!(code, Some(1), "{group}: {stdout}");
+        for (file, path, note) in [(file, &shipped, note), ("errors.md", &own, &own_note)] {
+            let line = format!(
+                "code-style/{group}/{file}=ORPHANED ({} — {note})\n",
+                path.display()
+            );
+            assert!(stdout.contains(&line), "{group}: {stdout}");
         }
+
+        let output = sb.run("update");
+        assert_eq!(output.status.code(), Some(0), "{group}: {output:?}");
+        let stdout = text(&output.stdout);
+        for (path, note) in [(&shipped, note), (&own, &own_note)] {
+            let line = format!("kept: {} ({note})\n", path.display());
+            assert!(stdout.contains(&line), "{group}: {stdout}");
+        }
+        assert_eq!(rules(&sb.at("outside")), before, "{group}");
     }
 }
 
