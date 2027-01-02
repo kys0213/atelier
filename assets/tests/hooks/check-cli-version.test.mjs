@@ -52,7 +52,9 @@ function checkVersion(path, timeout) {
     env: { HOME: home, PATH: path },
     input: '{}',
   })
-  return { code: run.error ? run.error.code : run.status, stdout: run.stdout, stderr: run.stderr }
+  const endedBeforeInput = run.error?.code === 'EPIPE' && run.status !== null
+  const code = run.error && !endedBeforeInput ? run.error.code : run.status
+  return { code, stdout: run.stdout, stderr: run.stderr }
 }
 
 describe('check-cli-version.sh of an older plugin', () => {
