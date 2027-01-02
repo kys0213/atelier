@@ -897,10 +897,8 @@ fn an_install_without_a_record_is_still_read_from_its_folders() {
         .stdout(predicate::str::contains("code-style/base/comments.md=NEW"));
     fx.cmd("uninstall", &["go"]).assert().success();
     assert!(!Path::new(&fx.copy("go", "go-naming.md")).exists());
-    fx.cmd("check", &[])
-        .assert()
-        .code(1)
-        .stdout(predicate::str::contains("NEW"));
+    let checked = fx.cmd("check", &[]).output().unwrap();
+    assert!(status_line_says_not_installed(&checked), "{checked:?}");
 }
 
 const LOSS: &str = "Without the old record, rules you left out on purpose come back.";
@@ -2451,6 +2449,7 @@ const CALLS_ON_ANY_STATE: &[Call] = &[
     ("uninstall", &["--app", "cli"]),
     ("uninstall", &["--app", "cli", "--app", "library"]),
     ("uninstall", &["--lang", "go", "--app", "cli"]),
+    ("uninstall", &["--lang", "cli"]),
 ];
 
 fn every_state() -> impl Iterator<Item = [Folder; 4]> {
@@ -2461,16 +2460,10 @@ fn has_no_rules(folder: Folder) -> bool {
     matches!(folder, Folder::Empty | Folder::BackupOnly)
 }
 
-fn has_a_folder_without_rules_that_counts_as_a_language(state: &[Folder; 4]) -> bool {
-    state.iter().any(|folder| has_no_rules(*folder))
-}
-
 #[test]
-fn a_lost_record_changes_nothing_when_every_rule_is_there() {
+fn a_lost_record_changes_nothing_when_no_rule_was_left_out() {
     let mut wrong = Vec::new();
-    for state in
-        every_state().filter(|state| !has_a_folder_without_rules_that_counts_as_a_language(state))
-    {
+    for state in every_state() {
         for (sub, args) in CALLS_ON_ANY_STATE {
             let expected = outcome(&project_with(state, true), sub, args);
             let found = outcome(&project_with(state, false), sub, args);
@@ -2481,7 +2474,12 @@ fn a_lost_record_changes_nothing_when_every_rule_is_there() {
             }
         }
     }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(
+        wrong.is_empty(),
+        "{} differ\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }
 
 #[test]
@@ -2507,6 +2505,491 @@ fn no_command_puts_the_rules_of_an_app_in_its_folder_without_rules() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn update_brings_nothing_back_once_every_language_is_taken_out() {
+    for (langs, apps) in [
+        (&["go"][..], &[][..]),
+        (&["go", "rust"], &[]),
+        (&["go"], &["--app", "cli"]),
+    ] {
+        let fx = Fixture::new();
+        fx.cmd("install", langs).args(apps).assert().success();
+        fx.cmd("uninstall", langs).assert().success();
+        let before = tree(fx.tmp.path());
+
+        let checked = fx.cmd("check", &[]).output().unwrap();
+        assert!(
+            status_line_says_not_installed(&checked),
+            "{langs:?} {apps:?}: {checked:?}"
+        );
+        fx.cmd("update", &[]).assert().code(2);
+        assert_eq!(tree(fx.tmp.path()), before, "{langs:?} {apps:?}");
+    }
+}
+
+#[test]
+fn a_folder_the_plugin_does_not_know_counts_only_with_a_rule_in_it() {
+    for file in [None, Some("old.md.bak-1"), Some("notes.txt")] {
+        let fx = Fixture::new();
+        fx.cmd("install", &["go"]).assert().success();
+        std::fs::create_dir(fx.at(&format!("{INSTALL_DIR}/common"))).unwrap();
+        if let Some(file) = file {
+            write(&fx.copy("common", file), "old\n");
+        }
+        fx.cmd("uninstall", &["go"]).assert().success();
+        let before = tree(fx.tmp.path());
+
+        let checked = fx.cmd("check", &[]).output().unwrap();
+        assert!(status_line_says_not_installed(&checked), "{checked:?}");
+        fx.cmd("update", &[]).assert().code(2);
+        assert_eq!(tree(fx.tmp.path()), before, "{file:?}");
+    }
+}
+
+#[test]
+fn a_language_with_every_rule_deleted_and_no_record_is_not_installed() {
+    let fx = without_a_record();
+    for file in ["go-errors.md", "go-naming.md"] {
+        std::fs::remove_file(fx.copy("go", file)).unwrap();
+    }
+
+    let checked = fx.cmd("check", &[]).output().unwrap();
+    assert!(status_line_says_not_installed(&checked), "{checked:?}");
+}
+
+#[test]
+fn a_language_without_rules_is_not_the_last_one_to_take_out() {
+    use Folder::{Absent, BackupOnly, Empty, Installed};
+    for (state, lang) in [
+        ([BackupOnly, Absent, Installed, Absent], "go"),
+        ([Absent, Absent, Empty, Installed], "cli"),
+    ] {
+        let fx = project_with(state, false);
+        let before = tree(fx.tmp.path());
+
+        fx.cmd("uninstall", &[lang]).assert().code(2);
+
+        assert_eq!(tree(fx.tmp.path()), before, "{lang}");
+    }
+}
+
+#[test]
+fn taking_out_a_language_keeps_what_an_unreadable_rule_of_an_unknown_one_needs() {
+    for state in ["a broken link", "a folder"] {
+        let fx = Fixture::new();
+        fx.cmd("install", &["go"])
+            .args(["--app", "cli"])
+            .assert()
+            .success();
+        std::fs::remove_file(record_of(&fx)).unwrap();
+        let unreadable = fx.copy("common", "old.md");
+        if state == "a folder" {
+            std::fs::create_dir_all(&unreadable).unwrap();
+        } else {
+            link("gone.md", &unreadable);
+        }
+
+        fx.cmd("uninstall", &["go"]).assert().success();
+
+        assert!(!Path::new(&fx.copy("go", "go-errors.md")).exists());
+        for (group, file) in [("cli", "cli-output.md"), ("base", "comments.md")] {
+            assert!(
+                Path::new(&fx.copy(group, file)).is_file(),
+                "{state}: {file}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_folder_that_permissions_hide_counts_without_a_record() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for group in ["go", "cli", "common"] {
+        for mode in [0o000, 0o300, 0o400] {
+            let fx = Fixture::new();
+            fx.cmd("install", &["go", "rust"])
+                .args(["--app", "cli"])
+                .assert()
+                .success();
+            std::fs::remove_file(record_of(&fx)).unwrap();
+            write(&fx.copy("common", "old.md"), "old\n");
+            let folder = fx.at(&format!("{INSTALL_DIR}/{group}"));
+            let usual = std::fs::metadata(&folder).unwrap().permissions();
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+            let is_root = std::fs::read_dir(&folder).is_ok()
+                && std::fs::metadata(folder.clone() + "/.").is_ok();
+
+            let all = fx.cmd("check", &[]).output().unwrap();
+            let rust = fx.cmd("check", &["rust"]).output().unwrap();
+
+            std::fs::set_permissions(&folder, usual).unwrap();
+            if is_root {
+                eprintln!("skipped: permissions do not stop root");
+                return;
+            }
+            let case = format!("{group} {mode:o}");
+            let stderr = String::from_utf8(all.stderr).unwrap();
+            assert_eq!(all.status.code(), Some(2), "{case}: {stderr}");
+            assert!(
+                stderr.contains(&format!("cannot read the rules of {group}: ")),
+                "{case}: {stderr}"
+            );
+            assert_eq!(rust.status.code(), Some(0), "{case}: {rust:?}");
+        }
+    }
+}
+
+/// No record, the rules of an app and base, and no rule of the plugin in the
+/// folder of `group`. Gives the app rule that is there.
+fn beside_an_app(group: &str) -> (Fixture, String) {
+    use Folder::{Absent, Installed};
+    let (state, app, file) = if group == "cli" {
+        (
+            [Absent, Absent, Absent, Installed],
+            "library",
+            "library-api.md",
+        )
+    } else {
+        ([Absent, Absent, Installed, Absent], "cli", "cli-output.md")
+    };
+    let fx = project_with(state, false);
+    let app_rule = fx.copy(app, file);
+    (fx, app_rule)
+}
+
+#[test]
+fn rules_of_your_own_without_a_record_are_orphaned_and_taken_out_alone() {
+    for group in ["go", "cli", "common"] {
+        let (fx, app_rule) = beside_an_app(group);
+        let mine = fx.copy(group, "mine.md");
+        write(&mine, "mine\n");
+
+        fx.cmd("check", &[])
+            .assert()
+            .code(1)
+            .stdout(predicate::str::contains(format!(
+                "{group}/mine.md=ORPHANED"
+            )));
+        fx.cmd("uninstall", &[group]).assert().success();
+
+        assert!(!Path::new(&mine).exists(), "{group}");
+        let folder = Path::new(&mine).parent().unwrap();
+        let left: Vec<String> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+            .collect();
+        assert_eq!(left, ["mine\n"], "{group}");
+        assert!(Path::new(&app_rule).is_file(), "{group}");
+        assert!(Path::new(&fx.copy("base", "comments.md")).is_file());
+    }
+}
+
+#[test]
+fn rules_of_your_own_without_a_record_are_checked_beside_a_language() {
+    for group in ["go", "cli", "common"] {
+        let fx = Fixture::new();
+        fx.cmd("install", &["rust"]).assert().success();
+        std::fs::remove_file(record_of(&fx)).unwrap();
+        write(&fx.copy(group, "mine.md"), "mine\n");
+
+        fx.cmd("check", &[])
+            .assert()
+            .code(1)
+            .stdout(predicate::str::contains(format!(
+                "{group}/mine.md=ORPHANED"
+            )));
+    }
+}
+
+#[test]
+fn a_linked_folder_without_shipped_rules_is_only_unlinked_without_a_record() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for group in ["go", "cli", "common"] {
+        for target in ["outside/shared", "project/shared"] {
+            for (file, mode) in [
+                (None, 0o755),
+                (Some("go-errors.md.bak-1"), 0o755),
+                (Some("mine.md"), 0o755),
+                (Some("mine.md"), 0o400),
+            ] {
+                if group == "cli" && mode == 0o400 {
+                    continue;
+                }
+                let (fx, app_rule) = beside_an_app(group);
+                let real = fx.at(target);
+                std::fs::create_dir_all(&real).unwrap();
+                if let Some(file) = file {
+                    write(&format!("{real}/{file}"), "shared\n");
+                }
+                let folder = fx.at(&format!("{INSTALL_DIR}/{group}"));
+                link(&real, &folder);
+                let before = tree(Path::new(&real));
+                let set_mode = |mode| {
+                    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(mode)).unwrap();
+                };
+
+                set_mode(mode);
+                let output = fx.cmd("uninstall", &[group]).output().unwrap();
+                set_mode(0o755);
+
+                let case = format!("{group} {target} {file:?} {mode:o}: {output:?}");
+                assert_eq!(output.status.code(), Some(0), "{case}");
+                assert!(std::fs::symlink_metadata(&folder).is_err(), "{case}");
+                assert_eq!(tree(Path::new(&real)), before, "{case}");
+                assert!(Path::new(&app_rule).is_file(), "{case}");
+                assert!(Path::new(&fx.copy("base", "comments.md")).is_file());
+            }
+        }
+    }
+}
+
+fn with_an_app_recorded_as_a_language(apps: &[&str]) -> Fixture {
+    let fx = Fixture::new();
+    write(
+        &fx.source("cli", "cli-structure.md"),
+        "# cli/cli-structure.md\n",
+    );
+    fx.cmd("install", &["go", "rust"])
+        .args(["--app", "cli"])
+        .assert()
+        .success();
+    let mut record = record_in(&fx);
+    record["langs"] = serde_json::json!(["cli", "go", "rust"]);
+    record["apps"] = serde_json::json!(apps);
+    record["pinned"] = serde_json::json!({"z": 1});
+    write(&record_of(&fx), &record.to_string());
+    fx
+}
+
+fn record_in(fx: &Fixture) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(record_of(fx)).unwrap()).unwrap()
+}
+
+#[test]
+fn an_app_recorded_as_a_language_keeps_its_rules_and_check_only_reads() {
+    for apps in [&[][..], &["cli"]] {
+        let fx = with_an_app_recorded_as_a_language(apps);
+        let before = tree(fx.tmp.path());
+        fx.cmd("check", &[])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("cli/cli-output.md=OK"))
+            .stdout(predicate::str::contains("cli/cli-structure.md=OK"));
+        assert_eq!(tree(fx.tmp.path()), before, "{apps:?}");
+
+        fx.cmd("install", &["go"])
+            .args(["--app", "cli"])
+            .assert()
+            .success();
+        fx.cmd("update", &[]).assert().success();
+        for file in ["cli-output.md", "cli-structure.md"] {
+            assert!(
+                Path::new(&fx.copy("cli", file)).is_file(),
+                "{apps:?} {file}"
+            );
+        }
+        fx.cmd("check", &[]).assert().success();
+    }
+}
+
+#[test]
+fn every_command_that_writes_the_record_moves_an_app_out_of_the_languages() {
+    for apps in [&[][..], &["cli"]] {
+        for (sub, args, langs) in [
+            ("install", &["--lang", "go"][..], &["go", "rust"][..]),
+            ("update", &[], &["go", "rust"]),
+            ("update", &["--lang", "go"], &["go", "rust"]),
+            ("restore", &["--rule", "base/comments.md"], &["go", "rust"]),
+            ("uninstall", &["--lang", "rust"], &["go"]),
+        ] {
+            let case = format!("{apps:?} {sub} {args:?}");
+            let fx = with_an_app_recorded_as_a_language(apps);
+            fx.cmd(sub, &[]).args(args).assert().success();
+
+            let record = record_in(&fx);
+            assert_eq!(record["langs"], serde_json::json!(langs), "{case}");
+            assert_eq!(record["apps"], serde_json::json!(["cli"]), "{case}");
+            assert_eq!(record["pinned"], serde_json::json!({"z": 1}), "{case}");
+            assert!(record["rules"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("cli/cli-structure.md")));
+            assert!(
+                Path::new(&fx.copy("cli", "cli-output.md")).is_file(),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_app_recorded_as_a_language_is_taken_out_as_an_app() {
+    for apps in [&[][..], &["cli"]] {
+        let fx = with_an_app_recorded_as_a_language(apps);
+        fx.cmd("uninstall", &["cli"]).assert().code(2);
+        fx.cmd("uninstall", &[])
+            .args(["--app", "cli"])
+            .assert()
+            .success();
+        assert!(!Path::new(&fx.copy("cli", "cli-output.md")).exists());
+        let record = record_in(&fx);
+        assert_eq!(record["langs"], serde_json::json!(["go", "rust"]));
+        assert_eq!(record["apps"], serde_json::json!([]));
+
+        let fx = with_an_app_recorded_as_a_language(apps);
+        fx.cmd("uninstall", &["go", "rust"]).assert().success();
+        assert!(!Path::new(&record_of(&fx)).exists(), "{apps:?}");
+        assert!(!Path::new(&fx.copy("base", "comments.md")).exists());
+    }
+}
+
+#[test]
+fn rules_left_out_of_an_app_recorded_as_a_language_stay_out() {
+    for apps in [&[][..], &["cli"]] {
+        for left_out in [
+            &["cli-structure.md"][..],
+            &["cli-output.md", "cli-structure.md"],
+        ] {
+            let fx = with_an_app_recorded_as_a_language(apps);
+            for file in left_out {
+                std::fs::remove_file(fx.copy("cli", file)).unwrap();
+            }
+            for _ in 0..2 {
+                let mut checked = fx.cmd("check", &[]).assert().success();
+                for file in left_out {
+                    checked =
+                        checked.stdout(predicate::str::contains(format!("cli/{file}=EXCLUDED")));
+                }
+                fx.cmd("update", &[]).assert().success();
+                for file in left_out {
+                    assert!(
+                        !Path::new(&fx.copy("cli", file)).exists(),
+                        "{apps:?} {file}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// `rust` and `library` installed, and a record that names `langs` as the only
+/// groups and has no rule of `cli`.
+fn with_only_the_name_of_cli(langs: &[&str]) -> Fixture {
+    let fx = Fixture::new();
+    fx.cmd("install", &["rust"])
+        .args(["--app", "library"])
+        .assert()
+        .success();
+    let mut record = record_in(&fx);
+    record["langs"] = serde_json::json!(langs);
+    record["apps"] = serde_json::json!([]);
+    write(&record_of(&fx), &record.to_string());
+    fx
+}
+
+fn assert_the_rest_is_there(fx: &Fixture, case: &str) {
+    for (group, file) in [
+        ("rust", "rust-naming.md"),
+        ("library", "library-api.md"),
+        ("base", "comments.md"),
+    ] {
+        assert!(Path::new(&fx.copy(group, file)).is_file(), "{case}: {file}");
+    }
+}
+
+#[test]
+fn rules_of_your_own_under_the_name_of_an_app_recorded_as_a_language_are_orphaned() {
+    for langs in [&["cli", "library", "rust"][..], &["cli", "library"]] {
+        let fx = with_only_the_name_of_cli(langs);
+        let mine = fx.copy("cli", "mine.md");
+        write(&mine, "mine\n");
+
+        fx.cmd("check", &[])
+            .assert()
+            .code(1)
+            .stdout(predicate::str::contains("cli/mine.md=ORPHANED"))
+            .stdout(predicate::str::contains("library/library-api.md=OK"));
+        fx.cmd("uninstall", &["cli"]).assert().success();
+
+        assert!(!Path::new(&mine).exists(), "{langs:?}");
+        assert_the_rest_is_there(&fx, &format!("{langs:?}"));
+        assert_eq!(record_in(&fx)["apps"], serde_json::json!(["library"]));
+    }
+}
+
+#[test]
+fn a_linked_folder_under_the_name_of_an_app_recorded_as_a_language_is_only_unlinked() {
+    for langs in [&["cli", "library", "rust"][..], &["cli", "library"]] {
+        for file in [None, Some("cli-output.md.bak-1"), Some("mine.md")] {
+            let fx = with_only_the_name_of_cli(langs);
+            let real = fx.at("outside/shared");
+            std::fs::create_dir_all(&real).unwrap();
+            if let Some(file) = file {
+                write(&format!("{real}/{file}"), "shared\n");
+            }
+            let folder = fx.at(&format!("{INSTALL_DIR}/cli"));
+            link(&real, &folder);
+            let before = tree(Path::new(&real));
+
+            fx.cmd("uninstall", &["cli"]).assert().success();
+
+            let case = format!("{langs:?} {file:?}");
+            assert!(std::fs::symlink_metadata(&folder).is_err(), "{case}");
+            assert_eq!(tree(Path::new(&real)), before, "{case}");
+            assert_the_rest_is_there(&fx, &case);
+        }
+    }
+}
+
+#[test]
+fn installing_an_app_takes_its_name_out_of_the_languages() {
+    for has_record in [true, false] {
+        let fx = with_only_the_name_of_cli(&["cli", "library", "rust"]);
+        write(&fx.copy("cli", "mine.md"), "mine\n");
+        if !has_record {
+            std::fs::remove_file(record_of(&fx)).unwrap();
+        }
+
+        fx.cmd("install", &["rust"])
+            .args(["--app", "cli"])
+            .assert()
+            .success();
+
+        let record = record_in(&fx);
+        assert_eq!(record["langs"], serde_json::json!(["rust"]));
+        assert_eq!(record["apps"], serde_json::json!(["cli", "library"]));
+    }
+}
+
+#[test]
+fn an_app_with_only_its_name_left_among_the_languages_is_not_installed() {
+    let fx = with_an_app_recorded_as_a_language(&[]);
+    for file in ["cli-output.md", "cli-structure.md"] {
+        std::fs::remove_file(fx.copy("cli", file)).unwrap();
+    }
+    let mut record = record_in(&fx);
+    record["rules"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|rule| !rule.as_str().unwrap().starts_with("cli/"));
+    write(&record_of(&fx), &record.to_string());
+
+    fx.cmd("check", &[])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("/cli/").not());
+    fx.cmd("uninstall", &[])
+        .args(["--app", "cli"])
+        .assert()
+        .code(2);
+    fx.cmd("update", &[]).assert().success();
+    assert!(!Path::new(&fx.copy("cli", "cli-output.md")).exists());
+    let record = record_in(&fx);
+    assert_eq!(record["langs"], serde_json::json!(["go", "rust"]));
+    assert_eq!(record["apps"], serde_json::json!([]));
+    assert_eq!(record["pinned"], serde_json::json!({"z": 1}));
 }
 
 #[test]

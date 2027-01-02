@@ -63,6 +63,7 @@ struct Workspace<'w> {
     langs: BTreeSet<String>,
     apps: BTreeSet<String>,
     installed: BTreeSet<Group>,
+    stored_record: Option<InstallRecord>,
     record: Option<InstallRecord>,
 }
 
@@ -80,20 +81,14 @@ impl<'w> Workspace<'w> {
                 "{name} is both a language and an app in the plugin sources"
             ));
         }
-        let record = load_record(deps, paths)?;
+        let stored_record = load_record(deps, paths)?;
+        let record = stored_record
+            .clone()
+            .map(|record| with_apps_out_of_the_langs(deps, paths, record, &apps))
+            .transpose()?;
         let installed = match &record {
             Some(record) => record.groups().into_iter().collect(),
-            None => subdirs(deps, &paths.install_root())?
-                .into_iter()
-                .filter(|dir| dir != Group::Base.name())
-                .map(|dir| {
-                    let app = Group::App(dir.clone());
-                    let is_app = apps.contains(&dir)
-                        && !rule_files(deps, &paths.source_dir(&app))?
-                            .is_disjoint(&entry_names(deps, &paths.install_dir(&app))?);
-                    Ok(if is_app { app } else { Group::Lang(dir) })
-                })
-                .collect::<Result<_, String>>()?,
+            None => installed_by_its_rules(deps, paths, &apps)?,
         };
         Ok(Workspace {
             deps,
@@ -101,6 +96,7 @@ impl<'w> Workspace<'w> {
             langs,
             apps,
             installed,
+            stored_record,
             record,
         })
     }
@@ -506,7 +502,7 @@ impl<'w> Workspace<'w> {
     }
 
     fn save_record(&self, record: &InstallRecord) -> Result<(), String> {
-        if self.record.as_ref() == Some(record) {
+        if self.stored_record.as_ref() == Some(record) {
             return Ok(());
         }
         self.deps
@@ -585,6 +581,86 @@ fn load_record(
     InstallRecord::parse(&content)
         .map(Some)
         .map_err(|e| format!("{path}: {e}"))
+}
+
+fn with_apps_out_of_the_langs(
+    deps: &CodeStyleDeps,
+    paths: &CodeStylePaths,
+    mut record: InstallRecord,
+    apps: &BTreeSet<String>,
+) -> Result<InstallRecord, String> {
+    let misplaced: Vec<String> = record.langs().intersection(apps).cloned().collect();
+    for name in misplaced {
+        let app = Group::App(name.clone());
+        if record.has_rules(&app) || may_have_a_shipped_rule(deps, paths, &app)? {
+            record.add(&app);
+        } else if record.apps().contains(&name)
+            || !counts_as_a_language(deps, &paths.install_dir(&app))?
+        {
+            record.drop_lang(&name);
+        }
+    }
+    Ok(record)
+}
+
+fn installed_by_its_rules(
+    deps: &CodeStyleDeps,
+    paths: &CodeStylePaths,
+    apps: &BTreeSet<String>,
+) -> Result<BTreeSet<Group>, String> {
+    let mut installed = BTreeSet::new();
+    for name in subdirs(deps, &paths.install_root())? {
+        if name == Group::Base.name() {
+            continue;
+        }
+        let app = Group::App(name.clone());
+        let lang = Group::Lang(name.clone());
+        if apps.contains(&name) && may_have_a_shipped_rule(deps, paths, &app)? {
+            installed.insert(app);
+        } else if counts_as_a_language(deps, &paths.install_dir(&lang))? {
+            installed.insert(lang);
+        }
+    }
+    Ok(installed)
+}
+
+fn counts_as_a_language(deps: &CodeStyleDeps, folder: &str) -> Result<bool, String> {
+    let is_link = deps.fs.link_target(folder).is_some();
+    Ok(is_link
+        || entries_when_readable(deps, folder)?
+            .is_none_or(|entries| entries.iter().any(|name| name.ends_with(RULE_EXT))))
+}
+
+fn may_have_a_shipped_rule(
+    deps: &CodeStyleDeps,
+    paths: &CodeStylePaths,
+    group: &Group,
+) -> Result<bool, String> {
+    Ok(finds_a_shipped_rule(deps, paths, group)?.unwrap_or(true))
+}
+
+/// `None` when the folder of `group` cannot be looked into.
+fn finds_a_shipped_rule(
+    deps: &CodeStyleDeps,
+    paths: &CodeStylePaths,
+    group: &Group,
+) -> Result<Option<bool>, String> {
+    let sources = rule_files(deps, &paths.source_dir(group))?;
+    let entries = entries_when_readable(deps, &paths.install_dir(group))?;
+    Ok(entries.map(|entries| !entries.is_disjoint(&sources)))
+}
+
+/// The names in `folder`, none when it is missing. `None` when it cannot be
+/// looked into.
+fn entries_when_readable(
+    deps: &CodeStyleDeps,
+    folder: &str,
+) -> Result<Option<BTreeSet<String>>, String> {
+    match deps.fs.has_dir(folder) {
+        Ok(true) => entry_names(deps, folder).map(Some),
+        Ok(false) => Ok(Some(BTreeSet::new())),
+        Err(_) => Ok(None),
+    }
 }
 
 /// Where `path` really is, unless that is in the project.
