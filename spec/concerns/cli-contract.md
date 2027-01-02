@@ -146,7 +146,7 @@ JSON 이 아니지만 형식을 고정한 표준 출력이에요. 표준 오류�
 
 ## `code-style` 과 symlink
 
-설치 폴더는 `<project-dir>/.claude/rules/atelier/code-style` 이에요. 여러 프로젝트가 룰 한 벌을 나눠 쓰려고 이 경로에 symlink 를 둘 수 있어요. 안과 바깥은 링크를 모두 따라간 실제 폴더로 정해요. 프로젝트 폴더에서 링크 없이 내려가 닿는 것을 확인한 폴더만 안이에요. macOS 의 `/System/Volumes/Data/…` 처럼 경로를 다르게 적어도 같은 폴더면 같아요. 확인할 수 없으면 바깥으로 봐요. `--project-dir` 자체나 그 앞의 경로가 링크인 것은 바깥이 아니에요.
+설치 폴더는 `<project-dir>/.claude/rules/atelier/code-style` 이에요. 여러 프로젝트가 룰 한 벌을 나눠 쓰려고 이 경로에 symlink 를 둘 수 있어요. 안과 바깥은 링크를 모두 따라간 실제 경로로 견줘요. macOS 에서 `/System/Volumes/Data/…` 로 적은 경로는 같은 곳의 보통 경로로 보고 견줘요. 같은 곳인지 확인할 수 없으면 바깥이에요. `--project-dir` 자체나 그 앞의 경로가 링크인 것은 바깥이 아니에요.
 
 - **어떤 명령도 프로젝트 바깥의 룰을 지우지 않아요.**
 - **`uninstall`**
