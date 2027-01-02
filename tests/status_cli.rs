@@ -61,14 +61,13 @@ fn an_old_plugin_is_reported_with_the_way_out_in_order() {
 }
 
 #[test]
-fn the_skills_are_offered_only_without_the_old_plugin() {
-    let install = "atelier plugins install";
-    report(&listing(json!([]))).stdout(contains(install));
+fn the_skills_are_offered_to_those_with_the_old_plugin_too() {
+    let install = "atelier plugins install --agent claude-code";
+    report(&listing(json!([]))).stdout(contains(format!("놓으려면: {install}")));
     for version in ["0.68.0", "0.68.3"] {
         report(&listing(json!([plugin(version, "user")])))
-            .stdout(contains(install).not())
-            .stdout(contains("claude plugin uninstall").not())
-            .stdout(contains("옛 플러그인을 계속 쓰세요"));
+            .stdout(contains(format!("옛 플러그인에서 옮기려면: {install}")))
+            .stdout(contains("claude plugin uninstall").not());
     }
 }
 

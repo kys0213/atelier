@@ -23,7 +23,7 @@ impl Was {
         match read_text(backup) {
             Ok(Some(text)) => Ok(Was::Text(text)),
             Ok(None) | Err(_) => Err(format!(
-                "백업 {} 을 읽을 수 없어 {} 은 옮기기 전 내용으로 되돌리지 못합니다. 옛 플러그인에서 /atelier:update 를 실행하면 그 버전의 내용으로 바꿀 수 있습니다",
+                "백업 {} 을 읽을 수 없어 {} 은 옮기기 전 내용으로 되돌리지 못합니다. 이 atelier의 내용으로 바꾸려면: atelier drift sync --target claude-md, atelier drift sync --target user-rules",
                 backup.display(),
                 changed.display()
             )),
@@ -52,7 +52,7 @@ impl Planner<'_> {
         }
         Ok(Plan {
             // A migration after a stopped restoration goes on with them.
-            items: self.record.map(Record::items).unwrap_or_else(Items::new),
+            items: self.record.map(Record::items).unwrap_or_default(),
             folder,
             edits: draft.edits,
             kept: draft.kept,
