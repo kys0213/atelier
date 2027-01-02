@@ -1,5 +1,6 @@
 use crate::code_style::core::types::Group;
 use crate::shared::store::check_unique_keys;
+use crate::shared::text::escape_unprintable;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
@@ -18,9 +19,21 @@ pub struct InstallRecord {
 
 impl InstallRecord {
     pub fn parse(json: &str) -> Result<InstallRecord, String> {
-        check_unique_keys(json.as_bytes())
+        let record: InstallRecord = check_unique_keys(json.as_bytes())
             .and_then(|()| serde_json::from_str(json))
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        record.check_names()?;
+        Ok(record)
+    }
+
+    fn check_names(&self) -> Result<(), String> {
+        let is_rule = |rule: &str| {
+            rule.split_once('/')
+                .is_some_and(|(group, file)| is_entry_name(group) && is_entry_name(file))
+        };
+        check_each("langs", &self.langs, is_entry_name, "a folder name")?;
+        check_each("apps", &self.apps, is_entry_name, "a folder name")?;
+        check_each("rules", &self.rules, is_rule, "<group>/<file>")
     }
 
     pub fn render(&self) -> String {
@@ -99,4 +112,24 @@ impl InstallRecord {
 
 fn rule_key(group: &Group, file: &str) -> String {
     format!("{}/{file}", group.name())
+}
+
+fn is_entry_name(name: &str) -> bool {
+    !matches!(name, "" | "." | "..") && !name.contains(['/', '\0'])
+}
+
+fn check_each(
+    field: &str,
+    names: &BTreeSet<String>,
+    is_right: impl Fn(&str) -> bool,
+    expected: &str,
+) -> Result<(), String> {
+    match names.iter().find(|name| !is_right(name)) {
+        None => Ok(()),
+        Some(name) => Err(format!(
+            "\"{field}\" has a wrong name: \"{}\" — expected {expected}. \
+             Look at the record and undo the change or fix the name, then re-run",
+            escape_unprintable(name)
+        )),
+    }
 }

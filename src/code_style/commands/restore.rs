@@ -26,7 +26,7 @@ pub fn run(
         record.add_rule(&group, &file);
         let copy = ws.copy_path(&group, &file);
         let name = rule_name(&group, &file);
-        let rule = if ws.copies(&group)?.contains(&file) {
+        let rule = if ws.has_copy(&group, &file)? {
             JudgedRule {
                 finding: finding(name, RuleStatus::Ok, None),
                 copy,
@@ -42,7 +42,8 @@ pub fn run(
         judged.push(rule);
     }
 
-    let report = apply(deps, judged)?;
+    ws.require_links_to_the_same_rule(&judged)?;
+    let report = apply(&ws, judged)?;
     ws.save_record(&record)?;
     Ok(report)
 }

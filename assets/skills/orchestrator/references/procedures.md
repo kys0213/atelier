@@ -16,8 +16,8 @@
 
 1. spec 확정 게이트 — spec 입력 런이면 미결 스캔부터. 미결이 있으면 계약도 세우지 않는다 (`SKILL.md §정지 조건`).
 2. 예산·가드레일 값을 정해 자율 계약을 세우고 시작 보고를 한 번 낸다 (`references/contracts.md §예산과 가드레일 값` · `references/contracts.md §사용자 보고 형식`).
-3. 분해 — 구현 dispatch 가 있는 자율 런은 아키텍트 협의체로 간다. 진입 전에 커밋된 합의·승인 plan 이 있으면 그것을 쓴다 (`references/contracts.md §설계 승인 마커`). 그 밖의 런은 복잡·모호하면 협의체, 아니면(확정 spec · 단순 요청) 메인이 직접. 어느 쪽이든 편집 대상 파일마다 규칙 위반을 조사해 분해에 정리 항목으로 반영한다 — 선행 정리 task 는 4 의 task 도출에서 만든다 (`references/contracts.md §task 도출 계약`).
-4. plan 기록과 task 도출 — 승인 이벤트 뒤 메인이 plan 을 커밋하고, 그 경로를 근거로 승인 마커를 세운 다음 task 를 도출해 작업 상태 파일에 등록한다. 이 순서는 바꾸지 않는다 — 마커가 실존하는 plan 을 가리켜야 한다 (`references/contracts.md §plan 기록` · `references/contracts.md §설계 승인 마커` · `references/contracts.md §task 도출 계약` · `references/contracts.md §작업 상태 기록`).
+3. 분해 — 진입 전에 커밋된 합의·승인 plan 이 있으면 그것을 쓴다. 자율 런은 메인이 직접 분해하고, 그런 plan 이 없는데 되돌리기 어려운 결정이 있으면 그 결정만 아키텍트 협의체로 보낸다 (`references/contracts.md §설계 승인 마커`). HITL 런은 복잡·모호하면 협의체, 아니면(확정 spec · 단순 요청) 메인이 직접. 어느 쪽이든 편집 대상 파일마다 규칙 위반을 조사해 분해에 정리 항목으로 반영한다 — 선행 정리 task 는 4 의 task 도출에서 만든다 (`references/contracts.md §task 도출 계약`).
+4. plan 기록과 task 도출 — 승인 이벤트나 면제 판정 뒤 메인이 plan 을 커밋하고, 면제가 아니면 그 경로를 근거로 승인 마커를 세운 다음 task 를 도출해 작업 상태 파일에 등록한다. 이 순서는 바꾸지 않는다 — 마커가 실존하는 plan 을 가리켜야 한다 (`references/contracts.md §plan 기록` · `references/contracts.md §설계 승인 마커` · `references/contracts.md §task 도출 계약` · `references/contracts.md §작업 상태 기록`).
 5. 실행 계획 — 병렬과 순차, 위임 형태, 격리 여부, 세울 게이트 관점을 표에서 읽는다 (`SKILL.md §기본값 표`).
 6. 위임과 진행 추적 — 완료 알림 수령으로 진행한다. 무거운 경로면 dispatch 직후 생성 가드, 완료 알림 직후 토폴로지 가드.
 7. 결과 처리와 게이트 — 실패면 재위임 판정, 아니면 세운 관점이 전부 pass 여야 승급한다. 게이트가 spec 미결을 드러내면 재위임이 아니라 hard stop (`SKILL.md §정지 조건`).
@@ -81,7 +81,7 @@ worktree 는 항상 epic 브랜치 위의 격리 수단이고, 메인은 epic �
 
 자율 · 무거운 경로에서 최종 통합 검증이 green 인 뒤, 완료 선언 전에 돈다. 통합 검증은 "깨지지 않았다"를, 이 게이트는 "요구한 것을 다 했다"를 판정한다. HITL 은 종료 확인 지점의 사용자가, 경량 경로는 응답을 받는 사용자가 이 역할을 하므로 생략을 기록한다.
 
-1. 기준선을 모은다 — 우선순위는 입력 spec(`spec_resolved` 의 경로) > 이 런의 커밋된 plan > 사용자 요청 원문이다. 요청은 메인의 요약이 아니라 원문을 싣는다. 메인의 task 목록 · task 상태 · 게이트 이력 · 완료 주장은 싣지 않는다 — 분해 누락이 기준선으로 들어오고 판정이 메인 쪽으로 기운다.
+1. 기준선을 모은다 — 우선순위는 입력 spec(`spec_resolved` 의 경로) > 이 런의 커밋된 plan(같은 결정이 겹치면 나중 plan. 단 앞 plan 의 승인 출처가 사용자 승인이나 `grill` 합의이고 나중 plan 이 `council pass` 이면 상충으로 낸다) > 사용자 요청 원문이다. 요청은 메인의 요약이 아니라 원문을 싣는다. 메인의 task 목록 · task 상태 · 게이트 이력 · 완료 주장은 싣지 않는다 — 분해 누락이 기준선으로 들어오고 판정이 메인 쪽으로 기운다.
 2. 검토자를 dispatch 한다 — 메인 · 구현 agent · task 게이트 agent 와 다른 새 agent, read-only 라 격리 없음, tier · effort 는 `SKILL.md §기본값 표` 표 1. 입력은 기준선 경로 · 요청 원문 · 대조 범위 `git merge-base origin/<default-branch> <epic>`..`<HEAD sha>` 다. 기준선 항목은 검토자가 직접 뽑는다.
 3. verdict 를 받는다 — 기준선 항목마다 `충족 | 부분 | 누락 | 해당 없음`, 항목마다 `기준선 위치 ↔ 파일:라인` 또는 실행 명령 원문(`SKILL.md §불변식` 14). 기준선에 없는 변경은 초과로, 기준선끼리의 상충은 판정 없이 상충으로 따로 낸다. verdict 원문은 `<log_dir>/acceptance-<HEAD sha>.md` 에 두고 메인은 건수와 부분·누락 항목만 받는다.
 4. 판정한다 — 전 항목이 `충족` 또는 근거 있는 `해당 없음` 일 때만 DONE 이다. 메인은 verdict 를 고쳐 쓰거나 항목을 해당 없음으로 돌리지 않는다. 이견이 있으면 verdict 와 이견을 함께 사용자에게 올린다 (`SKILL.md §정지 조건`).
@@ -91,9 +91,9 @@ worktree 는 항상 epic 브랜치 위의 격리 수단이고, 메인은 epic �
 
 ## 아키텍트 협의체
 
-1. 생성 자세를 주입해 설계를 만든다 — 자세의 출처는 심문 스킬 `grill` 이고, 주입할 때 치환 규칙을 함께 싣는다 (`references/contracts.md §대화 스킬의 자율 어댑테이션`).
-2. 검증 자세는 생성과 다른 agent 가 맡는다 — 자기 설계를 자기가 심문하지 않는다. 두 자세 모두 read-only 분석이라 격리가 필요 없다.
-3. 라운드를 돈다 — 검증이 pass 가 아니면 findings 를 생성 쪽에 돌려 보강받고, 라운드 상한에 닿으면 멈추고 보고한다 (`references/contracts.md §예산과 가드레일 값`).
+1. 생성 자세를 주입해 설계를 만든다 — 자세의 출처는 심문 스킬 `grill` 이고, 주입할 때 치환 규칙을 함께 싣는다 (`references/contracts.md §대화 스킬의 자율 어댑테이션`). 자율 런의 협의체는 되돌리기 어려운 결정만 다룬다.
+2. 검증은 생성과 다른 agent 가 맡아 `grill` 의 계획 검토 표를 적용한다 — 표가 보고하라고 한 열린 결정과 증명된 결함이 findings 이고, 0건이면 pass 다. 협의체에서 열린 결정이 뜻하는 것은 1 의 치환 규칙이 정한다. 두 자세 모두 저장소에 쓰지 않으므로 격리가 필요 없다.
+3. 라운드를 돈다 — 검증이 pass 가 아니면 findings 를 생성 쪽에 돌려 고치고 다음 라운드는 그 findings 와 고친 부분만 본다. 라운드 상한에 닿으면 멈추고 보고한다 (`references/contracts.md §예산과 가드레일 값`).
 4. pass 를 받으면 메인이 plan 을 커밋한 뒤 그 경로를 근거로 승인 이벤트를 기록하고, 거기서 task 를 도출해 넘긴다 — 검증 pass 전 dispatch 는 하지 않는다 (`references/contracts.md §plan 기록` · `references/contracts.md §설계 승인 마커` · `references/contracts.md §task 도출 계약`).
 
 ## 자문 소집

@@ -1,13 +1,13 @@
 # atelier
 
-> **In English:** atelier is a Rust command-line tool, together with the skills, hooks and rules it supports, that helps coding agents follow a consistent workflow from design to merged pull request. This repository was split from [kys-claude-plugin](https://github.com/kys0213/kys-claude-plugin) and has no stable release yet: release candidates are on the [Releases](https://github.com/kys0213/atelier/releases) page, while the Claude Code plugin is still distributed from the former repository. The documentation is in Korean.
+> **In English:** atelier is a Rust command-line tool, together with the skills, hooks and rules it supports, that helps coding agents follow a consistent workflow from design to merged pull request. This repository was split from [kys-claude-plugin](https://github.com/kys0213/kys-claude-plugin). Releases are on the [Releases](https://github.com/kys0213/atelier/releases) page, while the Claude Code plugin is still distributed from the former repository. The documentation is in Korean.
 
 atelier는 코딩 에이전트가 설계 합의부터 구현, 리뷰, PR 병합까지 같은 기준으로 일하게 돕는 도구예요. 결정적인 판정과 변환은 Rust CLI 가 하고, 판단이 필요한 일은 스킬과 규칙이 안내해요.
 
 ## 지금 상태
 
 - 이 저장소는 `kys-claude-plugin` 에서 atelier 만 분리한 것이에요. 이력과 `atelier/v*` 태그를 유지했어요.
-- 정식 릴리즈는 아직 없어요. rc 는 [Releases](https://github.com/kys0213/atelier/releases) 에 있어요.
+- 릴리즈는 [Releases](https://github.com/kys0213/atelier/releases) 에 있어요.
 - Claude Code 플러그인은 아직 옛 저장소에서 배포해요. 플러그인을 쓰려면 Claude Code 에서 아래 두 명령을 실행해요.
 
 ```
@@ -18,8 +18,6 @@ atelier는 코딩 에이전트가 설계 합의부터 구현, 리뷰, PR 병합�
 - `assets/` 를 플러그인으로 바로 설치하지 마세요. CLI 를 설치하는 스크립트(`assets/scripts/ensure-binary.sh`)가 옛 배치를 전제로 해서 여기서는 동작하지 않아요.
 
 ## 설치
-
-> 정식 릴리즈는 아직 없어요. 아래 명령은 첫 정식 버전인 1.0.0 을 공개한 뒤부터 동작해요. 그전에는 Releases 의 rc 노트에 있는 설치 명령을 쓰거나 소스에서 빌드하세요.
 
 macOS arm64 와 Linux x86_64 에서 `~/.local/bin/atelier` 에 설치해요. 브랜치를 보호하는 guard 를 쓰려면 git 2.22 이상이 필요해요. 더 낮으면 guard 가 편집을 막아요.
 
@@ -55,7 +53,8 @@ macOS arm64 와 Linux x86_64 에서 `~/.local/bin/atelier` 에 설치해요. 브
 
 - **proxy**: `install.sh` 는 `~/.curlrc` 를 읽지 않아요. proxy 는 `HTTPS_PROXY` 환경 변수로 지정하세요.
 - **파일 잠금을 지원하지 않는 파일 시스템**: 일부 네트워크 드라이브처럼 잠글 수 없는 곳에 홈 폴더가 있으면 `atelier config set` 처럼 `~/.atelier` 에 쓰는 명령이 저장하지 않고 오류로 끝나요.
-- **Orca 자동화 (선택)**: Orca 를 쓰면 `atelier ade plugin install --orca` 로 새 이슈와 점검 고장을 확인하는 자동화 두 개를 등록할 수 있어요. 바꿀 것을 보여 주고 확인받은 뒤에 등록해요. 1.0.0-rc.1 에는 이 명령이 없고 그다음 버전부터 있어요. 실제 Orca 에서는 아직 확인하지 않았어요.
+- **Orca 자동화 (선택)**: Orca 를 쓰면 `atelier ade plugin install --orca` 로 새 이슈와 점검 고장을 확인하는 자동화 두 개를 등록할 수 있어요. 무엇을 확인하는지는 아래 [점검](#점검-atelier-check)에 있어요. 바꿀 것을 보여 주고 확인받은 뒤에 등록해요. macOS arm64 의 Orca 1.4.329 에서 등록, 새 이슈로 봇 깨우기, 제거를 확인했어요. 확인한 조건과 확인하지 않은 것은 [1.0.0 릴리즈 노트](release-notes/1.0.0.md)에 있어요.
+- **원격 `origin` 이 없는 저장소의 guard**: guard 는 기본 브랜치를 `origin` 에서 찾아요. 찾지 못하면 `main` 의 편집도 통과시켜요. 이런 저장소에서는 그 저장소에서 `atelier git setup guard --project-dir . --scope project` 로 프로젝트에 등록하고, `.claude/settings.json` 에서 `atelier git guard write` 와 `atelier git guard commit` 바로 뒤에 ` --default-branch main` 을 넣으세요. 기본 브랜치가 `main` 이 아니면 `main` 대신 그 이름을 적으세요. 다시 등록해도 이 값은 남아요.
 - **상태 확인**: `atelier status` 가 Orca 자동화의 상태와 할 일, 갱신할 옛 플러그인과 명령을 보여 줘요. 아무것도 바꾸지 않아요.
   - **종료 코드**: 할 일이 있거나 일부를 읽지 못해도 0 이에요. 표준 출력에 쓰지 못하면 1, 인자가 틀리면 2 예요. script 에서 할 일이 있는지 알려 주는 값은 `status` 에 없어요.
   - `claude` 를 감싼 스크립트가 터미널(`/dev/tty`)에서 입력을 읽거나 `stty` 로 터미널 설정을 바꾸면 5초 뒤에 "확인하지 못했습니다"가 나와요. 종료 코드는 0 이에요. 그 스크립트에서 `claude plugin list --json` 은 터미널을 쓰지 않고 바로 실행하게 하세요.
@@ -87,6 +86,79 @@ macOS arm64 와 Linux x86_64 에서 `~/.local/bin/atelier` 에 설치해요. 브
    - **`settings.json` 의 빈 `PreToolUse` 배열**: 2번에서 지운 guard 가 마지막 항목이었으면 남아요. 지워도 돼요.
 
 4. 0.68.x 로 돌아가려면 옛 플러그인에서 `/atelier:setup` 을 실행해요. CLI 를 다시 빌드하고, guard 를 고르면 옛 방식으로 등록해요.
+
+## 점검 (`atelier check`)
+
+AI 에이전트를 띄우지 않고 할 일이 있는지 먼저 보는 명령이에요. `gh` 로 GitHub 을 읽으니 `gh auth login` 이 되어 있어야 해요.
+
+| 작업 | 보는 것 | 할 일이 있다고 답하는 때 |
+|---|---|---|
+| `intake` | 정한 저장소의 새 이슈 | 새 이슈가 있거나, 찾아 둔 이슈를 아직 아무도 가져가지 않았을 때 |
+| `health` | `intake` 의 처리 기록과 설정 | 저장소를 계속 읽지 못하거나, `intake` 가 도중에 죽었거나, 찾은 이슈를 한 시간 넘게 아무도 가져가지 않았을 때 등 |
+
+`atelier check run <작업>` 은 할 일이 있으면 0, 없으면 1, 실패하면 2 이상으로 끝나요. 봇은 이 명령을 부르는 쪽이 0 일 때 깨워요. Orca 에 등록하면 `intake` 를 10분마다, `health` 를 한 시간마다 부르고, `health` 자신이 실패해도 깨워요. 종료 코드, 고장의 전체 목록, 알리는 기준은 [점검의 spec](spec/concerns/check.md)에 있어요.
+
+### 처음 쓰기
+
+아래의 `octocat/hello-world` 를 볼 저장소로 바꿔요.
+
+1. 저장소를 정해요. 여럿이면 띄어 써요. 목록 전체를 바꾸는 명령이에요.
+
+   ```bash
+   atelier config set repos octocat/hello-world
+   ```
+
+2. 지금 열린 이슈를 확인한 것으로 표시해요. 그 뒤에 생긴 이슈부터 알려요. 이 단계를 건너뛰면 `run` 이 5 로 끝나요.
+
+   ```bash
+   atelier check baseline intake
+   ```
+
+3. 손으로 확인해요. 처리 기록을 바꾸지 않고 지금 찾는 것을 보여 줘요. 할 일이 없으면 1 로 끝나요.
+
+   ```bash
+   atelier check preview intake
+   ```
+
+4. 주기적으로 불러요. Orca 를 쓰면 `atelier ade plugin install --orca` 로 등록해요. 다른 도구를 쓰면 `atelier check run intake` 와 `atelier check run health --wake-on-failure` 를 주기적으로 부르고, 0 일 때 에이전트에게 `atelier check guide <작업>` 의 절차를 맡겨요. `--wake-on-failure` 가 있어야 `health` 자신이 실패한 때도 0 으로 끝나서 에이전트를 깨워요. 같은 실패로는 한동안 한 번만 깨워요.
+
+### 저장소를 더하고 빼기
+
+- **더하기**: 목록에 더한 뒤 `atelier check baseline intake` 를 실행해요. 이미 보던 저장소는 바뀌지 않아요. 저장소를 아직 정하지 않았으면 아래 명령이 1 로 멈추니, "처음 쓰기"의 1번을 쓰세요.
+
+  ```bash
+  atelier config get repos && atelier config set repos $(atelier config get repos) octocat/hello-world
+  ```
+
+- **빼기**: `atelier check preview intake` 로 그 저장소에 남은 이슈를 보고 먼저 처리해요. 다른 저장소가 남아 있으면, 뺀 뒤의 다음 `run` 이나 `baseline` 이 그 저장소의 처리 기록을 지워서, 남은 이슈는 다시 알리지 않아요.
+
+  ```bash
+  atelier config set repos $(atelier config get repos | grep -vixF 'octocat/hello-world')
+  ```
+
+  마지막 하나를 뺄 때는 `atelier config set repos --unset` 을 실행하고 `intake` 의 자동화도 꺼요. 볼 저장소가 없으면 `intake` 는 매번 3 으로 끝나요. 이때는 처리 기록이 남아서, 다시 넣으면 빼기 전에 이어서 봐요. 남은 이슈와 빼 둔 동안 생긴 이슈도 알려요. 아무도 가져가지 않은 이슈가 남아 있으면 `health` 가 계속 알릴 수 있으니 빼기 전에 처리하세요.
+- **다시 넣기**: 더하기와 같아요. 마지막 하나를 뺐으면 "처음 쓰기"의 1번으로 넣어요. 처리 기록이 지워진 저장소는 `baseline` 이 그때 열린 이슈를 모두 확인한 것으로 표시하니, 빼 둔 동안 생긴 이슈는 GitHub 에서 직접 확인하세요.
+
+### 한계
+
+- **열린 이슈가 1,000건을 넘는 저장소는 지원하지 않아요.** 그 저장소만 `too_many_issues` 로 실패하고 나머지는 계속 봐요. 닫힌 이슈는 세지 않아요. 남은 이슈를 처리하고 위의 방법으로 목록에서 빼세요.
+- **저장소가 많고 조회가 느리면 한 번에 다 읽지 못해요.** 한 번에 45초까지만 읽고, 남은 저장소는 다음에 이어서 읽어요. 2시간 안에 읽지 못한 저장소는 `health` 가 고장으로 알려요. 아래는 `intake` 를 10분마다 부를 때의 모의 계산이고, 실제 GitHub 에서 잰 값이 아니에요.
+
+  | 저장소 수 | 저장소 하나를 읽는 시간 | 하루에 새로 알리는 고장 |
+  |---|---|---|
+  | 100곳 | 2초 | 0건 |
+  | 12곳 | 20초 | 0건 |
+  | 300곳 | 2초 | 336건 |
+
+  고장이 나면 저장소를 줄이거나 `intake` 를 더 자주 부르세요. 같은 계산에서 300곳을 5분마다 부르면 0건이에요. 더 자주 부르면 GitHub 의 요청 한도에 닿을 수 있어요.
+- **알림의 수**: 같은 고장은 24시간에 한 건만 알려요. 풀렸다가 다시 생긴 고장은 새 고장으로 세서, 24시간이 지나지 않아도 다시 알려요. 저장소의 고장은 저장소마다 따로 세고, 하루 전체의 상한은 없어요.
+- **`health` 가 알리지 못하는 것**
+  - 자동화가 꺼져 있어 `intake` 나 `health` 가 아예 불리지 않는 것
+  - 등록한 명령이 끝나지 않고 멈춰 있는 것
+  - 한 번도 실행하지 않은 `intake`, 시작한 것도 기록하지 못한 `intake`
+  - 볼 저장소가 없거나 점검 목록이 비어 있는 `intake`
+  - 한 번 죽었지만 그다음 실행은 끝난 `intake`
+  - 목록에서 뺀 저장소에서 전에 난 실패
 
 ## 빌드
 
@@ -142,9 +214,6 @@ python3 scripts/release/test_release.py
 4. 이 두 파일만 바꾼 PR 을 `chore(release): <버전>` 타이틀로 main 에 열어요. 브랜치, 타이틀, `Cargo.toml` 의 버전이 모두 같아야 해요.
 5. `version` 검사와 두 대상의 빌드가 통과했는지 보고 squash 로 병합한 뒤 브랜치를 지워요. 그 사이 main 이 바뀌었으면 아래 "최신 main 으로 맞추기"대로 맞추고 `Build` 를 다시 확인한 뒤 병합해요. 라이선스를 확인하지 못한 128비트 나눗셈 코드의 검사는 태그를 만든 뒤의 빌드에서도 돌아요. 거기서 처음 실패하면 태그만 남고 그 버전은 다시 쓸 수 없어요. 여러 커밋을 rebase 로 병합하면 실패한 배포를 직접 실행으로 이어 가지 못할 수 있어요.
 6. Release workflow 가 태그를 만들고, 빌드하고, 자산을 모두 검증한 뒤 공개해요. rc 는 prerelease 로 공개해요.
-7. 때가 지난 글은 문서 PR 을 따로 열어 지워요. 버전 PR 은 `Cargo.toml` 과 `Cargo.lock` 만 바꿀 수 있어요. 아래를 모두 지우면 이 단계도 지워요.
-   - **첫 정식 버전인 1.0.0 을 공개한 뒤**: 이 README 에서 정식 릴리즈가 없다는 말(영어 소개, "지금 상태", "설치")과, "설치"의 "Orca 자동화 (선택)"에서 "1.0.0-rc.1 에는 이 명령이 없고 그다음 버전부터 있어요."를 지워요.
-   - **실제 Orca 에서 등록을 확인한 직후**: 1.0.0 을 기다리지 않아요. 같은 줄의 "실제 Orca 에서는 아직 확인하지 않았어요."와 `spec/concerns/orca-automation.md` 의 "제약 조건"에서 "실제 Orca 에서의 등록과 제거는 1.0.0-rc.1 까지 확인하지 않았어요."를 지워요. 제거를 아직 확인하지 않았으면 spec 에는 제거만 남겨요.
 
 ### 릴리즈 노트
 

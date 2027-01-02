@@ -12,7 +12,7 @@ impl Machine {
     fn new() -> Self {
         let machine = Self(tempfile::TempDir::new().unwrap());
         fs::create_dir(machine.at("home")).unwrap();
-        for script in ["ensure-binary.sh", "absolute-path.sh"] {
+        for script in ["ensure-binary.sh", "absolute-path.sh", "version-order.sh"] {
             let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/scripts");
             let source = fs::read_to_string(source.join(script)).unwrap();
             machine.write(&format!("plugin/scripts/{script}"), &source);

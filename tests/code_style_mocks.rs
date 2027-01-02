@@ -13,8 +13,10 @@ use atelier::code_style::core::rule_fs::{DirEntries, RuleTreeFs};
 use atelier::code_style::core::types::{CodeStylePaths, Selection};
 use atelier::drift::core::artifact::{ArtifactFs, BackupClock};
 use atelier::drift::core::types::ArtifactContent;
+use atelier::shared::access::Change;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 pub const TS: &str = "20260821-120000";
 
@@ -124,8 +126,14 @@ pub fn select(langs: &[&str], apps: &[&str]) -> Selection {
 pub struct MemFs {
     pub files: RefCell<BTreeMap<String, Vec<u8>>>,
     pub empty_dirs: RefCell<BTreeSet<String>>,
+    /// Files that a path finds but `list_dir` does not name.
+    pub unlisted: RefCell<BTreeSet<String>>,
     pub writes: RefCell<Vec<(String, String)>>,
     pub removals: RefCell<Vec<String>>,
+    /// What `real_path` answers for a path, when that is not the path itself.
+    pub real_paths: RefCell<BTreeMap<String, String>>,
+    /// Paths that lead to one folder although they are written differently.
+    pub same_folders: RefCell<BTreeSet<(PathBuf, PathBuf)>>,
 }
 
 impl MemFs {
@@ -235,6 +243,10 @@ impl RuleTreeFs for MemFs {
         Ok(self.files.borrow().contains_key(path))
     }
 
+    fn has_dir(&self, path: &str) -> Result<bool, Obstacle> {
+        Ok(self.is_dir(path))
+    }
+
     fn is_dir(&self, path: &str) -> bool {
         let prefix = format!("{path}/");
         self.files.borrow().keys().any(|k| k.starts_with(&prefix))
@@ -254,7 +266,9 @@ impl RuleTreeFs for MemFs {
         let mut dirs = BTreeSet::new();
         let empty_dirs = self.empty_dirs.borrow();
         let keys = self.files.borrow().keys().cloned().collect::<Vec<_>>();
-        for key in keys.iter().chain(empty_dirs.iter()) {
+        let unlisted = self.unlisted.borrow();
+        let listed = keys.iter().filter(|key| !unlisted.contains(*key));
+        for key in listed.chain(empty_dirs.iter()) {
             let Some(rest) = key.strip_prefix(&prefix) else {
                 continue;
             };
@@ -273,6 +287,7 @@ impl RuleTreeFs for MemFs {
         Ok(DirEntries {
             files: files.into_iter().collect(),
             dirs: dirs.into_iter().collect(),
+            others: Vec::new(),
         })
     }
 
@@ -283,12 +298,44 @@ impl RuleTreeFs for MemFs {
         self.write(path, content)
     }
 
+    fn write_new(&self, path: &str, content: &str) -> Result<bool, String> {
+        if self.exists(path) || self.is_dir(path) {
+            return Ok(false);
+        }
+        self.write(path, content).map(|()| true)
+    }
+
     fn remove_file(&self, path: &str) -> Result<(), String> {
         if self.files.borrow_mut().remove(path).is_none() {
             return Err(format!("{path}: No such file or directory"));
         }
         self.removals.borrow_mut().push(path.to_string());
         Ok(())
+    }
+
+    fn link_target(&self, _path: &str) -> Option<String> {
+        None
+    }
+
+    fn real_path(&self, path: &str) -> Result<PathBuf, String> {
+        let real_paths = self.real_paths.borrow();
+        Ok(PathBuf::from(
+            real_paths.get(path).map_or(path, |real| real),
+        ))
+    }
+
+    fn is_same_entry(&self, a: &Path, b: &Path) -> bool {
+        let same_folders = self.same_folders.borrow();
+        let is_listed = |a: &Path, b: &Path| same_folders.contains(&(a.into(), b.into()));
+        a == b || is_listed(a, b) || is_listed(b, a)
+    }
+
+    fn check_change(&self, _path: &str, _change: Change) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn written_path(&self, path: &str) -> Result<PathBuf, String> {
+        Ok(PathBuf::from(path))
     }
 }
 

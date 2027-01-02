@@ -1,9 +1,15 @@
-use crate::code_style::commands::{apply, join, CodeStyleDeps, Workspace};
-use crate::code_style::core::types::{ApplyReport, CodeStylePaths, Group, Selection};
+use crate::code_style::commands::{apply, join, outside_project, CodeStyleDeps, Fix, Workspace};
+use crate::code_style::core::types::{
+    ApplyReport, CodeStylePaths, Group, Selection, INSTALL_ROOT_REL,
+};
+use crate::shared::access::Change;
+use crate::shared::text::{escape_unprintable, is_unprintable, shell_quote};
 use std::collections::BTreeSet;
+use std::path::Path;
 
 /// Backs up and removes the selected languages' and apps' copies. Removing
-/// the last language removes base, every app and the install record too.
+/// the last language removes base, every app and the install record too. What
+/// a symbolic link leads to is never removed.
 pub fn run(
     deps: &CodeStyleDeps,
     paths: &CodeStylePaths,
@@ -32,6 +38,8 @@ pub fn run(
         }
     }
 
+    require_rules_in_project(deps, paths, install_of_the_rest(&ws, selection))?;
+
     let leaves_no_language = installed_langs
         .iter()
         .all(|lang| selection.langs.contains(lang))
@@ -51,11 +59,121 @@ pub fn run(
     for group in &removed {
         record.remove(group);
     }
-    let report = apply(deps, ws.removals(&removed)?)?;
+    let removals = ws.removals(&removed)?;
+    for removal in &removals {
+        let makes_backup = !matches!(removal.fix, Fix::Unlink { .. });
+        if let Some((folder, _)) = removal.copy.rsplit_once('/').filter(|_| makes_backup) {
+            require_allowed(deps, folder, Change::AddFiles)?;
+        }
+        require_allowed(deps, &removal.copy, Change::Remove)?;
+    }
+    match (&ws.record, leaves_no_language) {
+        (Some(_), false) => require_allowed(deps, &paths.record_path(), Change::Write)?,
+        (Some(_), true) => require_allowed(deps, &paths.record_path(), Change::Remove)?,
+        (None, false) => require_allowed(deps, &paths.install_root(), Change::AddFiles)?,
+        (None, true) => {}
+    }
+    let report = apply(&ws, removals)?;
     if leaves_no_language {
         ws.remove_record()?;
     } else {
         ws.save_record(&record)?;
     }
     Ok(report)
+}
+
+fn require_allowed(deps: &CodeStyleDeps, path: &str, change: Change) -> Result<(), String> {
+    let Err(error) = deps.fs.check_change(path, change) else {
+        return Ok(());
+    };
+    let (problem, advice) = match change {
+        Change::Write | Change::AddFiles => ("write to", "Make it writable"),
+        Change::Remove => (
+            "remove",
+            "Allow your user to remove it and to write to its folder",
+        ),
+    };
+    let link = match deps.fs.link_target(path) {
+        Some(target) => format!(" (a symbolic link to {})", escape_unprintable(&target)),
+        None => String::new(),
+    };
+    Err(format!(
+        "cannot {problem} {}{link}, so nothing was changed: {error}. {advice}, then re-run.",
+        escape_unprintable(path)
+    ))
+}
+
+/// The command that installs what is left of the install without `selection`.
+/// `None` when the plugin has no language for it.
+fn install_of_the_rest(ws: &Workspace, selection: &Selection) -> Option<String> {
+    let rest = |installed: BTreeSet<String>, shipped: &BTreeSet<String>, named: &[String]| {
+        let stays = |name: &String| shipped.contains(name) && !named.contains(name);
+        installed.into_iter().filter(stays).collect::<Vec<_>>()
+    };
+    let langs = rest(ws.installed_langs(), &ws.langs, &selection.langs);
+    let apps = rest(ws.installed_apps(), &ws.apps, &selection.apps);
+    if langs.is_empty() {
+        return None;
+    }
+    let langs = langs.iter().map(|lang| format!(" --lang {lang}"));
+    let apps = apps.iter().map(|app| format!(" --app {app}"));
+    Some(format!("install{}", langs.chain(apps).collect::<String>()))
+}
+
+fn require_rules_in_project(
+    deps: &CodeStyleDeps,
+    paths: &CodeStylePaths,
+    install_of_the_rest: Option<String>,
+) -> Result<(), String> {
+    let Some(rules) = outside_project(deps, paths, &paths.install_root())? else {
+        return Ok(());
+    };
+
+    let mut folder = paths.project_dir.clone();
+    let mut link = folder.clone();
+    let mut was_inside = true;
+    for part in INSTALL_ROOT_REL.split('/') {
+        folder = format!("{folder}/{part}");
+        let is_inside = outside_project(deps, paths, &folder)?.is_none();
+        if was_inside && !is_inside {
+            link = folder.clone();
+        }
+        was_inside = is_inside;
+    }
+    let shown = |path: &Path| escape_unprintable(&path.to_string_lossy());
+    let elsewhere = match project_of(&rules).and_then(Path::to_str) {
+        Some(other) if !other.contains(is_unprintable) => {
+            format!(
+                ", or run uninstall with --project-dir {}",
+                shell_quote(other)
+            )
+        }
+        _ => String::new(),
+    };
+    let keep = match install_of_the_rest {
+        Some(install) => {
+            format!(
+                "To leave out only what you named, remove that link and run {install} here, \
+                 which brings back any rule you left out. "
+            )
+        }
+        None => String::new(),
+    };
+    Err(format!(
+        "the rules are outside the project, so nothing was changed: \
+         {link} is a symbolic link, and the rules are really in {rules}. \
+         To detach only this project, remove that link yourself; \
+         whatever else it leads to is detached too. \
+         {keep}To remove the rules for everyone who uses them, \
+         delete what is in {rules} yourself{elsewhere}.",
+        link = escape_unprintable(&link),
+        rules = shown(&rules),
+    ))
+}
+
+fn project_of(rules: &Path) -> Option<&Path> {
+    if !rules.ends_with(INSTALL_ROOT_REL) {
+        return None;
+    }
+    rules.ancestors().nth(INSTALL_ROOT_REL.split('/').count())
 }

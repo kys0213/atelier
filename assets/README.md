@@ -32,7 +32,7 @@ Epic 2 ([#766](https://github.com/kys0213/kys-claude-plugin/issues/766))에서 c
 /atelier:communicate  # 맥락 전달 작문 기준 (표준 용어와 용어 사전·맥락 이전·채널 적응) — 공유/보고/문서 작성 시 사용, 보고서는 HTML 레포트
 /atelier:git          # git 워크플로우 (커밋·push·PR·충돌 해결·리뷰 정리·이슈 우선순위)
 /atelier:orchestrator # 위임/병렬 분해·worktree 격리·머지 조정 (기본 자율 주행, HITL opt-out)
-/atelier:grill        # 설계를 대화로 생성(발산→수렴)하거나 이미 있는 계획을 심문 (빈틈·가정 드러내기)
+/atelier:grill        # 설계를 대화로 생성(발산→수렴)하거나 이미 있는 계획을 검토 (열린 결정·증명된 결함만)
 ```
 
 ### 유지 command (deliberate 진입점)
@@ -63,12 +63,15 @@ atelier는 단일 Rust crate(저장소 루트)로 빌드되며, 바이너리 `at
 
 ```
 atelier config <get|set|list>             # 이 컴퓨터의 설정 (~/.atelier/config.json)
+atelier check <run|baseline|preview|due|ack|guide> # 새 이슈와 점검 고장을 찾아 종료 코드로 답함 (설명은 저장소 루트의 README)
+atelier ade plugin <install|uninstall> --orca # check 를 주기적으로 부르는 자동화를 Orca 에 등록/제거
 atelier drift <check|sync>                # setup 이 복사한 산출물의 드리프트 판정/갱신 (shell 스크립트 → Rust 포팅)
 atelier git <reviews|guard|hook>          # git-utils 의 기계적 호출 표면 (TypeScript → Rust 포팅)
+atelier git setup guard                   # 브랜치를 보호하는 guard hook 을 settings.json 에 등록하고, 옛 등록을 새 형식으로 바꿈
 atelier session <push-check|ensure-env>   # 세션 경계 hook (SessionStart / Stop)
 atelier orchestrator <spawn-check|compact-note>      # function hooks 모듈이 위임하는 결정적 판정 (아래 §Function hooks)
 atelier code-style <install|update|check|restore|uninstall> # 프로젝트 코드 스타일 룰(base·언어·앱 성격) 설치·갱신·점검·제어 (/atelier:code-style)
-atelier status                            # 새 CLI 를 덮어쓸 수 있는 옛 플러그인(0.68.1 미만)이 있는지 확인 (읽기 전용)
+atelier status                            # Orca 자동화의 상태와, 새 CLI 를 덮어쓸 수 있는 옛 플러그인(0.68.1 미만)이 있는지 확인 (읽기 전용)
 ```
 
 `config` 는 이 컴퓨터의 값을 `~/.atelier/config.json` 에 둡니다. 이 파일을 dotfiles 저장소의 링크로 두면 링크는 그대로 두고
@@ -91,7 +94,7 @@ atelier status                            # 새 CLI 를 덮어쓸 수 있는 옛
 `drift` 는 `/atelier:update`·`/atelier:setup` 명세가 호출하는 결정적 도구입니다.
 `check` 는 CLAUDE.md `[coding-style]` 블록과 `~/.claude/rules/atelier/` 룰 복사본을 플러그인 원본과
 비교해 `<check>=<STATUS>` 라인으로 보고하고 (exit 0 무드리프트 / 1 드리프트 / 2 오류),
-`sync --target <claude-md|rules|user-rules>` 는 백업(`<file>.bak-<timestamp>`) 후 해당 산출물만
+`sync --target <claude-md|user-rules>` 는 백업(`<file>.bak-<timestamp>`) 후 해당 산출물만
 원본으로 갱신합니다 — 신규 설치는 setup 담당이고, sync 는 이미 설치한 정책 룰에 새 버전이 추가한 파일만 채웁니다. drift 가 다루는 룰은 user scope 에만 설치합니다.
 
 `code-style` 은 `/atelier:code-style`·`/atelier:update` 명세가 호출합니다. 룰 원본은 세 층 — `rules/code-style/base/`(언어 무관),

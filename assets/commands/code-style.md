@@ -51,7 +51,8 @@ atelier code-style check --plugin-root "${CLAUDE_PLUGIN_ROOT}" --project-dir "${
 
 - exit 2 이고 stdout 에 `code-style=NOT_INSTALLED` 로 시작하는 줄이 있으면 설치된 언어가 없는 것입니다. `install` 로 진행합니다.
 - 그 밖의 exit 2 는 점검하지 못한 것입니다. 아래 에러 처리를 따릅니다.
-- `DRIFTED`·`NEW`·`ORPHANED` 가 있으면 `update` 로 진행합니다.
+- `ORPHANED` 줄에 `outside the project, so not removed` 가 있으면 프로젝트 바깥에 있는 룰입니다. update 는 이 룰을 지우지 않습니다. 줄마다 원문의 안내를 그대로 사용자에게 전합니다. 다른 프로젝트가 함께 쓰는 룰일 수 있으므로 직접 지우지 않습니다.
+- 그 밖의 `DRIFTED`·`NEW`·`ORPHANED` 가 있으면 `update` 로 진행합니다. 바깥이라 남는 `ORPHANED` 만 있으면 갱신을 묻지 않고, `update` 도 실행하지 않고 끝냅니다. exit 1 은 이런 줄이 있는 동안 그대로입니다.
 - 모두 `OK`·`EXCLUDED` 면 최신 상태임을 알리고 끝냅니다. `EXCLUDED` 가 있으면 그 룰 이름을 함께 보여 줍니다. 다른 언어·앱 성격을 추가하고 싶은지 AskUserQuestion 으로 묻고, 원하면 `install` 로 진행합니다.
 
 ## Step 2a — install
@@ -68,16 +69,17 @@ atelier code-style check --plugin-root "${CLAUDE_PLUGIN_ROOT}" --project-dir "${
 ## Step 2b — update
 
 1. Step 1 의 `check` 결과를 사용자에게 보여 줍니다.
-2. `DRIFTED` 나 `ORPHANED` 가 있으면 AskUserQuestion 으로 확인합니다. 프로젝트에서 의도적으로 고친 룰일 수 있습니다:
-   - 질문: "프로젝트의 코드 스타일 룰이 플러그인 원본과 다릅니다. 원본으로 갱신할까요? (바뀐 파일은 백업 후 덮어쓰고, 원본에서 없어진 룰은 백업 후 지웁니다)"
+2. `DRIFTED` 나, 바깥이라 남는 것이 아닌 `ORPHANED` 가 있으면 AskUserQuestion 으로 확인합니다. 프로젝트에서 의도적으로 고친 룰일 수 있습니다:
+   - 질문: "프로젝트의 코드 스타일 룰이 플러그인 원본과 다릅니다. 원본으로 갱신할까요? (바뀐 파일은 백업 후 덮어쓰고, 원본에서 없어진 룰은 백업 후 지웁니다. 프로젝트 바깥의 파일을 가리키는 링크는 백업 없이 링크만 지웁니다)"
    - 선택지: `[갱신 (백업 후 적용)]` `[건너뛰기 (현재 상태 유지)]`
    - 질문할 수 없는 컨텍스트(자동화·headless)에서는 **묻지 않고 건너뛰기**로 처리합니다.
-3. `NEW` 만 있으면 묻지 않고 진행합니다. 덮어쓸 파일이 없습니다.
+3. 바깥이라 남는 `ORPHANED` 를 빼고 `NEW` 만 있으면 묻지 않고 진행합니다. 덮어쓸 파일이 없습니다.
 4. 갱신을 고르면 실행합니다:
    ```bash
    atelier code-style update --plugin-root "${CLAUDE_PLUGIN_ROOT}" --project-dir "${CLAUDE_PROJECT_DIR:-.}"
    ```
    `--lang`·`--app` 을 둘 다 생략하면 설치된 언어·앱 성격 전부를 갱신합니다. 지정하면 그것과 base 만 갱신합니다. `EXCLUDED` 룰은 되살리지 않습니다.
+5. 출력에 `kept:` 줄이 있으면 바깥이라 지우지 않은 룰입니다. 원문의 안내를 전하고 `update` 를 되풀이하지 않습니다.
 
 이전 버전으로 설치한 프로젝트(`common/` 디렉토리가 있고 `installed.json` 이 없음)는 첫 update 에서 `common/*` 이 `ORPHANED`, `base/*` 가 `NEW` 로 나옵니다. 공통 룰이 `base/` 로 옮겨졌기 때문이며 정상입니다. 갱신하면 `common/` 사본은 백업 후 지워지고 `base/` 가 설치되며 기록 파일이 생깁니다.
 
@@ -97,9 +99,9 @@ atelier code-style restore --plugin-root "${CLAUDE_PLUGIN_ROOT}" --project-dir "
 
 ## Step 2e — uninstall
 
-언어나 앱 성격을 뺍니다. 그 사본을 백업 후 지웁니다. 마지막 언어를 빼면 base·앱 성격 룰도 백업 후 지우고 `installed.json` 을 지웁니다.
+언어나 앱 성격을 뺍니다. 그 사본을 백업 후 지웁니다. 마지막 언어를 빼면 base·앱 성격 룰도 백업 후 지우고 `installed.json` 을 지웁니다. 폴더나 룰 파일이 symlink 이면 링크만 지우고 가리키는 곳은 그대로 둡니다. 폴더의 링크와 프로젝트 바깥의 파일을 가리키는 룰의 링크는 백업 없이 지웁니다. 출력에 `only the link to` 가 있으면 가리키는 곳이 남았다고 알립니다.
 
-1. AskUserQuestion 으로 확인합니다: "`<언어·앱 성격>` 코드 스타일 룰을 프로젝트에서 뺄까요? (사본은 백업 후 지웁니다)" — `[빼기]` `[취소]`. 마지막 언어라면 base·앱 성격 룰도 함께 지워진다고 덧붙입니다. 질문할 수 없는 컨텍스트에서는 실행하지 않습니다.
+1. AskUserQuestion 으로 확인합니다: "`<언어·앱 성격>` 코드 스타일 룰을 프로젝트에서 뺄까요? (사본은 백업 후 지웁니다. 폴더의 링크와 프로젝트 바깥의 파일을 가리키는 링크는 백업 없이 링크만 지웁니다)" — `[빼기]` `[취소]`. 마지막 언어라면 base·앱 성격 룰도 함께 지워진다고 덧붙입니다. 질문할 수 없는 컨텍스트에서는 실행하지 않습니다.
 2. 실행합니다:
    ```bash
    atelier code-style uninstall --plugin-root "${CLAUDE_PLUGIN_ROOT}" --project-dir "${CLAUDE_PROJECT_DIR:-.}" --app cli
@@ -118,11 +120,11 @@ atelier code-style restore --plugin-root "${CLAUDE_PLUGIN_ROOT}" --project-dir "
 
 - check: exit `0` 갱신할 것 없음 (`OK`·`EXCLUDED` 만) / `1` `DRIFTED`·`NEW`·`ORPHANED` 발견 / `2` 설치된 언어가 없거나(`NOT_INSTALLED`) CLI 오류.
 - install·update·restore·uninstall: exit `0` 성공 / `2` CLI 오류.
-- **exit 1 은 실패가 아니라 update 의 입력입니다.**
+- **exit 1 은 실패가 아니라 update 의 입력입니다.** 바깥이라 남는 `ORPHANED` 만 있을 때는 예외입니다 (Step 1 참고).
 
 ## 에러 처리
 
-- **ensure-binary 실패** → Rust 툴체인 설치(https://rustup.rs/)를 안내하고 끝냅니다.
+- **ensure-binary 실패** → stderr 원문을 보여 주고 끝냅니다. `Rust toolchain not found` 이면 Rust 툴체인 설치(https://rustup.rs/)를, `Cannot compare` 이면 원문에 적힌 방법을 안내합니다.
 - **check 의 exit 2 이고 stdout 에 `code-style=NOT_INSTALLED` 줄이 있음** → 오류가 아니라 설치된 언어가 없는 것입니다 (Step 1 참고).
 - **그 밖의 exit 2** → stderr 원문을 보여 줍니다. 파일을 직접 고치지 않습니다. 원문을 읽고 아래에서 맞는 원인을 찾아 안내를 덧붙입니다. 맞는 것이 없으면 원문만 전합니다.
   - 고를 수 없는 언어나 앱 성격 → 고를 수 있는 것을 다시 안내합니다. 원문에 목록이 있습니다.
@@ -133,7 +135,11 @@ atelier code-style restore --plugin-root "${CLAUDE_PLUGIN_ROOT}" --project-dir "
   - restore 의 룰 이름이 틀림 (설치하지 않은 그룹, 원본에 없는 룰, `<그룹>/<파일>.md` 가 아닌 모양) → `check` 출력의 룰 이름으로 다시 고르게 안내합니다.
   - 플러그인 안의 룰 원본 폴더가 없거나, 원본에서 한 이름이 언어이면서 앱 성격임 → 플러그인 설치가 깨졌습니다. 플러그인 재설치를 안내합니다.
   - `cannot read the install record` 로 시작함 → 설치 기록이 있을 자리에 끊긴 symlink, 폴더, 권한이 없는 파일 같은 것이 있습니다. 막은 경로와 푸는 방법이 원문에 있습니다. 기록을 되찾는 방법을 먼저 안내합니다. 막은 것을 치우고 `install` 하는 방법은 뺀 룰이 되살아나므로, 기록을 되찾을 수 없을 때만 그 점과 함께 안내합니다.
-  - `installed.json` 의 내용이 틀림 → 설치 기록이 깨졌습니다. 같은 key 가 두 번 있으면 편집기로 하나만 남기도록 안내합니다. 원문에 key 와 줄 번호가 있습니다. 그 밖에는 손으로 고쳤다면 되돌리거나, 지운 뒤 `update` 로 다시 만들도록 안내합니다 (지우면 뺀 룰 기록도 사라집니다).
+  - `installed.json` 의 내용이 틀림 → 설치 기록이 깨졌습니다. 같은 key 가 두 번 있으면 편집기로 하나만 남기도록 안내합니다. 원문에 key 와 줄 번호가 있습니다. 그 밖에는 기록을 지우지 말고 버전 관리에서 되돌리도록 먼저 안내합니다. 원문에 `has a wrong name` 이 있으면 원문이 짚은 이름만 고쳐도 됩니다. 기록을 지우는 방법은 되돌리거나 고칠 수 없을 때만 안내합니다. 지운 뒤 `update` 하면 뺀 룰이 되살아나므로, 이 점을 먼저 알립니다.
+  - `cannot read the rule` 로 시작함 (`cannot read the rules of` 도) → 룰의 사본이나 그룹 폴더가 있는데 읽을 수 없습니다. 끊기거나 자기를 가리키는 symlink, 룰 자리의 폴더나 특수 파일, 그룹 폴더 자리의 파일, 권한이 없는 경로 같은 것입니다. 일부러 뺀 룰이 아닙니다. 막은 경로와 푸는 방법이 원문에 있습니다. 룰을 되찾는 방법(파일이나 폴더를 되돌리기, 링크 고치기, 권한 주기)을 먼저 안내합니다. 막은 것만 치우면 그 룰이 어떻게 되는지도 원문대로 전합니다.
+  - uninstall 이 `the rules are outside the project` 로 시작함 → `.claude` 부터 설치 폴더까지의 symlink 가 프로젝트 바깥을 가리켜서 아무것도 지우지 않았습니다. 다른 프로젝트도 같이 쓰는 룰일 수 있습니다. 이 프로젝트에서만 뗄지, 함께 쓰는 룰까지 지울지 사용자에게 묻고 원문의 방법을 안내합니다. 링크를 지우면 그 링크로 쓰던 다른 설정도 함께 떨어집니다. 링크와 바깥의 파일을 직접 지우지 않습니다.
+  - uninstall 이 `cannot write to` 나 `cannot remove` 로 시작함 → 설치 기록이나 룰이 든 폴더에 쓰거나 룰을 지울 권한이 없어서 아무것도 바꾸지 않았습니다. 막은 경로와 까닭이 원문에 있습니다. 사용자가 권한을 준 뒤 다시 실행하도록 안내합니다. 권한을 대신 바꾸지 않습니다.
+  - `nothing was changed:` 으로 시작하고 `is a symbolic link` 가 있음 → 룰 파일의 symlink 가 프로젝트 바깥의 이름이 다른 파일을 가리킵니다. 원문의 방법대로 사용자가 링크를 지우거나 고치도록 안내합니다. 링크를 지운 룰은 `restore` 로 되살릴 수 있습니다. 링크와 바깥의 파일을 대신 지우지 않습니다.
   - 프로젝트의 룰 사본이 UTF-8 이 아님 → 그 사본의 인코딩을 고치거나 지운 뒤 다시 실행하도록 안내합니다.
 
 ## Output Examples

@@ -8,12 +8,14 @@ pub mod update;
 use crate::code_style::core::record::InstallRecord;
 use crate::code_style::core::rule_fs::RuleTreeFs;
 use crate::code_style::core::types::{
-    rule_name, AppliedChange, ApplyAction, ApplyReport, CodeStylePaths, Group, InstalledError,
-    RuleFinding, RuleStatus, Selection, RULE_EXT,
+    outside_note, rule_name, AppliedChange, ApplyAction, ApplyReport, CodeStylePaths, Group,
+    InstalledError, KeptRule, RuleFinding, RuleStatus, Selection, RULE_EXT,
 };
 use crate::drift::core::artifact::BackupClock;
 use crate::drift::core::types::ArtifactContent;
+use crate::shared::text::escape_unprintable;
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 pub struct CodeStyleDeps<'a> {
     pub fs: &'a dyn RuleTreeFs,
@@ -32,6 +34,26 @@ enum Fix {
     Install(String),
     Sync(String),
     Remove,
+    /// Leaves an orphaned rule outside the project; `note` says why.
+    LeaveOutside {
+        note: String,
+    },
+    Unlink {
+        target: String,
+    },
+    UnlinkWithBackup {
+        target: String,
+    },
+}
+
+struct LinkOut {
+    target: String,
+    real: PathBuf,
+}
+
+struct Original {
+    content: String,
+    outside: Option<String>,
 }
 
 /// The plugin's sources and the project's install as one command sees them.
@@ -158,8 +180,146 @@ impl<'w> Workspace<'w> {
         rule_files(self.deps, &self.paths.source_dir(group))
     }
 
+    /// The copies present, to judge against the plugin.
     fn copies(&self, group: &Group) -> Result<BTreeSet<String>, String> {
-        rule_files(self.deps, &self.paths.install_dir(group))
+        let sources = self.sources(group)?;
+        self.copies_when_readable(group, |file| {
+            Ok(sources.contains(file) || !self.deps.fs.exists(&self.copy_path(group, file)))
+        })
+    }
+
+    fn copies_to_remove(&self, group: &Group) -> Result<BTreeSet<String>, String> {
+        self.copies_when_readable(group, |file| Ok(!self.is_file_outside(group, file)?))
+    }
+
+    /// The copies present, once every rule of `group` is known to be either
+    /// readable or missing. `is_read` tells which ones the command reads.
+    fn copies_when_readable(
+        &self,
+        group: &Group,
+        is_read: impl Fn(&str) -> Result<bool, String>,
+    ) -> Result<BTreeSet<String>, String> {
+        self.require_readable_folder(group)?;
+        let dir = self.paths.install_dir(group);
+        if !self.deps.fs.is_dir(&dir) {
+            return Ok(BTreeSet::new());
+        }
+        let sources = self.sources(group)?;
+        for file in entry_names(self.deps, &dir)? {
+            let is_rule = self.knows(group, &file) || sources.contains(&file);
+            if is_rule && is_read(&file)? {
+                self.require_readable_rule(group, &file)?;
+            }
+        }
+        rule_files(self.deps, &dir)
+    }
+
+    fn is_file_outside(&self, group: &Group, file: &str) -> Result<bool, String> {
+        let copy = self.copy_path(group, file);
+        Ok(self.deps.fs.exists(&copy) && outside_project(self.deps, self.paths, &copy)?.is_some())
+    }
+
+    fn has_copy(&self, group: &Group, file: &str) -> Result<bool, String> {
+        self.require_readable_folder(group)?;
+        self.require_readable_rule(group, file)?;
+        Ok(rule_files(self.deps, &self.paths.install_dir(group))?.contains(file))
+    }
+
+    fn require_readable_folder(&self, group: &Group) -> Result<(), String> {
+        let dir = self.paths.install_dir(group);
+        let Err(obstacle) = self.deps.fs.has_dir(&dir) else {
+            return Ok(());
+        };
+        let name = group.name();
+        let sources = self.sources(group)?;
+        let once_gone = if sources.is_empty() {
+            String::new()
+        } else if sources.iter().any(|file| self.knows(group, file)) {
+            format!(
+                ": the rules of {name} on record then count as left out, \
+                 and restore --rule brings each back"
+            )
+        } else {
+            format!(": the rules of {name} then count as new, and install brings them in")
+        };
+        let link = self.deps.fs.link_target(&dir);
+        let problem = obstacle.for_rules(&dir, link.as_deref(), &once_gone);
+        Err(format!("cannot read the rules of {name}: {problem}"))
+    }
+
+    fn require_readable_rule(&self, group: &Group, file: &str) -> Result<(), String> {
+        let copy = self.copy_path(group, file);
+        let Err(obstacle) = self.deps.fs.has_file(&copy) else {
+            return Ok(());
+        };
+        let rule = escape_unprintable(&format!("{}/{file}", group.name()));
+        let once_gone = if !self.sources(group)?.contains(file) {
+            String::new()
+        } else if self.knows(group, file) {
+            format!(": the rule then counts as left out, and restore --rule {rule} brings it back")
+        } else {
+            ": the rule then counts as new, and install brings it in".to_string()
+        };
+        let problem = if obstacle.is_missing_file() && self.leads_out_to_another_name(&copy)? {
+            obstacle.for_misnamed_rule(file, &once_gone)
+        } else {
+            let link = self.deps.fs.link_target(&copy);
+            obstacle.for_rules(&copy, link.as_deref(), &once_gone)
+        };
+        Err(format!("cannot read the rule {rule}: {problem}"))
+    }
+
+    fn leads_out_to_another_name(&self, copy: &str) -> Result<bool, String> {
+        let real = self.deps.fs.written_path(copy)?;
+        Ok(real.file_name() != Path::new(copy).file_name() && self.is_outside(&real)?)
+    }
+
+    /// Whether a file, or a missing one that would be made, is not in the project.
+    fn is_outside(&self, real: &Path) -> Result<bool, String> {
+        let project = self.deps.fs.real_path(&self.paths.project_dir)?;
+        let is_there = self.deps.fs.exists(&real.to_string_lossy());
+        let known = real.parent().filter(|_| !is_there).unwrap_or(real);
+        Ok(!is_in(self.deps, &project, known))
+    }
+
+    fn folder_outside(&self, group: &Group) -> Result<Option<PathBuf>, String> {
+        outside_project(self.deps, self.paths, &self.paths.install_dir(group))
+    }
+
+    fn link_out(&self, copy: &str) -> Result<Option<LinkOut>, String> {
+        let Some(target) = self.deps.fs.link_target(copy) else {
+            return Ok(None);
+        };
+        let real = outside_project(self.deps, self.paths, copy)?;
+        Ok(real.map(|real| LinkOut { target, real }))
+    }
+
+    fn original(&self, copy: &str) -> Result<Original, String> {
+        let content = read_copy(self.deps, copy)?;
+        let real = self.link_out(copy)?.map(|link| link.real.into_os_string());
+        let outside = real.map(|real| real.into_string()).transpose();
+        let outside = outside.map_err(|real| {
+            escape_unprintable(&format!(
+                "nothing was changed: {copy} leads to {}, which is not valid UTF-8 — \
+                 rename it, then re-run",
+                real.to_string_lossy()
+            ))
+        })?;
+        Ok(Original { content, outside })
+    }
+
+    /// The rules the plugin has for any group that installs into `folder`.
+    fn shipped_into(&self, folder: &Path) -> Result<BTreeSet<String>, String> {
+        let langs = self.langs.iter().cloned().map(Group::Lang);
+        let apps = self.apps.iter().cloned().map(Group::App);
+        let mut shipped = BTreeSet::new();
+        for group in langs.chain(apps).chain([Group::Base]) {
+            let real = self.deps.fs.real_path(&self.paths.install_dir(&group));
+            if real.is_ok_and(|real| real == folder) {
+                shipped.extend(self.sources(&group)?);
+            }
+        }
+        Ok(shipped)
     }
 
     fn copy_path(&self, group: &Group, file: &str) -> String {
@@ -184,14 +344,39 @@ impl<'w> Workspace<'w> {
         for group in groups {
             let sources = self.sources(group)?;
             let copies = self.copies(group)?;
+            let outside = if copies.is_subset(&sources) {
+                None
+            } else {
+                self.folder_outside(group)?
+            };
+            let shipped = match &outside {
+                Some(folder) => self.shipped_into(folder)?,
+                None => BTreeSet::new(),
+            };
             for file in sources.union(&copies) {
                 let name = rule_name(group, file);
                 let copy = self.copy_path(group, file);
                 if !sources.contains(file) {
+                    let (detail, fix) = match &outside {
+                        Some(folder) => {
+                            let real = folder.join(file).to_string_lossy().into_owned();
+                            let note = outside_note(&real, shipped.contains(file));
+                            (format!("{copy} — {note}"), Fix::LeaveOutside { note })
+                        }
+                        None => {
+                            let fix = match self.link_out(&copy)? {
+                                Some(link) => Fix::Unlink {
+                                    target: link.target,
+                                },
+                                None => Fix::Remove,
+                            };
+                            (copy.clone(), fix)
+                        }
+                    };
                     judged.push(JudgedRule {
-                        finding: finding(name, RuleStatus::Orphaned, Some(copy.clone())),
+                        finding: finding(name, RuleStatus::Orphaned, Some(detail)),
                         copy,
-                        fix: Fix::Remove,
+                        fix,
                     });
                     continue;
                 }
@@ -232,21 +417,68 @@ impl<'w> Workspace<'w> {
 
     fn removals(&self, groups: &BTreeSet<Group>) -> Result<Vec<JudgedRule>, String> {
         let mut judged = Vec::new();
+        let mut remove = |name: String, copy: String, fix: Fix| {
+            judged.push(JudgedRule {
+                finding: finding(name, RuleStatus::Orphaned, Some(copy.clone())),
+                copy,
+                fix,
+            });
+        };
         for group in groups {
-            for file in self.copies(group)? {
+            let folder = self.paths.install_dir(group);
+            let target = self.deps.fs.link_target(&folder);
+            if let Some(target) = target.filter(|_| self.deps.fs.is_dir(&folder)) {
+                let name = group.name().to_string();
+                remove(name, folder, Fix::Unlink { target });
+                continue;
+            }
+            for file in self.copies_to_remove(group)? {
                 let copy = self.copy_path(group, &file);
-                judged.push(JudgedRule {
-                    finding: finding(
-                        rule_name(group, &file),
-                        RuleStatus::Orphaned,
-                        Some(copy.clone()),
-                    ),
-                    copy,
-                    fix: Fix::Remove,
-                });
+                let fix = match (self.link_out(&copy)?, self.deps.fs.link_target(&copy)) {
+                    (Some(LinkOut { target, .. }), _) => Fix::Unlink { target },
+                    (None, Some(target)) => Fix::UnlinkWithBackup { target },
+                    (None, None) => Fix::Remove,
+                };
+                remove(rule_name(group, &file), copy, fix);
             }
         }
         Ok(judged)
+    }
+
+    /// Refuses a rule that is a link out of the project to anything but a file
+    /// with the name of the rule. Orphaned rules are not written.
+    fn require_links_to_the_same_rule(&self, judged: &[JudgedRule]) -> Result<(), String> {
+        let fs = self.deps.fs;
+        for JudgedRule { finding, copy, .. } in judged {
+            if finding.status == RuleStatus::Orphaned || fs.link_target(copy).is_none() {
+                continue;
+            }
+            let name = Path::new(copy).file_name().unwrap_or_default();
+            let (problem, advice) = match fs.written_path(copy) {
+                Err(e) => (format!("that cannot be followed ({e})"), "fix it"),
+                Ok(real) => {
+                    let shown = real.to_string_lossy();
+                    let wrong = if !self.is_outside(&real)? {
+                        continue;
+                    } else if real.file_name() != Some(name) {
+                        format!("is not named {}", name.to_string_lossy())
+                    } else if !fs.exists(&shown) {
+                        "is not a file".to_string()
+                    } else {
+                        continue;
+                    };
+                    (
+                        format!("to {shown}, which is outside the project and {wrong}"),
+                        "point it to a file with the name of the rule",
+                    )
+                }
+            };
+            return Err(escape_unprintable(&format!(
+                "nothing was changed: {copy} is a symbolic link {problem}. \
+                 Remove the link or {advice}, then re-run"
+            )));
+        }
+        Ok(())
     }
 
     /// The record to update: the stored one, or for an install made before
@@ -261,7 +493,10 @@ impl<'w> Workspace<'w> {
         }
         for group in self.installed.iter().chain([&Group::Base]) {
             record.add(group);
-            record.set_rules(group, self.copies(group)?);
+            record.set_rules(
+                group,
+                rule_files(self.deps, &self.paths.install_dir(group))?,
+            );
         }
         Ok(record)
     }
@@ -286,18 +521,19 @@ impl<'w> Workspace<'w> {
 fn sync(ws: &Workspace, groups: BTreeSet<Group>) -> Result<ApplyReport, String> {
     let groups = with_base(groups);
     let judged = ws.judge(&groups)?;
+    ws.require_links_to_the_same_rule(&judged)?;
 
     let mut record = ws.base_record()?;
     for group in &groups {
         if ws.ships(group) {
             record.add(group);
             record.set_rules(group, ws.sources(group)?);
-        } else {
+        } else if ws.copies(group)?.is_empty() || ws.folder_outside(group)?.is_none() {
             record.remove(group);
         }
     }
 
-    let report = apply(ws.deps, judged)?;
+    let report = apply(ws, judged)?;
     ws.save_record(&record)?;
     Ok(report)
 }
@@ -398,9 +634,48 @@ fn has_a_shipped_rule(
     paths: &CodeStylePaths,
     group: &Group,
 ) -> Result<bool, String> {
+    let dir = paths.install_dir(group);
+    if !deps.fs.is_dir(&dir) {
+        return Ok(false);
+    }
     let sources = rule_files(deps, &paths.source_dir(group))?;
-    let copies = rule_files(deps, &paths.install_dir(group))?;
-    Ok(!sources.is_disjoint(&copies))
+    Ok(!sources.is_disjoint(&entry_names(deps, &dir)?))
+}
+
+/// Where `path` really is, unless that is in the project.
+fn outside_project(
+    deps: &CodeStyleDeps,
+    paths: &CodeStylePaths,
+    path: &str,
+) -> Result<Option<PathBuf>, String> {
+    let project = deps.fs.real_path(&paths.project_dir)?;
+    let real = deps.fs.real_path(path)?;
+    Ok((!is_in(deps, &project, &real)).then_some(real))
+}
+
+/// Whether `real` is `project` or below it. Both have every symbolic link on
+/// them followed.
+fn is_in(deps: &CodeStyleDeps, project: &Path, real: &Path) -> bool {
+    usual_path(deps, real).starts_with(usual_path(deps, project))
+}
+
+/// `real` as it is usually written. macOS shows what is on its data volume
+/// both there and below `/`, and following links keeps either way to write it.
+/// A link at the usual path is not the same place, though it leads to one.
+fn usual_path(deps: &CodeStyleDeps, real: &Path) -> PathBuf {
+    const DATA_VOLUME: &str = "/System/Volumes/Data";
+    let below = real.strip_prefix(DATA_VOLUME).ok();
+    let usual = below
+        .filter(|_| cfg!(target_os = "macos"))
+        .map(|below| Path::new("/").join(below));
+    usual
+        .filter(|usual| has_no_link(deps, usual) && deps.fs.is_same_entry(usual, real))
+        .unwrap_or_else(|| real.to_path_buf())
+}
+
+fn has_no_link(deps: &CodeStyleDeps, path: &Path) -> bool {
+    path.to_str()
+        .is_some_and(|text| deps.fs.real_path(text).is_ok_and(|real| real == path))
 }
 
 fn subdirs(deps: &CodeStyleDeps, dir: &str) -> Result<BTreeSet<String>, String> {
@@ -423,60 +698,128 @@ fn rule_files(deps: &CodeStyleDeps, dir: &str) -> Result<BTreeSet<String>, Strin
         .collect())
 }
 
+fn entry_names(deps: &CodeStyleDeps, dir: &str) -> Result<BTreeSet<String>, String> {
+    let entries = deps.fs.list_dir(dir)?;
+    Ok([entries.files, entries.dirs, entries.others]
+        .into_iter()
+        .flatten()
+        .collect())
+}
+
 enum Job {
     Install {
         copy: String,
+        /// What is in the way, unless an earlier job removes it.
+        original: Option<Original>,
         content: String,
     },
     Sync {
         copy: String,
-        current: String,
+        original: Original,
         content: String,
+        backup: Option<String>,
     },
     Remove {
         copy: String,
         current: String,
     },
+    Unlink {
+        copy: String,
+        target: String,
+        current: Option<String>,
+    },
 }
 
 /// Reads every file it needs before the first write, so a refusal (non-UTF-8
 /// copy) leaves the project untouched.
-fn apply(deps: &CodeStyleDeps, judged: Vec<JudgedRule>) -> Result<ApplyReport, String> {
+fn apply(ws: &Workspace, judged: Vec<JudgedRule>) -> Result<ApplyReport, String> {
+    let deps = ws.deps;
     let mut jobs = Vec::new();
     let mut report = ApplyReport::default();
     for JudgedRule { finding, copy, fix } in judged {
         match fix {
             Fix::Keep if finding.status == RuleStatus::Excluded => report.excluded += 1,
             Fix::Keep => report.unchanged += 1,
-            Fix::Install(content) => jobs.push(Job::Install { copy, content }),
+            Fix::Install(content) => {
+                let original = if deps.fs.exists(&copy) {
+                    Some(ws.original(&copy)?)
+                } else {
+                    None
+                };
+                jobs.push(Job::Install {
+                    copy,
+                    original,
+                    content,
+                });
+            }
             Fix::Sync(content) => jobs.push(Job::Sync {
-                current: read_copy(deps, &copy)?,
+                original: ws.original(&copy)?,
                 content,
                 copy,
+                backup: None,
             }),
             Fix::Remove => jobs.push(Job::Remove {
                 current: read_copy(deps, &copy)?,
+                copy,
+            }),
+            Fix::LeaveOutside { note } => report.kept.push(KeptRule { path: copy, note }),
+            Fix::UnlinkWithBackup { target } => jobs.push(Job::Unlink {
+                current: Some(read_copy(deps, &copy)?),
+                target,
+                copy,
+            }),
+            Fix::Unlink { target } => jobs.push(Job::Unlink {
+                current: None,
+                target,
                 copy,
             }),
         }
     }
 
     let stamp = deps.clock.backup_timestamp();
+    for job in &mut jobs {
+        if let Job::Sync {
+            original:
+                Original {
+                    content,
+                    outside: Some(real),
+                },
+            backup: made,
+            ..
+        } = job
+        {
+            *made = Some(backup(deps, real, content, &stamp)?);
+        }
+    }
     for job in jobs {
         let change = match job {
-            Job::Install { copy, content } => {
+            Job::Install {
+                copy,
+                original,
+                content,
+            } => {
+                let action = match original.filter(|_| deps.fs.exists(&copy)) {
+                    Some(Original {
+                        content: current,
+                        outside,
+                    }) => ApplyAction::Synced {
+                        backup: backup(deps, &outside.unwrap_or(copy.clone()), &current, &stamp)?,
+                    },
+                    None => ApplyAction::Installed,
+                };
                 deps.fs.write_creating_parents(&copy, &content)?;
-                AppliedChange {
-                    path: copy,
-                    action: ApplyAction::Installed,
-                }
+                AppliedChange { path: copy, action }
             }
             Job::Sync {
                 copy,
-                current,
+                original,
                 content,
+                backup: made,
             } => {
-                let backup = backup(deps, &copy, &current, &stamp)?;
+                let backup = match made {
+                    Some(backup) => backup,
+                    None => backup(deps, &copy, &original.content, &stamp)?,
+                };
                 deps.fs.write(&copy, &content)?;
                 AppliedChange {
                     path: copy,
@@ -491,16 +834,41 @@ fn apply(deps: &CodeStyleDeps, judged: Vec<JudgedRule>) -> Result<ApplyReport, S
                     action: ApplyAction::Removed { backup },
                 }
             }
+            Job::Unlink {
+                copy,
+                target,
+                current,
+            } => {
+                let backup = current
+                    .map(|current| backup(deps, &copy, &current, &stamp))
+                    .transpose()?;
+                deps.fs.remove_file(&copy)?;
+                AppliedChange {
+                    path: copy,
+                    action: ApplyAction::Unlinked { target, backup },
+                }
+            }
         };
         report.changes.push(change);
     }
     Ok(report)
 }
 
+const BACKUP_NAMES: usize = 100;
+
 fn backup(deps: &CodeStyleDeps, copy: &str, current: &str, stamp: &str) -> Result<String, String> {
-    let backup_path = format!("{copy}.bak-{stamp}");
-    deps.fs.write(&backup_path, current)?;
-    Ok(backup_path)
+    let first = format!("{copy}.bak-{stamp}");
+    let others = (2..=BACKUP_NAMES).map(|n| format!("{first}-{n}"));
+    for path in std::iter::once(first.clone()).chain(others) {
+        let is_made = deps.fs.write_new(&path, current);
+        if is_made.map_err(|e| escape_unprintable(&e))? {
+            return Ok(path);
+        }
+    }
+    Err(escape_unprintable(&format!(
+        "no free name for a backup: {first} to {first}-{BACKUP_NAMES} are taken — \
+         move them away, then re-run"
+    )))
 }
 
 fn read_source(deps: &CodeStyleDeps, path: &str) -> Result<String, String> {
