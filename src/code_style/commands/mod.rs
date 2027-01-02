@@ -275,14 +275,15 @@ impl<'w> Workspace<'w> {
 
     fn leads_out_to_another_name(&self, copy: &str) -> Result<bool, String> {
         let real = self.deps.fs.written_path(copy)?;
-        Ok(real.file_name() != Path::new(copy).file_name() && self.is_outside(&real))
+        Ok(real.file_name() != Path::new(copy).file_name() && self.is_outside(&real)?)
     }
 
     /// Whether a file, or a missing one that would be made, is not in the project.
-    fn is_outside(&self, real: &Path) -> bool {
+    fn is_outside(&self, real: &Path) -> Result<bool, String> {
+        let project = self.deps.fs.real_path(&self.paths.project_dir)?;
         let is_there = self.deps.fs.exists(&real.to_string_lossy());
         let known = real.parent().filter(|_| !is_there).unwrap_or(real);
-        !is_in_project(self.deps, self.paths, known)
+        Ok(!is_in(self.deps, &project, known))
     }
 
     fn folder_outside(&self, group: &Group) -> Result<Option<PathBuf>, String> {
@@ -461,7 +462,7 @@ impl<'w> Workspace<'w> {
                 Err(e) => (format!("that cannot be followed ({e})"), "fix it"),
                 Ok(real) => {
                     let shown = real.to_string_lossy();
-                    let wrong = if !self.is_outside(&real) {
+                    let wrong = if !self.is_outside(&real)? {
                         continue;
                     } else if real.file_name() != Some(name) {
                         format!("is not named {}", name.to_string_lossy())
@@ -592,19 +593,34 @@ fn outside_project(
     paths: &CodeStylePaths,
     path: &str,
 ) -> Result<Option<PathBuf>, String> {
+    let project = deps.fs.real_path(&paths.project_dir)?;
     let real = deps.fs.real_path(path)?;
-    Ok((!is_in_project(deps, paths, &real)).then_some(real))
+    Ok((!is_in(deps, &project, &real)).then_some(real))
 }
 
-/// `real` is there, and has no symbolic link on it.
-fn is_in_project(deps: &CodeStyleDeps, paths: &CodeStylePaths, real: &Path) -> bool {
-    let project = Path::new(&paths.project_dir);
-    // macOS can give one file or folder two real paths, one of them below
-    // /System/Volumes/Data.
-    real.ancestors().any(|parent| {
-        let below = real.strip_prefix(parent).unwrap_or(real);
-        deps.fs.is_same_entry(parent, project) && deps.fs.is_same_entry(&project.join(below), real)
-    })
+/// Whether `real` is `project` or below it. Both have every symbolic link on
+/// them followed.
+fn is_in(deps: &CodeStyleDeps, project: &Path, real: &Path) -> bool {
+    usual_path(deps, real).starts_with(usual_path(deps, project))
+}
+
+/// `real` as it is usually written. macOS shows what is on its data volume
+/// both there and below `/`, and following links keeps either way to write it.
+/// A link at the usual path is not the same place, though it leads to one.
+fn usual_path(deps: &CodeStyleDeps, real: &Path) -> PathBuf {
+    const DATA_VOLUME: &str = "/System/Volumes/Data";
+    let below = real.strip_prefix(DATA_VOLUME).ok();
+    let usual = below
+        .filter(|_| cfg!(target_os = "macos"))
+        .map(|below| Path::new("/").join(below));
+    usual
+        .filter(|usual| has_no_link(deps, usual) && deps.fs.is_same_entry(usual, real))
+        .unwrap_or_else(|| real.to_path_buf())
+}
+
+fn has_no_link(deps: &CodeStyleDeps, path: &Path) -> bool {
+    path.to_str()
+        .is_some_and(|text| deps.fs.real_path(text).is_ok_and(|real| real == path))
 }
 
 fn subdirs(deps: &CodeStyleDeps, dir: &str) -> Result<BTreeSet<String>, String> {

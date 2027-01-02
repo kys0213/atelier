@@ -14,7 +14,7 @@ use atelier::code_style::core::types::{CodeStylePaths, Selection};
 use atelier::drift::core::artifact::{ArtifactFs, BackupClock};
 use atelier::drift::core::types::ArtifactContent;
 use atelier::shared::access::Change;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -134,8 +134,6 @@ pub struct MemFs {
     pub real_paths: RefCell<BTreeMap<String, String>>,
     /// Paths that lead to one folder although they are written differently.
     pub same_folders: RefCell<BTreeSet<(PathBuf, PathBuf)>>,
-    /// No two paths can be told to be the same folder.
-    pub hides_same_folders: Cell<bool>,
 }
 
 impl MemFs {
@@ -329,7 +327,7 @@ impl RuleTreeFs for MemFs {
     fn is_same_entry(&self, a: &Path, b: &Path) -> bool {
         let same_folders = self.same_folders.borrow();
         let is_listed = |a: &Path, b: &Path| same_folders.contains(&(a.into(), b.into()));
-        !self.hides_same_folders.get() && (a == b || is_listed(a, b) || is_listed(b, a))
+        a == b || is_listed(a, b) || is_listed(b, a)
     }
 
     fn check_change(&self, _path: &str, _change: Change) -> std::io::Result<()> {

@@ -91,41 +91,28 @@ fn uninstall_requires_a_lang_or_app() {
     assert_eq!(err, "at least one --lang or --app is required");
 }
 
-#[test]
-fn rules_not_known_to_be_in_the_project_are_outside() {
+const ON_THE_DATA_VOLUME: &str = "/System/Volumes/Data";
+
+/// `go` and `rust` installed, with the rules really in `/proj/kept` below
+/// `volume`. `same` are folders of the project that are the same below it.
+fn installed_through(volume: &str, same: &[&str]) -> MemFs {
     let fs = MemFs::installed(&["go", "rust"]);
-    fs.hides_same_folders.set(true);
-
-    let error = run(&fs, &["go"], &[]).unwrap_err();
-
-    assert!(
-        error.starts_with("the rules are outside the project, so nothing was changed: "),
-        "{error}"
-    );
-    assert_eq!(fs.mutation_count(), 0);
-}
-
-/// `go` and `rust` installed in a project whose rules are really in `/other`,
-/// with the folders there that are the same as one in the project.
-fn installed_through_other(same: &[&str]) -> MemFs {
-    let fs = MemFs::installed(&["go", "rust"]);
-    let rules = paths().install_root();
-    let real = rules.replace(PROJECT_DIR, "/other");
-    fs.real_paths.borrow_mut().insert(rules, real);
+    let real = format!("{volume}{PROJECT_DIR}/kept");
+    fs.real_paths
+        .borrow_mut()
+        .insert(paths().install_root(), real);
     for folder in same {
-        let pair = (format!("{PROJECT_DIR}{folder}"), format!("/other{folder}"));
+        let usual = format!("{PROJECT_DIR}{folder}");
+        let other = format!("{volume}{usual}");
         fs.same_folders
             .borrow_mut()
-            .insert((pair.0.into(), pair.1.into()));
+            .insert((usual.into(), other.into()));
     }
     fs
 }
 
-#[test]
-fn rules_that_the_project_does_not_lead_down_to_are_outside() {
-    let fs = installed_through_other(&[""]);
-
-    let result = run(&fs, &["go"], &[]);
+fn assert_outside(fs: &MemFs) {
+    let result = run(fs, &["go"], &[]);
 
     assert_eq!(fs.mutation_count(), 0, "{result:?}");
     let error = result.unwrap_err();
@@ -135,9 +122,10 @@ fn rules_that_the_project_does_not_lead_down_to_are_outside() {
     );
 }
 
+#[cfg(target_os = "macos")]
 #[test]
-fn rules_that_the_project_leads_down_to_are_inside() {
-    let fs = installed_through_other(&["", "/.claude/rules/atelier/code-style"]);
+fn rules_at_the_same_place_on_the_data_volume_are_inside() {
+    let fs = installed_through(ON_THE_DATA_VOLUME, &["/kept"]);
 
     run(&fs, &["go"], &[]).unwrap();
 
@@ -146,4 +134,32 @@ fn rules_that_the_project_leads_down_to_are_inside() {
         fs.content(&record_path()),
         Some(full_record(&["rust"], &[]))
     );
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_path_like_the_data_volume_is_outside_where_there_is_none() {
+    assert_outside(&installed_through(ON_THE_DATA_VOLUME, &["", "/kept"]));
+}
+
+#[test]
+fn rules_not_known_to_be_at_the_usual_path_are_outside() {
+    assert_outside(&installed_through(ON_THE_DATA_VOLUME, &[""]));
+}
+
+#[test]
+fn rules_whose_usual_path_has_a_link_are_outside() {
+    let fs = installed_through(ON_THE_DATA_VOLUME, &["", "/kept"]);
+    let usual = format!("{PROJECT_DIR}/kept");
+    let real = format!("{ON_THE_DATA_VOLUME}{usual}");
+    fs.real_paths.borrow_mut().insert(usual, real);
+
+    assert_outside(&fs);
+}
+
+#[test]
+fn only_the_data_volume_is_another_way_to_write_a_path() {
+    for volume in ["/other", "/System/Volumes/Data2"] {
+        assert_outside(&installed_through(volume, &["", "/kept"]));
+    }
 }
