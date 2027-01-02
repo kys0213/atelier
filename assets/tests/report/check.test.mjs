@@ -6,9 +6,9 @@ import path from 'node:path'
 import { after, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { bakeDiagrams } from '../../scripts/report/bake.mjs'
+import { bakeDiagrams } from '../../skills/communicate/scripts/bake.mjs'
 
-const SCRIPT = fileURLToPath(new URL('../../scripts/report/render-report.mjs', import.meta.url))
+const SCRIPT = fileURLToPath(new URL('../../skills/communicate/scripts/render-report.mjs', import.meta.url))
 const LOADER = '<!-- mermaid:start -->\n<script type="module">/* loader */</script>\n<!-- mermaid:end -->'
 const page = (body, { loader = true } = {}) =>
   `<!doctype html><html><head><title>t</title></head><body>${body}${loader ? LOADER : ''}</body></html>`

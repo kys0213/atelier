@@ -6,7 +6,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-const SOURCE = fileURLToPath(new URL('../../scripts/report/', import.meta.url))
+const SOURCE = fileURLToPath(new URL('../../skills/communicate/scripts/', import.meta.url))
 
 let root
 let repo

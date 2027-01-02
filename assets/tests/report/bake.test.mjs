@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
-import { bakeDiagrams, inspectReport, judgeFile } from '../../scripts/report/bake.mjs'
+import { bakeDiagrams, inspectReport, judgeFile } from '../../skills/communicate/scripts/bake.mjs'
 
 const LOADER = '<!-- mermaid:start -->\n<script type="module">/* loader */</script>\n<!-- mermaid:end -->'
 
