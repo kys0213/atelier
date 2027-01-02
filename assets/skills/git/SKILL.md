@@ -31,14 +31,14 @@ allowed-tools: Bash, AskUserQuestion
 [ -f ~/.git-workflow-env ] && source ~/.git-workflow-env
 ```
 
-- 통합 setup 의 git 모듈이 `~/.git-workflow-env` 를 생성 (GH_HOST 등)
-- GitHub Enterprise 사용 시 필수
+- GitHub Enterprise 를 쓰면 이 파일이 필요합니다. 없으면 사용자에게 호스트 이름을 확인받아 `export GH_HOST=<호스트>` 한 줄로 만듭니다.
+- github.com 만 쓰면 만들지 않습니다.
 
 ---
 
 ## 도구 경계 (CLI vs plain git/gh)
 
-git 연산마다 **정답 도구가 하나**입니다. setup 실행 시 단일 `atelier` 바이너리가 `~/.local/bin/atelier`에 설치됩니다.
+git 연산마다 **정답 도구가 하나**입니다. CLI 는 `~/.local/bin/atelier` 의 바이너리 하나입니다.
 
 | 분류 | 도구 | 연산 |
 |---|---|---|

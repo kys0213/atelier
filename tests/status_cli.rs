@@ -61,6 +61,18 @@ fn an_old_plugin_is_reported_with_the_way_out_in_order() {
 }
 
 #[test]
+fn the_skills_are_offered_only_without_the_old_plugin() {
+    let install = "atelier plugins install";
+    report(&listing(json!([]))).stdout(contains(install));
+    for version in ["0.68.0", "0.68.3"] {
+        report(&listing(json!([plugin(version, "user")])))
+            .stdout(contains(install).not())
+            .stdout(contains("claude plugin uninstall").not())
+            .stdout(contains("옛 플러그인을 계속 쓰세요"));
+    }
+}
+
+#[test]
 fn each_project_folder_gets_its_own_update_command() {
     report(&listing(json!([
         plugin("0.68.0", "user"),
@@ -245,7 +257,7 @@ fn the_help_tells_what_status_shows_and_its_exit_codes() {
         let help = String::from_utf8(run.success().get_output().stdout.clone()).unwrap();
         help.split_whitespace().collect::<Vec<_>>().join(" ")
     };
-    let shows = "Show the CLI version, the automations in Orca, and whether an old atelier plugin can overwrite this CLI";
+    let shows = "Show the CLI version, the automations in Orca, what is installed for coding agents, and whether an old atelier plugin can overwrite this CLI";
     assert!(help(&["--help"]).contains(shows));
     let own = help(&["status", "--help"]);
     for part in [

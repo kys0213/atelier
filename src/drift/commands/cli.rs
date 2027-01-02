@@ -5,7 +5,8 @@ use crate::assets::source::PluginSource;
 use crate::drift::commands;
 use crate::drift::commands::DriftDeps;
 use crate::drift::core::artifact::{create_artifact_fs, create_backup_clock};
-use crate::drift::core::types::{DriftPaths, SyncTarget};
+use crate::drift::core::types::{DriftPaths, SyncReport, SyncTarget};
+use crate::plugins::commands::alongside::Found;
 use clap::{Args, Parser, Subcommand};
 
 #[derive(Parser)]
@@ -84,6 +85,38 @@ fn fail(message: &str) -> i32 {
     2
 }
 
+fn warn(why: &str) {
+    eprintln!("Warning: {why}");
+}
+
+/// Keeps the record of `atelier plugins` true.
+fn sync(
+    deps: &DriftDeps,
+    paths: &DriftPaths,
+    target: SyncTarget,
+    name: Option<&str>,
+) -> Result<Vec<SyncReport>, String> {
+    let installed = match Found::now()? {
+        Found::Nothing => None,
+        Found::Unreadable(why) => {
+            warn(&why);
+            None
+        }
+        Found::Installed(installed) => Some(installed),
+    };
+    let refusal = installed
+        .as_ref()
+        .and_then(|installed| installed.refusal(deps.fs, paths, target, name));
+    if let Some(refusal) = refusal {
+        return Err(refusal);
+    }
+    let reports = commands::sync::run(deps, paths, target, name)?;
+    if let Some(Err(why)) = installed.map(|installed| installed.record_rules()) {
+        warn(&why);
+    }
+    Ok(reports)
+}
+
 /// `argv` includes the leading program name.
 pub fn run_from<I, T>(argv: I) -> i32
 where
@@ -123,7 +156,7 @@ pub fn run(cli: Cli) -> i32 {
         Commands::Sync { target, name, args } => {
             match args
                 .resolve()
-                .and_then(|paths| commands::sync::run(&deps, &paths, target, name.as_deref()))
+                .and_then(|paths| sync(&deps, &paths, target, name.as_deref()))
             {
                 Ok(reports) => (reports.iter().map(|r| r.render()).collect(), 0),
                 Err(e) => return fail(&e),

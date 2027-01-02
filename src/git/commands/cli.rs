@@ -1,5 +1,6 @@
 use crate::git::commands;
 use crate::git::commands::guard::{GuardTargetKind, HookPayload};
+use crate::git::commands::guard_setup::{GuardSetupDeps, GuardSetupInput};
 use crate::git::commands::hook::{create_hook_command, HookAction, HookFs};
 use crate::git::commands::user_folders::UserFolders;
 use crate::git::core::git::{create_git_service, RealGitServiceFactory};
@@ -8,9 +9,10 @@ use crate::git::core::guard::create_guard_service;
 use crate::git::core::installed_cli::RealInstalledCli;
 use crate::git::core::pr_guard::create_pr_guard_service;
 use crate::git::types::{
-    CmdResult, GuardDecision, HookListInput, HookRegisterInput, HookScope, HookUnregisterInput,
-    OnFailure, OpaqueExecPolicy, ReviewsInput,
+    CmdResult, GuardDecision, GuardSetupOutput, HookListInput, HookRegisterInput, HookScope,
+    HookUnregisterInput, OnFailure, OpaqueExecPolicy, ReviewsInput,
 };
+use crate::plugins::commands::alongside::Found;
 use crate::shared::process::{default_project_dir, read_stdin_raw};
 use crate::shared::replace::replace_file;
 use clap::{Parser, Subcommand};
@@ -98,11 +100,26 @@ pub enum SetupCommand {
     },
 }
 
-fn user_folders() -> UserFolders {
-    UserFolders {
-        home: std::env::var_os("HOME"),
-        claude_config_dir: std::env::var_os("CLAUDE_CONFIG_DIR"),
+/// Keeps the record of `atelier plugins` true.
+fn set_up_guard(deps: &GuardSetupDeps, input: &GuardSetupInput) -> CmdResult<GuardSetupOutput> {
+    let warn = |why: &str| eprintln!("경고: {why}");
+    let is_of_user = input.scope == HookScope::User && !input.dry_run;
+    let installed = match is_of_user.then(Found::now) {
+        None | Some(Ok(Found::Nothing)) => None,
+        Some(Ok(Found::Unreadable(why))) => {
+            warn(&why);
+            None
+        }
+        Some(Ok(Found::Installed(installed))) => Some(installed),
+        Some(Err(why)) => return CmdResult::Err(why),
+    };
+    let result = commands::guard_setup::run(deps, input);
+    if let (Some(installed), CmdResult::Ok(done)) = (installed, &result) {
+        if let Err(why) = installed.record_guards(&done.settings_path, !input.existing_only) {
+            warn(&why);
+        }
     }
+    result
 }
 
 struct RealHookFs;
@@ -280,7 +297,7 @@ pub fn run(cli: Cli) -> i32 {
                 return output::<()>(CmdResult::Err(refusal));
             }
             let handled = default_project_dir(project_dir.clone());
-            if let Some(warning) = user_folders().unread_settings_warning(&handled) {
+            if let Some(warning) = UserFolders::from_env().unread_settings_warning(&handled) {
                 eprintln!("경고: {warning}");
             }
             let fs = RealHookFs;
@@ -328,21 +345,21 @@ pub fn run(cli: Cli) -> i32 {
                 let fs = RealHookFs;
                 let hook = create_hook_command(&fs);
                 let installed = RealInstalledCli::new(std::env::var_os("HOME"));
-                let deps = commands::guard_setup::GuardSetupDeps {
+                let deps = GuardSetupDeps {
                     warmer: &git,
                     git: &git,
                     gh: &github,
                     installed: &installed,
                     hook: &hook,
                 };
-                let input = commands::guard_setup::GuardSetupInput {
+                let input = GuardSetupInput {
                     project_dir,
                     scope,
                     existing_only,
                     dry_run,
-                    user: user_folders(),
+                    user: UserFolders::from_env(),
                 };
-                let result = commands::guard_setup::run(&deps, &input);
+                let result = set_up_guard(&deps, &input);
                 if let CmdResult::Ok(done) = &result {
                     for warning in &done.warnings {
                         eprintln!("경고: {warning}");

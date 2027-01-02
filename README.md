@@ -55,9 +55,45 @@ macOS arm64 와 Linux x86_64 에서 `~/.local/bin/atelier` 에 설치해요. 브
 - **파일 잠금을 지원하지 않는 파일 시스템**: 일부 네트워크 드라이브처럼 잠글 수 없는 곳에 홈 폴더가 있으면 `atelier config set` 처럼 `~/.atelier` 에 쓰는 명령이 저장하지 않고 오류로 끝나요.
 - **Orca 자동화 (선택)**: Orca 를 쓰면 `atelier ade plugin install --orca` 로 새 이슈와 점검 고장을 확인하는 자동화 두 개를 등록할 수 있어요. 무엇을 확인하는지는 아래 [점검](#점검-atelier-check)에 있어요. 바꿀 것을 보여 주고 확인받은 뒤에 등록해요. macOS arm64 의 Orca 1.4.329 에서 등록, 새 이슈로 봇 깨우기, 제거를 확인했어요. 확인한 조건과 확인하지 않은 것은 [1.0.0 릴리즈 노트](release-notes/1.0.0.md)에 있어요.
 - **원격 `origin` 이 없는 저장소의 guard**: guard 는 기본 브랜치를 `origin` 에서 찾아요. 찾지 못하면 `main` 의 편집도 통과시켜요. 이런 저장소에서는 그 저장소에서 `atelier git setup guard --project-dir . --scope project` 로 프로젝트에 등록하고, `.claude/settings.json` 에서 `atelier git guard write` 와 `atelier git guard commit` 바로 뒤에 ` --default-branch main` 을 넣으세요. 기본 브랜치가 `main` 이 아니면 `main` 대신 그 이름을 적으세요. 다시 등록해도 이 값은 남아요.
-- **상태 확인**: `atelier status` 가 Orca 자동화의 상태와 할 일, 갱신할 옛 플러그인과 명령을 보여 줘요. 아무것도 바꾸지 않아요.
+- **상태 확인**: `atelier status` 가 Orca 자동화의 상태와 할 일, 코딩 에이전트에 놓은 것(1.1.0 부터), 갱신할 옛 플러그인과 명령을 보여 줘요. 아무것도 바꾸지 않아요.
   - **종료 코드**: 할 일이 있거나 일부를 읽지 못해도 0 이에요. 표준 출력에 쓰지 못하면 1, 인자가 틀리면 2 예요. script 에서 할 일이 있는지 알려 주는 값은 `status` 에 없어요.
   - `claude` 를 감싼 스크립트가 터미널(`/dev/tty`)에서 입력을 읽거나 `stty` 로 터미널 설정을 바꾸면 5초 뒤에 "확인하지 못했습니다"가 나와요. 종료 코드는 0 이에요. 그 스크립트에서 `claude plugin list --json` 은 터미널을 쓰지 않고 바로 실행하게 하세요.
+
+### Claude Code 에 스킬 놓기 (`atelier plugins`)
+
+`atelier --version` 이 1.1.0 보다 낮으면 이 명령이 없어요. 플러그인을 쓰지 않는 사용자는 CLI 에 든 스킬을 Claude Code 에 바로 놓을 수 있어요. CLI 와 스킬의 버전이 늘 같아요.
+
+> 옛 플러그인 `atelier@kys-claude-plugin` 을 쓰고 있으면 지금은 그대로 쓰세요. Claude Code 는 이름이 같은 둘 가운데 옛것만 로드해서, 이 명령은 아무것도 바꾸지 않고 1 로 끝나요. 옮기는 방법은 아직 준비하고 있어요.
+
+1. 설치해요. 바꿀 것을 보여 주고 확인받은 뒤에 놓아요. 스킬은 늘 놓고, 아래 항목은 처음에 하나씩 물어요.
+
+   ```bash
+   atelier plugins install --agent claude-code
+   ```
+
+2. 열려 있는 Claude Code 세션을 다시 시작해요.
+3. CLI 를 업데이트한 뒤에는 놓은 것도 맞춰요. 고친 파일은 그대로 둬요.
+
+   ```bash
+   atelier plugins update
+   ```
+
+| 항목 | 켜면 |
+|---|---|
+| `style` | 모든 답변에 atelier 의 말투를 적용해요 |
+| `rules` | `~/.claude/CLAUDE.md` 에 작업 규칙 블록을, `~/.claude/rules/atelier/` 에 문서 규칙을 놓아요 |
+| `guard` | 보호 브랜치에서 편집과 커밋을 막아요 |
+| `push-check` | push 하지 않은 커밋이 열린 PR 에 있으면 끝내기 전에 알려요 |
+| `agent-teams` | Claude Code 의 agent team(실험 기능)을 켜요 |
+| `model-check` | 모델을 정하지 않은 하위 에이전트를 막아요 |
+
+- **더하고 빼기**: `atelier plugins install --agent claude-code --with rules,guard --without style` 처럼 적어요. 적지 않은 항목은 바뀌지 않아요.
+- **script 에서 실행할 때**: `--yes` 를 붙여요. 처음 설치하면 스킬만 놓으니 나머지는 `--with` 로 적어요.
+- **상태**: `atelier plugins status` 가 항목마다 한 줄로 답해요. **종료 코드 0 은 guard 가 막는다는 뜻이 아니에요.** `claude-code/guard=ENFORCED` 인지 보세요. 저장소의 설정, 관리 설정, `claude` 의 실행 인자가 hook 을 끈 것과, 개인 `settings.json` 의 다른 값이 틀려 Claude Code 가 그 파일을 적용하지 않은 것은 알 수 없어요.
+- **고친 것을 되돌리기**: 그 파일이나 블록을 지우고 설치 명령을 다시 실행해요.
+- **팀과 함께 쓰기**: 프로젝트 설정으로 팀원에게 나눠 주는 방법은 없어요. 저마다 설치해요.
+
+무엇을 바꾸고 무엇을 남기는지는 [spec](spec/concerns/agent-plugins.md)에 있어요.
 
 ### 제거와 0.68.x 로 돌아가기
 
@@ -74,18 +110,25 @@ macOS arm64 와 Linux x86_64 에서 `~/.local/bin/atelier` 에 설치해요. 브
    - **1 로 끝났을 때**: 화면의 할 일을 한 뒤 다시 실행해요. 같은 작업의 복사본이 둘 이상이고 켜진 것이 있으면, 복사본은 바꾸지 않고 ID 만 알려 줘요. Orca 에서 직접 끄거나 지우세요.
    - **Orca 를 이미 지웠을 때**: 이 명령은 `orca` 를 찾지 못해 1 로 끝나요. Orca 를 다시 쓰지 않으면 이 단계를 건너뛰어요. 다시 설치하면 이 자동화가 남아 있는지는 확인하지 못했으니, Orca 의 자동화 목록을 직접 보세요.
 
-2. guard 를 등록했으면 편집기로 `~/.claude/settings.json` 을 열어 `hooks.PreToolUse` 에서 `atelier git guard` 가 든 항목을 지워요. 프로젝트에 등록했으면 그 저장소의 `.claude/settings.json` 과 `.claude/settings.local.json` 에서도 지워요.
-3. CLI 를 지워요.
+2. `atelier plugins` 로 설치했으면 지워요. 고친 것은 남기고 알려 줘요. 1 로 끝나면 화면의 할 일을 한 뒤 다시 실행해요. `plugins` 명령이 없는 1.0.x 로 내릴 때도 먼저 실행해요.
+
+   ```bash
+   atelier plugins uninstall --agent claude-code
+   ```
+
+3. `atelier git setup guard` 로 guard 를 등록했으면 편집기로 `~/.claude/settings.json` 을 열어 `hooks.PreToolUse` 에서 `atelier git guard` 가 든 항목을 지워요. 프로젝트에 등록했으면 그 저장소의 `.claude/settings.json` 과 `.claude/settings.local.json` 에서도 지워요.
+4. CLI 를 지워요.
 
    ```bash
    rm ~/.local/bin/atelier
    ```
 
    아래는 남아요.
-   - **`~/.atelier`**: 설정, 설치 기록, 처리 기록과 잠금 파일(`.lock`)이에요. 1번이 0 으로 끝나 자동화를 지우거나 껐고 atelier 를 다시 쓰지 않으면 폴더째 지워도 돼요. 지운 뒤 다시 설치하면 저장소와 봇 같은 설정을 새로 정해요. 1번을 끝내기 전에 지우면 설치 기록이 없어져, 1번이 자동화를 지우지 못하고 끄기만 해요. 같은 작업의 자동화가 둘 이상이고 켜진 것이 있으면 끄지도 않아요.
-   - **`settings.json` 의 빈 `PreToolUse` 배열**: 2번에서 지운 guard 가 마지막 항목이었으면 남아요. 지워도 돼요.
+   - **`~/.atelier`**: 설정, 설치 기록, 처리 기록과 잠금 파일(`.lock`)이에요. 1번과 2번이 0 으로 끝났고 atelier 를 다시 쓰지 않으면 폴더째 지워도 돼요. 2번을 끝내기 전에 지우면 Claude Code 에 놓은 스킬도 사라져요. 지운 뒤 다시 설치하면 저장소와 봇 같은 설정을 새로 정해요. 1번을 끝내기 전에 지우면 설치 기록이 없어져, 1번이 자동화를 지우지 못하고 끄기만 해요. 같은 작업의 자동화가 둘 이상이고 켜진 것이 있으면 끄지도 않아요.
+   - **`settings.json` 의 빈 `PreToolUse` 배열**: 3번에서 지운 guard 가 마지막 항목이었으면 남아요. 지워도 돼요.
+   - **빈 `CLAUDE.md` 와 `{}` 만 든 `settings.json`**: 2번이 내용만 지우고 파일은 남겨요. 지워도 돼요.
 
-4. 0.68.x 로 돌아가려면 옛 플러그인에서 `/atelier:setup` 을 실행해요. CLI 를 다시 빌드하고, guard 를 고르면 옛 방식으로 등록해요.
+5. 0.68.x 로 돌아가려면 옛 플러그인에서 `/atelier:setup` 을 실행해요. CLI 를 다시 빌드하고, guard 를 고르면 옛 방식으로 등록해요.
 
 ## 점검 (`atelier check`)
 
@@ -185,7 +228,7 @@ cargo build --release --locked
 
 PR 을 올리기 전에 실행해요. CI 도 같은 검사를 하고, 이력의 비밀 값도 검사해요.
 
-`install.sh` 를 BusyBox 로도 시험하려면 Linux 에서 `INSTALL_TEST_BUSYBOX=$(command -v busybox) cargo test --locked --test install_sh` 를 실행해요. 바이너리에 든 산출물을 Claude Code 가 플러그인으로 받아들이는지 보려면 `PLUGIN_TEST_CLAUDE=$(command -v claude) cargo test --locked --test assets_built_in` 을 실행해요.
+`install.sh` 를 BusyBox 로도 시험하려면 Linux 에서 `INSTALL_TEST_BUSYBOX=$(command -v busybox) cargo test --locked --test install_sh` 를 실행해요. 바이너리에 든 산출물을 Claude Code 가 플러그인으로 받아들이는지 보려면 `PLUGIN_TEST_CLAUDE=$(command -v claude) cargo test --locked --test assets_built_in --test plugins_cli` 를 실행해요.
 
 ```bash
 cargo fmt --check

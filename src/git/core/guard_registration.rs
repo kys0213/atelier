@@ -6,6 +6,7 @@ use crate::git::core::hook_groups::{add_hook, drop_empty_groups, groups_mut};
 use crate::git::types::{
     DetectedBranch, GuardChange, GuardTargetKind, HookScope, InvalidTimeout, OnFailure,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 const HOOK_TYPE: &str = "PreToolUse";
@@ -314,4 +315,88 @@ pub fn guards_to_tell(settings: &Value, is_read: bool) -> Vec<String> {
         .map(str::to_string)
         .chain(foreign.into_iter().map(|entry| entry.command))
         .collect()
+}
+
+/// A hook in the settings of the user.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WrittenHook {
+    pub event: String,
+    pub matcher: Option<String>,
+    pub hook: Value,
+}
+
+/// The guards in the settings of the user.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UserGuards {
+    /// The ones nobody changed, in file order.
+    pub own: Vec<WrittenHook>,
+    /// The commands of the others.
+    pub changed: Vec<String>,
+}
+
+impl UserGuards {
+    /// `written` is what atelier is known to have registered.
+    pub fn find(settings: &Value, written: &[WrittenHook]) -> Self {
+        let (found, foreign) = find_guards(settings);
+        let (own, changed): (Vec<_>, Vec<_>) = found
+            .into_iter()
+            .map(|entry| entry.guard)
+            .partition(|guard| is_own(guard, written));
+        let changed = changed.iter().filter_map(|guard| command_of(&guard.hook));
+        UserGuards {
+            own: own.iter().map(written_hook).collect(),
+            changed: changed
+                .map(str::to_string)
+                .chain(foreign.into_iter().map(|entry| entry.command))
+                .collect(),
+        }
+    }
+
+    /// Whether every guard that `rewrite` installs is among the own ones.
+    pub fn is_complete(&self) -> bool {
+        let commands = self.own.iter().filter_map(|own| command_of(&own.hook));
+        let found: Vec<GuardTargetKind> = commands
+            .filter_map(GuardCommand::parse)
+            .map(|command| command.target)
+            .collect();
+        INSTALLED_GUARDS.iter().all(|target| found.contains(target))
+    }
+}
+
+fn written_hook(guard: &GuardHook) -> WrittenHook {
+    WrittenHook {
+        event: HOOK_TYPE.to_string(),
+        matcher: guard.matcher.clone(),
+        hook: guard.hook.clone(),
+    }
+}
+
+/// A default branch in the settings of the user is a choice of the user: it
+/// leaves the other repositories without protection.
+fn is_own(guard: &GuardHook, written: &[WrittenHook]) -> bool {
+    let has_no_choice = is_untouched(guard) && !guard.command.names_default_branch();
+    has_no_choice || written.contains(&written_hook(guard))
+}
+
+/// Removes the guards nobody changed, and the lists that then are empty.
+pub fn remove_own(settings: &mut Value, written: &[WrittenHook]) -> Result<(), String> {
+    let (found, _) = find_guards(settings);
+    let own = found
+        .iter()
+        .filter(|entry| is_own(&entry.guard, written))
+        .rev();
+    for entry in own {
+        let groups = groups_mut(settings, HOOK_TYPE)?;
+        let hooks = groups[entry.group]["hooks"].as_array_mut();
+        let hooks = hooks.ok_or("hooks is not an array")?;
+        hooks.remove(entry.index);
+        if hooks.is_empty() {
+            groups.remove(entry.group);
+        }
+        if groups.is_empty() {
+            let events = settings["hooks"].as_object_mut();
+            events.map(|events| events.shift_remove(HOOK_TYPE));
+        }
+    }
+    Ok(())
 }

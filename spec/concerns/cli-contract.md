@@ -38,6 +38,8 @@ UTF-8 이 아닌 인자는 명령에 닿기 전에 거절해서 모두 2 예요.
 | `drift check` | 할 일이 없음. 설치하지 않은 것만 있어도 0 | 원본과 다르거나 새로 생긴 것이 있음 | 틀린 인자, 실행하지 못함 | |
 | `code-style check` | 할 일이 없음 | 원본과 다르거나, 새로 생겼거나, 원본에서 없어진 것이 있음 | 틀린 인자, 실행하지 못함, 설치된 언어가 없음 | |
 | `drift sync`, `code-style` 의 나머지 | 성공 | | 틀린 인자, 실행하지 못함 | |
+| `plugins install`, `plugins update`, `plugins uninstall` | 끝났고 할 일이 없음. 사용자가 고쳐 둔 것만 남아도 0. `--dry-run` 으로 보여 줌 | 거절했거나, 실패했거나, 확인받지 못했거나, 사용자가 할 일이 남음. 고친 guard 를 남긴 것과, 제거한 뒤 개인 설정에 `atelier` 를 부르는 hook 이 남은 것도 1 | 틀린 인자나 환경 변수 | |
+| `plugins status` | 할 일이 없음 | 할 일이 있거나 확인하지 못함 | 틀린 인자나 환경 변수 | |
 | `git guard`, `git pr-guard` | 허용하거나 사용자에게 물음 | 틀린 인자. 호출을 검사하지 않음 | 막음. git 의 답을 얻지 못해 막는 것도 2 | |
 | `git hook`, `git reviews`, `git setup guard` | 성공 | 실패. `git hook` 의 하위 명령이 없거나 틀린 것, 종류나 명령이 빠졌거나 빈 것, `git hook` 의 남는 인자도 1 | 모르는 옵션, 틀린 값, 빠진 필수 인자. `git hook register` 의 1 보다 작은 `--timeout` 과, `register` 에만 있는 `--timeout`, `--on-failure` 를 `unregister` 나 `list` 에 준 것도 2. `git reviews` 와 `git setup guard` 는 남는 인자도 2 | |
 | `session`, `orchestrator` | 출력하지 못한 때를 빼고 언제나 0. 틀린 인자도 0 | | | |
@@ -45,9 +47,12 @@ UTF-8 이 아닌 인자는 명령에 닿기 전에 거절해서 모두 2 예요.
 - `git guard` 와 `git pr-guard` 의 2 는 Claude Code 가 도구 호출을 막는 신호라서, guard 는 막을 때에만 2 로 답해요. 없거나 틀린 대상, 모르는 옵션, 틀리거나 빠진 값, 남는 인자는 모두 1 이에요. 다만 `atelier git --x guard write` 처럼 `guard` 앞에 놓인 틀린 옵션과 UTF-8 이 아닌 인자는 guard 에 닿기 전에 거절해서 2 예요. 1 일 때 무엇이 틀렸는지와 이번 호출을 검사하지 않았다는 것을 표준 오류에 적어요.
 - 그 1 이 도구 호출을 막는지는 hook 에 적힌 명령이 정해요. 전체는 아래 [guard 를 부르는 hook](#guard-를-부르는-hook)에 있어요.
 - `session push-check` 의 판정은 표준 출력의 JSON 으로 답해요. hook 이 0 이 아닌 코드로 세션이 끝나는 것을 막지 않게 하려는 거예요.
-- 읽는 쪽이 닫힌 pipe 처럼 답을 출력하지 못했을 때, `drift`, `code-style`, `git`, `session`, `orchestrator` 의 코드는 정하지 않아요. 지금은 101 일 때가 많아요. `--help` 와 `--version` 을 빼면 `check`, `ade`, `status`, `config` 는 정한 코드로 답해요.
+- 읽는 쪽이 닫힌 pipe 처럼 답을 출력하지 못했을 때, `drift`, `code-style`, `git`, `session`, `orchestrator` 의 코드는 정하지 않아요. 지금은 101 일 때가 많아요. `--help` 와 `--version` 을 빼면 `check`, `ade`, `plugins`, `status`, `config` 는 정한 코드로 답해요.
 - `code-style` 의 모든 명령은 설치 기록 `installed.json` 이 있는데 읽지 못하면 2 로 끝나고 아무것도 바꾸지 않아요. 끊긴 symlink, 폴더, 권한이 없는 것도 읽지 못한 것이에요. 아무것도 없을 때만 설치 기록이 없는 것으로 봐요.
-- 하위 명령 없이 부르면 `drift`, `code-style`, `git`, `session`, `orchestrator` 는 도움말을 보여 주고 0 이에요. `check`, `ade`, `config` 와 `atelier` 만 부른 것은 2 예요.
+- 하위 명령 없이 부르면 `drift`, `code-style`, `git`, `session`, `orchestrator` 는 도움말을 보여 주고 0 이에요. `check`, `ade`, `plugins`, `config` 와 `atelier` 만 부른 것은 2 예요.
+- **`plugins` 의 0 은 guard 가 막는다는 뜻이 아니에요.** guard 를 고르지 않아도 0 이에요. 막는지는 [`claude-code/guard` 줄](#plugins-status)로 판단하세요.
+- `plugins` 의 1 은 "바꾸지 못함"과 "바꿨고 할 일이 남음"을 구분하지 않아요. 무엇이 놓였는지는 `plugins status` 로 보세요.
+- `drift sync` 는 [`plugins` 가 놓은 규칙](agent-plugins.md#다른-명령과-함께-쓰기)을 다른 원본으로 바꾸려고 하면 2 로 끝나고 아무것도 바꾸지 않아요.
 
 ### guard 를 부르는 hook
 
@@ -71,11 +76,12 @@ JSON 이 아니지만 형식을 고정한 표준 출력이에요. 표준 오류�
 | `atelier --version` | 출력은 `atelier <버전>` 한 줄뿐이에요 |
 | `drift check` | 점검한 것마다 [상태 줄](#상태-줄) 하나가 나와요 |
 | `code-style check` | 점검한 룰마다 [상태 줄](#상태-줄) 하나가 나와요. 설치된 언어가 없으면 한 줄뿐이에요 |
+| `plugins status` | 놓는 것마다 [상태 줄](#상태-줄) 하나가 나와요 |
 | `config get <key>` | 값마다 한 줄이고, 다른 글은 나오지 않아요 |
 
 ### 상태 줄
 
-`drift check` 와 `code-style check` 는 `<이름>=<STATUS>` 로 시작하는 줄로 답해요. 읽는 규칙은 둘이 같아요.
+`drift check`, `code-style check`, `plugins status` 는 `<이름>=<STATUS>` 로 시작하는 줄로 답해요. 읽는 규칙은 셋이 같아요.
 
 - `<이름>` 은 첫 `=` 앞까지, `<STATUS>` 는 그 뒤 첫 공백이나 줄 끝까지예요. STATUS 뒤에 ` (경로나 까닭)` 이 붙을 수 있고, 괄호 안의 글은 계약이 아니에요.
 - 이 모양이 아닌 줄은 무시하세요. 지금은 끝의 요약 한 줄(`→ 5 checked, …`)이 그래요.
@@ -118,6 +124,25 @@ JSON 이 아니지만 형식을 고정한 표준 출력이에요. 표준 오류�
   - 그 밖의 폴더는 `.md` 파일이 하나 이상 있거나 폴더가 symlink 이면 언어예요.
 - 설치 기록의 `langs` 에 원본의 앱 성격이 있고, 그 이름이 `apps` 에도 있거나 그 룰이 기록이나 폴더에 하나라도 있으면 언어가 아니라 앱 성격으로 읽어요. 기록을 쓰는 명령이 기록을 바로잡아요. 그 밖에는 폴더가 위의 기준으로 언어일 때만 설치된 언어예요.
 - 설치된 언어가 없는지는 종료 코드 2 와 이 상태 줄로 판단하세요. 플러그인의 스킬도 이 줄을 읽어요. 표준 오류의 `Error: no code-style language installed` 는 계약이 아니에요. 이 문구로 판단하는 옛 플러그인이 있어서 남겨 둬요.
+
+### `plugins status`
+
+이름은 `<도구>/<항목>` 이에요. 도구는 지금 `claude-code` 하나이고, 항목은 `skills`, `style`, `rules`, `guard`, `push-check`, `agent-teams`, `model-check` 예요. 고르지 않은 항목도 한 줄이 나와요.
+
+| STATUS | 뜻 | 이 STATUS 만 있을 때의 종료 코드 |
+|---|---|---|
+| `OK` | 지금 `atelier` 의 내용과 같고 켜져 있음 | 0 |
+| `ENFORCED` | `guard` 만. 개인 설정의 등록이 온전하고, 그 파일에 `disableAllHooks` 가 켜져 있지 않고, 등록이 부르는 `atelier` 가 돎. 알 수 없는 것은 아래에 있어요 | 0 |
+| `NOT_INSTALLED` | 고르지 않음 | 0 |
+| `MODIFIED` | 사용자가 고침 | 0. `guard` 는 1 |
+| `DISABLED` | 사용자가 껐거나, Claude Code 가 개인 `settings.json` 을 적용하지 않음 | 0. `guard` 는 1 |
+| `OUTDATED` | `atelier` 와 버전이 다름 | 1 |
+| `SHADOWED` | 이름이 같은 마켓플레이스 플러그인이 있어 로드되지 않음 | 1 |
+| `MISSING` | 놓았는데 없음 | 1 |
+| `UNKNOWN` | 읽지 못했거나 확인하지 못함 | 1 |
+
+- `guard` 에는 `OK` 를 쓰지 않아요. 고르지 않았어도 개인 설정에 등록이 있으면 그것을 판정해요.
+- **알 수 없는 것**: 저장소의 설정, 관리 설정, `claude` 의 실행 인자가 hook 을 끈 것과, 개인 `settings.json` 의 다른 값이 틀려 Claude Code 가 그 파일을 적용하지 않은 것이에요. `guard` 의 `ENFORCED` 와 `push-check`, `model-check` 의 `OK` 가 모두 그래요.
 
 ### `config get`
 
@@ -193,6 +218,10 @@ JSON 이 아니지만 형식을 고정한 표준 출력이에요. 표준 오류�
 - 명령이 도는 동안 경로의 링크가 바뀔 때. 위의 약속은 링크가 그대로일 때의 것이에요.
 
 `installed.json` 의 내용이 틀리면 어느 명령도 아무것도 바꾸지 않고 2 로 끝나요. `langs` 와 `apps` 의 이름이 폴더 이름 하나가 아니거나, `rules` 가 `<그룹>/<파일>` 이 아닌 것도 그래요. 기록을 읽지 못할 때의 규칙은 위의 [종료 코드](#종료-코드)에 있어요.
+
+## `plugins install`
+
+거절하는 조건은 정하지 않아요. 지금 거절하는 곳에서도 나중 버전은 설치하거나 다른 것을 바꿀 수 있어요. 예를 들어 지금은 옛 플러그인이 있으면 `--yes` 를 줘도 아무것도 바꾸지 않지만, 옮기는 기능이 생기면 그것을 지우고 옮길 수 있어요. script 에서 거절을 안전장치로 쓰지 말고, 바꿀 것을 `--dry-run` 으로 먼저 보세요.
 
 ## 계약이 아닌 JSON
 

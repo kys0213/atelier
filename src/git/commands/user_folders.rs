@@ -12,6 +12,13 @@ pub struct UserFolders {
 }
 
 impl UserFolders {
+    pub fn from_env() -> Self {
+        UserFolders {
+            home: std::env::var_os("HOME"),
+            claude_config_dir: std::env::var_os("CLAUDE_CONFIG_DIR"),
+        }
+    }
+
     fn home(&self) -> Option<&str> {
         self.home.as_deref().and_then(OsStr::to_str)
     }
