@@ -195,6 +195,20 @@ impl Migration {
         ))
     }
 
+    /// The record that the replacing goes on with.
+    pub fn started(&self, tools: &Tools, before: Option<Record>, state: &State) -> Record {
+        let mut record = before.clone().unwrap_or_else(|| tools.new_record());
+        if let Some(old) = &self.old {
+            if !record.is_moving() {
+                record.start_moving(before, state);
+            }
+            let moved = record.moved.get_or_insert_with(Moved::default);
+            moved.version = old.version.clone();
+            moved.agent_teams = self.has_agent_teams;
+        }
+        record
+    }
+
     /// Gives back what is left for the user as well.
     pub fn carry_out(
         &self,
@@ -208,20 +222,15 @@ impl Migration {
             layout: tools.layout,
             disk: tools.disk,
         };
-        let mut record = before.clone().unwrap_or_else(|| tools.new_record());
+        let written = before.as_ref().map(|record| record.written.clone());
+        let state = State::read(tools.layout, &written.unwrap_or_default());
+        let mut record = self.started(tools, before, &state);
         let mut backups = Vec::new();
-        if let Some(old) = &self.old {
-            let settings = tools.layout.settings();
-            let state = State::read(tools.layout, &record.written);
-            if !record.is_moving() {
-                record.start_moving(before, &state);
-            }
+        if self.old.is_some() {
             if let Some(text) = state.settings?.text() {
+                let settings = tools.layout.settings();
                 backups.push(tools.disk.back_up(&settings, text)?);
             }
-            let moved = record.moved.get_or_insert_with(Moved::default);
-            moved.version = old.version.clone();
-            moved.agent_teams = self.has_agent_teams;
         }
         applier.place(plan, &mut record)?;
         self.switch(tools, &record, output)?;
