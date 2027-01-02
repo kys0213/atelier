@@ -265,7 +265,8 @@ impl Inspection<'_> {
         if !is_current(settings) {
             return (
                 Status::Outdated,
-                format!("옛 형식입니다. {INSTALL} --with guard"),
+                "옛 형식입니다. atelier git setup guard --project-dir . --scope user --existing-only"
+                    .to_string(),
             );
         }
         if let Err(why) = &self.cli {

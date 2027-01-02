@@ -275,6 +275,10 @@ fn a_part_of_the_rules_or_of_the_guard_is_not_taken_over() {
         let before = computer.files();
         let ran = computer.run(&SKILLS_ONLY);
         assert!(!ran.text.contains("이어받는 것"), "{}", ran.text);
+        for left in ["rules/atelier/spec-writing.md", "settings.json 의 guard"] {
+            let is_told = |line: &str| line.contains(left) && line.contains("그대로");
+            assert!(ran.text.lines().any(is_told), "{left}: {}", ran.text);
+        }
         let mut after = computer.files();
         after.retain(|path, _| before.contains_key(path));
         assert_same(&after, &before, "");
@@ -382,7 +386,7 @@ fn it_is_refused_where_the_skills_would_not_load() {
     assert!(!told.contains("claude plugin uninstall"), "{told}");
 
     let mut computer = Computer::new();
-    computer.claude.own_errors = vec!["Hook load failed"];
+    computer.claude.own_errors = json!(["Hook load failed"]);
     assert_unchanged(&computer, &SKILLS_ONLY, "Hook load failed");
 
     let mut computer = Computer::new();

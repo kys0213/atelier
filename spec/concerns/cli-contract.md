@@ -135,7 +135,7 @@ JSON 이 아니지만 형식을 고정한 표준 출력이에요. 표준 오류�
 | `ENFORCED` | `guard` 만. 개인 설정의 등록이 온전하고, 그 파일에 `disableAllHooks` 가 켜져 있지 않고, 등록이 부르는 `atelier` 가 돎. 알 수 없는 것은 아래에 있어요 | 0 |
 | `NOT_INSTALLED` | 고르지 않음 | 0 |
 | `MODIFIED` | 사용자가 고침 | 0. `guard` 는 1 |
-| `DISABLED` | 사용자가 껐거나, Claude Code 가 그 파일을 적용하지 않음 | 0. `guard` 는 1 |
+| `DISABLED` | 사용자가 껐거나, Claude Code 가 개인 `settings.json` 을 적용하지 않음 | 0. `guard` 는 1 |
 | `OUTDATED` | `atelier` 와 버전이 다름 | 1 |
 | `SHADOWED` | 이름이 같은 마켓플레이스 플러그인이 있어 로드되지 않음 | 1 |
 | `MISSING` | 놓았는데 없음 | 1 |

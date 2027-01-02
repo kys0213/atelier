@@ -76,9 +76,7 @@ fn unrecorded(tools: &Tools, output: &mut Output) -> i32 {
             FAILED
         }
         Link::None | Link::Other | Link::Unreadable(_) => {
-            output.line(&format!(
-                "`plugins`로 설치한 것이 없어 바꿀 것이 없습니다. 설치하려면: {INSTALL}"
-            ));
+            output.line("`plugins`로 설치한 것이 없어 바꿀 것이 없습니다");
             OK
         }
     }

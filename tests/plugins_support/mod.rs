@@ -31,7 +31,7 @@ pub struct FakeClaude {
     pub installed: Vec<&'static str>,
     pub is_own_off: bool,
     /// Why the plugin in the skills folder is not loaded as a whole.
-    pub own_errors: Vec<&'static str>,
+    pub own_errors: Value,
     /// Does not know plugins in the skills folder.
     pub is_old: bool,
     /// The settings of the user.
@@ -61,8 +61,8 @@ impl ClaudeCode for FakeClaude {
                 "enabled": installed.is_empty() && !self.is_own_off,
                 "version": manifest["version"],
             });
-            if !self.own_errors.is_empty() {
-                own["errors"] = json!(self.own_errors);
+            if !self.own_errors.is_null() {
+                own["errors"] = self.own_errors.clone();
             }
             plugins.push(own);
         }

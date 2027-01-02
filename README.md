@@ -61,7 +61,7 @@ macOS arm64 와 Linux x86_64 에서 `~/.local/bin/atelier` 에 설치해요. 브
 
 ### Claude Code 에 스킬 놓기 (`atelier plugins`)
 
-1.1.0 부터예요. 플러그인을 쓰지 않는 사용자는 CLI 에 든 스킬을 Claude Code 에 바로 놓을 수 있어요. CLI 와 스킬의 버전이 늘 같아요.
+`atelier --version` 이 1.1.0 보다 낮으면 이 명령이 없어요. 플러그인을 쓰지 않는 사용자는 CLI 에 든 스킬을 Claude Code 에 바로 놓을 수 있어요. CLI 와 스킬의 버전이 늘 같아요.
 
 > 옛 플러그인 `atelier@kys-claude-plugin` 을 쓰고 있으면 지금은 그대로 쓰세요. Claude Code 는 이름이 같은 둘 가운데 옛것만 로드해서, 이 명령은 아무것도 바꾸지 않고 1 로 끝나요. 옮기는 방법은 아직 준비하고 있어요.
 

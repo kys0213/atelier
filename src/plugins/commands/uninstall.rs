@@ -3,13 +3,11 @@ use super::place::Tools;
 use super::render;
 use crate::plugins::core::apply::Applier;
 use crate::plugins::core::claude::Listed;
-use crate::plugins::core::plan::{Planner, Request};
+use crate::plugins::core::plan::{Planner, Request, UNINSTALL};
 use crate::plugins::core::settings::Settings;
 use crate::plugins::core::state::State;
 use crate::shared::dialog::{Mode, FAILED, OK};
 use crate::shared::output::{Ask, Output};
-
-const COMMAND: &str = "atelier plugins uninstall --agent claude-code";
 
 pub fn run(
     tools: &Tools,
@@ -17,7 +15,7 @@ pub fn run(
     ask: &mut dyn Ask,
     output: &mut Output,
 ) -> Result<i32, Ending> {
-    let refuse = |why: &[String], output: &mut Output| refused(why, COMMAND, output);
+    let refuse = |why: &[String], output: &mut Output| refused(why, UNINSTALL, output);
     let record = tools.record().map_err(|why| refuse(&[why], output))?;
     let written = record.as_ref().map(|record| record.written.clone());
     let state = State::read(tools.layout, &written.unwrap_or_default());
@@ -47,7 +45,7 @@ pub fn run(
         };
         match applier.uninstall(plan, record) {
             Ok(done) => output.print(&render::done(&done)),
-            Err(why) => return Ok(halted(&why, COMMAND, output)),
+            Err(why) => return Ok(halted(&why, UNINSTALL, output)),
         }
         if has_changes {
             output.line("\n지웠습니다. 열려 있는 Claude Code 세션은 다시 시작하세요");
