@@ -2097,6 +2097,53 @@ fn a_rule_that_has_to_be_read_stops_the_command_without_permission() {
 }
 
 #[test]
+fn an_orphaned_rule_is_reported_without_permission_to_read_it() {
+    for (folder, real, runs) in [
+        (
+            None,
+            "project/.claude/rules/atelier/code-style/go/errors.md",
+            [("check", 1), ("update", 2)],
+        ),
+        (
+            None,
+            "project/kept/errors.md",
+            [("check", 1), ("update", 2)],
+        ),
+        (
+            Some("outside/go"),
+            "project/kept/errors.md",
+            [("check", 1), ("update", 0)],
+        ),
+    ] {
+        let sb = Sandbox::new();
+        let copy = sb.installed("go/errors.md");
+        let real = sb.at(real);
+        if real != copy {
+            sb.swap_for_link(&copy, &real);
+        }
+        if let Some(folder) = folder {
+            sb.swap_for_link(&sb.installed("go"), &sb.at(folder));
+        }
+        std::fs::remove_file(sb.source("lang/go/errors.md")).unwrap();
+
+        for (args, code) in runs {
+            let Some(output) = run_without_permission_to(&sb, &real, args) else {
+                return;
+            };
+            let case = format!("{folder:?}, {}, {args}: {output:?}", real.display());
+            assert_eq!(output.status.code(), Some(code), "{case}");
+            if args == "check" {
+                assert!(
+                    text(&output.stdout).contains("go/errors.md=ORPHANED"),
+                    "{case}"
+                );
+            }
+            assert!(real.is_file(), "{case}");
+        }
+    }
+}
+
+#[test]
 fn a_linked_app_without_a_record_is_kept_outside_when_languages_go() {
     for (args, is_last) in [
         ("uninstall --lang go", false),
