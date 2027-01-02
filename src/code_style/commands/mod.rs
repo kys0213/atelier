@@ -90,7 +90,7 @@ impl<'w> Workspace<'w> {
                     let app = Group::App(dir.clone());
                     let is_app = apps.contains(&dir)
                         && !rule_files(deps, &paths.source_dir(&app))?
-                            .is_disjoint(&rule_files(deps, &paths.install_dir(&app))?);
+                            .is_disjoint(&entry_names(deps, &paths.install_dir(&app))?);
                     Ok(if is_app { app } else { Group::Lang(dir) })
                 })
                 .collect::<Result<_, String>>()?,
@@ -184,8 +184,103 @@ impl<'w> Workspace<'w> {
         rule_files(self.deps, &self.paths.source_dir(group))
     }
 
+    /// The copies present, to judge against the plugin.
     fn copies(&self, group: &Group) -> Result<BTreeSet<String>, String> {
-        rule_files(self.deps, &self.paths.install_dir(group))
+        let sources = self.sources(group)?;
+        self.copies_when_readable(group, |file| {
+            Ok(sources.contains(file) || !self.deps.fs.exists(&self.copy_path(group, file)))
+        })
+    }
+
+    fn copies_to_remove(&self, group: &Group) -> Result<BTreeSet<String>, String> {
+        self.copies_when_readable(group, |file| Ok(!self.is_file_outside(group, file)?))
+    }
+
+    /// The copies present, once every rule of `group` is known to be either
+    /// readable or missing. `is_read` tells which ones the command reads.
+    fn copies_when_readable(
+        &self,
+        group: &Group,
+        is_read: impl Fn(&str) -> Result<bool, String>,
+    ) -> Result<BTreeSet<String>, String> {
+        self.require_readable_folder(group)?;
+        let dir = self.paths.install_dir(group);
+        if !self.deps.fs.is_dir(&dir) {
+            return Ok(BTreeSet::new());
+        }
+        let sources = self.sources(group)?;
+        for file in entry_names(self.deps, &dir)? {
+            let is_rule = self.knows(group, &file) || sources.contains(&file);
+            if is_rule && is_read(&file)? {
+                self.require_readable_rule(group, &file)?;
+            }
+        }
+        rule_files(self.deps, &dir)
+    }
+
+    fn is_file_outside(&self, group: &Group, file: &str) -> Result<bool, String> {
+        let copy = self.copy_path(group, file);
+        Ok(self.deps.fs.exists(&copy) && outside_project(self.deps, self.paths, &copy)?.is_some())
+    }
+
+    fn has_copy(&self, group: &Group, file: &str) -> Result<bool, String> {
+        self.require_readable_folder(group)?;
+        self.require_readable_rule(group, file)?;
+        Ok(rule_files(self.deps, &self.paths.install_dir(group))?.contains(file))
+    }
+
+    fn require_readable_folder(&self, group: &Group) -> Result<(), String> {
+        let dir = self.paths.install_dir(group);
+        let Err(obstacle) = self.deps.fs.has_dir(&dir) else {
+            return Ok(());
+        };
+        let name = group.name();
+        let sources = self.sources(group)?;
+        let once_gone = if sources.is_empty() {
+            String::new()
+        } else if sources.iter().any(|file| self.knows(group, file)) {
+            format!(
+                ": the rules of {name} on record then count as left out, \
+                 and restore --rule brings each back"
+            )
+        } else {
+            format!(": the rules of {name} then count as new, and install brings them in")
+        };
+        let link = self.deps.fs.link_target(&dir);
+        let problem = obstacle.for_rules(&dir, link.as_deref(), &once_gone);
+        Err(format!("cannot read the rules of {name}: {problem}"))
+    }
+
+    fn require_readable_rule(&self, group: &Group, file: &str) -> Result<(), String> {
+        let copy = self.copy_path(group, file);
+        let Err(obstacle) = self.deps.fs.has_file(&copy) else {
+            return Ok(());
+        };
+        let rule = escape_unprintable(&format!("{}/{file}", group.name()));
+        let once_gone = if !self.sources(group)?.contains(file) {
+            String::new()
+        } else if self.knows(group, file) {
+            format!(": the rule then counts as left out, and restore --rule {rule} brings it back")
+        } else {
+            ": the rule then counts as new, and install brings it in".to_string()
+        };
+        let problem = if obstacle.is_missing_file() && self.leads_out_to_another_name(&copy)? {
+            obstacle.for_misnamed_rule(file, &once_gone)
+        } else {
+            let link = self.deps.fs.link_target(&copy);
+            obstacle.for_rules(&copy, link.as_deref(), &once_gone)
+        };
+        Err(format!("cannot read the rule {rule}: {problem}"))
+    }
+
+    fn leads_out_to_another_name(&self, copy: &str) -> Result<bool, String> {
+        let real = self.deps.fs.written_path(copy)?;
+        Ok(real.file_name() != Path::new(copy).file_name() && self.is_outside(&real)?)
+    }
+
+    fn is_outside(&self, real: &Path) -> Result<bool, String> {
+        let project = self.deps.fs.real_path(&self.paths.project_dir)?;
+        Ok(!real.starts_with(project))
     }
 
     fn folder_outside(&self, group: &Group) -> Result<Option<PathBuf>, String> {
@@ -338,7 +433,7 @@ impl<'w> Workspace<'w> {
                 remove(name, folder, Fix::Unlink { target });
                 continue;
             }
-            for file in self.copies(group)? {
+            for file in self.copies_to_remove(group)? {
                 let copy = self.copy_path(group, &file);
                 let fix = match (self.link_out(&copy)?, self.deps.fs.link_target(&copy)) {
                     (Some(LinkOut { target, .. }), _) => Fix::Unlink { target },
@@ -364,7 +459,7 @@ impl<'w> Workspace<'w> {
                 Err(e) => (format!("that cannot be followed ({e})"), "fix it"),
                 Ok(real) => {
                     let shown = real.to_string_lossy();
-                    let wrong = if real.starts_with(fs.real_path(&self.paths.project_dir)?) {
+                    let wrong = if !self.is_outside(&real)? {
                         continue;
                     } else if real.file_name() != Some(name) {
                         format!("is not named {}", name.to_string_lossy())
@@ -399,7 +494,10 @@ impl<'w> Workspace<'w> {
         }
         for group in self.installed.iter().chain([&Group::Base]) {
             record.add(group);
-            record.set_rules(group, self.copies(group)?);
+            record.set_rules(
+                group,
+                rule_files(self.deps, &self.paths.install_dir(group))?,
+            );
         }
         Ok(record)
     }
@@ -514,6 +612,14 @@ fn rule_files(deps: &CodeStyleDeps, dir: &str) -> Result<BTreeSet<String>, Strin
         .files
         .into_iter()
         .filter(|file| file.ends_with(RULE_EXT))
+        .collect())
+}
+
+fn entry_names(deps: &CodeStyleDeps, dir: &str) -> Result<BTreeSet<String>, String> {
+    let entries = deps.fs.list_dir(dir)?;
+    Ok([entries.files, entries.dirs, entries.others]
+        .into_iter()
+        .flatten()
         .collect())
 }
 

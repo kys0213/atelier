@@ -238,6 +238,10 @@ impl RuleTreeFs for MemFs {
         Ok(self.files.borrow().contains_key(path))
     }
 
+    fn has_dir(&self, path: &str) -> Result<bool, Obstacle> {
+        Ok(self.is_dir(path))
+    }
+
     fn is_dir(&self, path: &str) -> bool {
         let prefix = format!("{path}/");
         self.files.borrow().keys().any(|k| k.starts_with(&prefix))
@@ -278,6 +282,7 @@ impl RuleTreeFs for MemFs {
         Ok(DirEntries {
             files: files.into_iter().collect(),
             dirs: dirs.into_iter().collect(),
+            others: Vec::new(),
         })
     }
 

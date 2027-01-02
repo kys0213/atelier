@@ -26,7 +26,7 @@ pub fn run(
         record.add_rule(&group, &file);
         let copy = ws.copy_path(&group, &file);
         let name = rule_name(&group, &file);
-        let rule = if ws.copies(&group)?.contains(&file) {
+        let rule = if ws.has_copy(&group, &file)? {
             JudgedRule {
                 finding: finding(name, RuleStatus::Ok, None),
                 copy,

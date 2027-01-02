@@ -998,13 +998,23 @@ fn replace_with_link(path: &Path, target: &Path) {
 #[test]
 fn a_rule_linked_to_a_file_with_another_name_stops_before_any_change() {
     type Prepare = fn(&Sandbox, &Path);
-    let cases: [(&str, Prepare, &str); 11] = [
+    const REFUSED: &str = "nothing was changed";
+    const UNREADABLE: &str = "cannot read the rule go/errors.md";
+    let sb = Sandbox::new();
+    write(&sb.at("outside/ERRORS.md"), "mine\n");
+    let another_case = if sb.at("outside/errors.md").exists() {
+        (REFUSED, "outside the project")
+    } else {
+        (UNREADABLE, "outside/errors.md is missing")
+    };
+    let cases: [(&str, Prepare, &str, &str); 11] = [
         (
             "another name",
             |sb, rule| {
                 write(&sb.at("outside/notes.md"), "mine\n");
                 replace_with_link(rule, &sb.at("outside/notes.md"));
             },
+            REFUSED,
             "is not named errors.md",
         ),
         (
@@ -1013,17 +1023,20 @@ fn a_rule_linked_to_a_file_with_another_name_stops_before_any_change() {
                 write(&sb.at("outside/notes.md"), "# lang/go/errors.md\n");
                 replace_with_link(rule, &sb.at("outside/notes.md"));
             },
+            REFUSED,
             "is not named errors.md",
         ),
         (
             "missing, same name",
             |sb, rule| replace_with_link(rule, &sb.at("outside/errors.md")),
-            "is not a file",
+            UNREADABLE,
+            "outside/errors.md is missing",
         ),
         (
             "missing, another name",
             |sb, rule| replace_with_link(rule, &sb.at("outside/notes.md")),
-            "is not named errors.md",
+            UNREADABLE,
+            "outside/notes.md is missing",
         ),
         (
             "a link to a link",
@@ -1032,6 +1045,7 @@ fn a_rule_linked_to_a_file_with_another_name_stops_before_any_change() {
                 link(Path::new("notes.md"), &sb.at("outside/errors.md"));
                 replace_with_link(rule, &sb.at("outside/errors.md"));
             },
+            REFUSED,
             "is not named errors.md",
         ),
         (
@@ -1041,6 +1055,7 @@ fn a_rule_linked_to_a_file_with_another_name_stops_before_any_change() {
                 write(&sb.at("outside/go/notes.txt"), "mine\n");
                 replace_with_link(&sb.at("outside/go/errors.md"), Path::new("notes.txt"));
             },
+            REFUSED,
             "is not named errors.md",
         ),
         (
@@ -1049,6 +1064,7 @@ fn a_rule_linked_to_a_file_with_another_name_stops_before_any_change() {
                 write(&sb.at("outside/ERRORS.md"), "mine\n");
                 replace_with_link(rule, &sb.at("outside/ERRORS.md"));
             },
+            REFUSED,
             "is not named errors.md",
         ),
         (
@@ -1057,7 +1073,8 @@ fn a_rule_linked_to_a_file_with_another_name_stops_before_any_change() {
                 write(&sb.at("outside/ERRORS.md"), "mine\n");
                 replace_with_link(rule, &sb.at("outside/errors.md"));
             },
-            "outside the project",
+            another_case.0,
+            another_case.1,
         ),
         (
             "a folder",
@@ -1065,22 +1082,25 @@ fn a_rule_linked_to_a_file_with_another_name_stops_before_any_change() {
                 std::fs::create_dir(sb.at("outside/errors.md")).unwrap();
                 replace_with_link(rule, &sb.at("outside/errors.md"));
             },
-            "is not a file",
+            UNREADABLE,
+            "which is a folder, not a file",
         ),
         (
             "a loop",
             |_, rule| replace_with_link(rule, rule),
-            "cannot be followed",
+            UNREADABLE,
+            "following it fails",
         ),
         (
             "no parent folder",
             |sb, rule| replace_with_link(rule, &sb.at("outside/none/errors.md")),
-            "cannot be followed",
+            UNREADABLE,
+            "outside/none is missing",
         ),
     ];
     let mut wrong = Vec::new();
     for args in WRITING {
-        for (case, prepare, reason) in cases {
+        for (case, prepare, problem, reason) in cases {
             let sb = with_work_to_do();
             let rule = sb.installed("go/errors.md");
             prepare(&sb, &rule);
@@ -1089,13 +1109,11 @@ fn a_rule_linked_to_a_file_with_another_name_stops_before_any_change() {
             let output = sb.run(args);
 
             let stderr = text(&output.stderr);
-            let start = format!(
-                "Error: nothing was changed: {} is a symbolic link ",
-                rule.display()
-            );
+            let start = format!("Error: {problem}: {} is a ", rule.display());
             if output.status.code() != Some(2)
                 || !output.stdout.is_empty()
                 || !stderr.starts_with(&start)
+                || !stderr.contains("symbolic link to ")
                 || !stderr.contains(reason)
                 || stderr.lines().count() != 1
                 || tree(sb.tmp.path()) != before
@@ -1105,6 +1123,69 @@ fn a_rule_linked_to_a_file_with_another_name_stops_before_any_change() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn putting_a_missing_file_back_is_advised_only_when_its_name_can_stay() {
+    type Prepare = fn(&Sandbox) -> PathBuf;
+    let cases: [(&str, Prepare, bool); 5] = [
+        ("outside", |sb| sb.at("outside/errors.md"), true),
+        (
+            "outside, another name",
+            |sb| sb.at("outside/notes.md"),
+            false,
+        ),
+        (
+            "outside, another name behind a link",
+            |sb| {
+                link(Path::new("notes.md"), &sb.at("outside/errors.md"));
+                sb.at("outside/errors.md")
+            },
+            false,
+        ),
+        (
+            "in the project, another name",
+            |sb| sb.at("project/notes.md"),
+            true,
+        ),
+        (
+            "outside, the name behind a link with another name",
+            |sb| {
+                link(Path::new("errors.md"), &sb.at("outside/notes.md"));
+                sb.at("outside/notes.md")
+            },
+            true,
+        ),
+    ];
+    for (case, prepare, can_go_back) in cases {
+        let sb = with_work_to_do();
+        let target = prepare(&sb);
+        replace_with_link(&sb.installed("go/errors.md"), &target);
+
+        for args in WRITING {
+            let output = sb.run(args);
+
+            let stderr = text(&output.stderr);
+            assert_eq!(output.status.code(), Some(2), "{case}, {args}: {stderr}");
+            let advice = if can_go_back {
+                " is missing. Put the file back there or fix the link, then re-run. Or remove the link: "
+            } else {
+                " is missing. Point it to a file named errors.md to fix the link, then re-run. Or remove the link: "
+            };
+            assert!(stderr.contains(advice), "{case}, {args}: {stderr}");
+        }
+
+        if can_go_back {
+            std::fs::write(&target, "mine\n").unwrap();
+        } else {
+            write(&sb.at("elsewhere/errors.md"), "mine\n");
+            replace_with_link(&sb.installed("go/errors.md"), &sb.at("elsewhere/errors.md"));
+        }
+        for args in WRITING {
+            let output = sb.run(args);
+            assert_eq!(output.status.code(), Some(0), "{case}, {args}: {output:?}");
+        }
+    }
 }
 
 #[test]
@@ -1484,4 +1565,218 @@ fn a_record_linked_to_anything_but_a_file_stops_every_command() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn uninstall_removes_the_link_to_a_group_it_has_no_permission_to_open() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let sb = Sandbox::new();
+    let folder = sb.installed("go");
+    let target = sb.at("outside/go");
+    sb.swap_for_link(&folder, &target);
+    let before = tree(&sb.at("outside"));
+    let set_mode = |mode| {
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set_mode(0o400);
+    let is_root = std::fs::read(target.join("errors.md")).is_ok();
+    let output = sb.run("uninstall --lang go");
+    set_mode(0o755);
+    if is_root {
+        eprintln!("skipped: permissions do not stop root");
+        return;
+    }
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let line = format!(
+        "removed: {} (only the link to {})\n",
+        folder.display(),
+        target.display()
+    );
+    assert!(text(&output.stdout).contains(&line), "{output:?}");
+    assert!(is_gone(&folder));
+    assert_eq!(tree(&sb.at("outside")), before);
+    assert_eq!(sb.recorded("langs"), serde_json::json!(["rust"]));
+    assert_eq!(sb.check().0, Some(0));
+}
+
+/// Runs `args` while nobody may read `file`. `None` when that does not stop
+/// the user, who is root.
+fn run_without_permission_to(sb: &Sandbox, file: &Path, args: &str) -> Option<Output> {
+    let mode = || std::fs::metadata(file).unwrap().permissions().mode() & 0o777;
+    let set_mode = |mode| {
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let usual = mode();
+    set_mode(0o000);
+    let is_root = std::fs::read(file).is_ok();
+    let output = sb.run(args);
+    let left = mode();
+    set_mode(usual);
+    if is_root {
+        eprintln!("skipped: permissions do not stop root");
+        return None;
+    }
+    assert_eq!(left, 0o000, "{args}");
+    Some(output)
+}
+
+#[test]
+fn a_link_to_a_rule_outside_is_removed_without_permission_to_read_it() {
+    for (args, is_orphaned, langs) in [
+        ("uninstall --lang go", false, Some(["rust"].as_slice())),
+        ("uninstall --lang go --lang rust", false, None),
+        ("uninstall --lang go", true, Some(&["rust"])),
+        ("update", true, Some(&["go", "rust"])),
+        ("install --lang go", true, Some(&["go", "rust"])),
+    ] {
+        let case = format!("{args}, orphaned: {is_orphaned}");
+        let sb = Sandbox::new();
+        let copy = sb.installed("go/errors.md");
+        let real = sb.at("outside/errors.md");
+        sb.swap_for_link(&copy, &real);
+        if is_orphaned {
+            std::fs::remove_file(sb.source("lang/go/errors.md")).unwrap();
+        }
+        let before = tree(&sb.at("outside"));
+
+        let Some(output) = run_without_permission_to(&sb, &real, args) else {
+            return;
+        };
+
+        assert_eq!(output.status.code(), Some(0), "{case}: {output:?}");
+        let line = format!(
+            "removed: {} (only the link to {})\n",
+            copy.display(),
+            real.display()
+        );
+        assert!(text(&output.stdout).contains(&line), "{case}: {output:?}");
+        assert!(is_gone(&copy), "{case}");
+        assert_eq!(tree(&sb.at("outside")), before, "{case}");
+        match langs {
+            Some(langs) => {
+                assert_eq!(sb.recorded("langs"), serde_json::json!(langs), "{case}");
+                assert_eq!(sb.check().0, Some(0), "{case}");
+            }
+            None => assert_eq!(rules_and_record(&sb.installed("")), NOTHING, "{case}"),
+        }
+    }
+}
+
+#[test]
+fn an_orphaned_rule_in_a_folder_outside_is_kept_without_permission_to_read_it() {
+    let sb = Sandbox::new();
+    sb.swap_for_link(&sb.installed("go"), &sb.at("outside/go"));
+    std::fs::remove_file(sb.source("lang/go/errors.md")).unwrap();
+    let real = sb.at("outside/go/errors.md");
+    let before = tree(&sb.at("outside"));
+
+    for (args, code) in [("check", 1), ("update", 0), ("install --lang go", 0)] {
+        let Some(output) = run_without_permission_to(&sb, &real, args) else {
+            return;
+        };
+
+        assert_eq!(output.status.code(), Some(code), "{args}: {output:?}");
+        assert!(text(&output.stdout).contains("outside the project, so not removed"));
+        assert_eq!(tree(&sb.at("outside")), before, "{args}");
+    }
+}
+
+#[test]
+fn a_rule_that_has_to_be_read_stops_the_command_without_permission() {
+    for (target, args) in [
+        ("outside/errors.md", "check"),
+        ("outside/errors.md", "update"),
+        ("outside/errors.md", "install --lang go"),
+        ("outside/errors.md", "restore --rule go/errors.md"),
+        ("project/kept/errors.md", "uninstall --lang go"),
+    ] {
+        let sb = Sandbox::new();
+        let real = sb.at(target);
+        sb.swap_for_link(&sb.installed("go/errors.md"), &real);
+        let before = tree(sb.tmp.path());
+
+        let Some(output) = run_without_permission_to(&sb, &real, args) else {
+            return;
+        };
+
+        let case = format!("{target}, {args}: {output:?}");
+        assert_eq!(output.status.code(), Some(2), "{case}");
+        let reason = "Error: cannot read the rule go/errors.md: ";
+        assert!(text(&output.stderr).starts_with(reason), "{case}");
+        assert_eq!(tree(sb.tmp.path()), before, "{case}");
+    }
+}
+
+#[test]
+fn an_orphaned_rule_is_reported_without_permission_to_read_it() {
+    for (folder, real, runs) in [
+        (
+            None,
+            "project/.claude/rules/atelier/code-style/go/errors.md",
+            [("check", 1), ("update", 2)],
+        ),
+        (
+            None,
+            "project/kept/errors.md",
+            [("check", 1), ("update", 2)],
+        ),
+        (
+            Some("outside/go"),
+            "project/kept/errors.md",
+            [("check", 1), ("update", 0)],
+        ),
+    ] {
+        let sb = Sandbox::new();
+        let copy = sb.installed("go/errors.md");
+        let real = sb.at(real);
+        if real != copy {
+            sb.swap_for_link(&copy, &real);
+        }
+        if let Some(folder) = folder {
+            sb.swap_for_link(&sb.installed("go"), &sb.at(folder));
+        }
+        std::fs::remove_file(sb.source("lang/go/errors.md")).unwrap();
+
+        for (args, code) in runs {
+            let Some(output) = run_without_permission_to(&sb, &real, args) else {
+                return;
+            };
+            let case = format!("{folder:?}, {}, {args}: {output:?}", real.display());
+            assert_eq!(output.status.code(), Some(code), "{case}");
+            if args == "check" {
+                assert!(
+                    text(&output.stdout).contains("go/errors.md=ORPHANED"),
+                    "{case}"
+                );
+            }
+            assert!(real.is_file(), "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_linked_app_without_a_record_is_kept_outside_when_languages_go() {
+    for (args, is_last) in [
+        ("uninstall --lang go", false),
+        ("uninstall --lang go --lang rust", true),
+    ] {
+        let sb = Sandbox::new();
+        std::fs::remove_file(sb.installed("installed.json")).unwrap();
+        let folder = sb.installed("cli");
+        sb.swap_for_link(&folder, &sb.at("outside/cli"));
+        let before = tree(&sb.at("outside"));
+
+        let output = sb.run(args);
+
+        assert_eq!(output.status.code(), Some(0), "{args}: {output:?}");
+        assert_eq!(tree(&sb.at("outside")), before, "{args}");
+        assert_eq!(is_gone(&folder), is_last, "{args}: {output:?}");
+        if is_last {
+            assert_eq!(rules_and_record(&sb.installed("")), NOTHING);
+        } else {
+            assert_eq!(sb.recorded("langs"), serde_json::json!(["rust"]));
+            assert_eq!(sb.recorded("apps"), serde_json::json!(["cli"]));
+        }
+    }
 }

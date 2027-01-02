@@ -3,7 +3,7 @@
 //! (no parent creation) and its test doubles stay as they are, while the
 //! verbatim-copy judgement drift already owns is reused unchanged.
 
-use crate::code_style::core::obstacle::Obstacle;
+use crate::code_style::core::obstacle::{Obstacle, Wanted};
 use crate::drift::core::artifact::{ArtifactFs, RealArtifactFs};
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
@@ -15,12 +15,17 @@ pub struct DirEntries {
     pub files: Vec<String>,
     /// Subdirectories directly inside the directory, by name, sorted.
     pub dirs: Vec<String>,
+    /// Whatever else is directly inside the directory, such as a broken
+    /// symbolic link or a pipe, by name, sorted.
+    pub others: Vec<String>,
 }
 
 pub trait RuleTreeFs: ArtifactFs {
     /// `false` only when nothing is at `path`. What is there but cannot be
     /// read as a file is an error.
     fn has_file(&self, path: &str) -> Result<bool, Obstacle>;
+    /// `has_file` for a folder.
+    fn has_dir(&self, path: &str) -> Result<bool, Obstacle>;
     fn is_dir(&self, path: &str) -> bool;
     fn list_dir(&self, path: &str) -> Result<DirEntries, String>;
     /// Writes `content`, creating any missing parent directories first.
@@ -44,15 +49,34 @@ impl RuleTreeFs for RealArtifactFs {
         let opened = std::fs::metadata(file).and_then(|found| {
             // Opening a pipe waits for its other end.
             if found.is_file() {
-                std::fs::File::open(file).map(|_| true)
-            } else {
-                Ok(false)
+                std::fs::File::open(file)?;
             }
+            Ok(found)
         });
         match opened {
-            Ok(true) => Ok(true),
-            Ok(false) => Err(Obstacle::NotAFile(file.to_path_buf())),
-            Err(error) => Obstacle::find(file, &error).map_or(Ok(false), Err),
+            Ok(found) if found.is_file() => Ok(true),
+            Ok(found) => Err(Obstacle::NotAFile {
+                path: file.to_path_buf(),
+                is_folder: found.is_dir(),
+            }),
+            Err(error) => Obstacle::find(file, Wanted::File, &error).map_or(Ok(false), Err),
+        }
+    }
+
+    fn has_dir(&self, path: &str) -> Result<bool, Obstacle> {
+        let dir = Path::new(path);
+        let opened = std::fs::metadata(dir).and_then(|found| {
+            if found.is_dir() {
+                // Listing a folder and reaching what is in it are two permissions.
+                std::fs::read_dir(dir)?;
+                std::fs::metadata(dir.join("."))?;
+            }
+            Ok(found)
+        });
+        match opened {
+            Ok(found) if found.is_dir() => Ok(true),
+            Ok(_) => Err(Obstacle::NotAFolder(dir.to_path_buf())),
+            Err(error) => Obstacle::find(dir, Wanted::Folder, &error).map_or(Ok(false), Err),
         }
     }
 
@@ -69,11 +93,12 @@ impl RuleTreeFs for RealArtifactFs {
             match std::fs::metadata(entry.path()) {
                 Ok(meta) if meta.is_file() => entries.files.push(name),
                 Ok(meta) if meta.is_dir() => entries.dirs.push(name),
-                _ => {}
+                _ => entries.others.push(name),
             }
         }
         entries.files.sort();
         entries.dirs.sort();
+        entries.others.sort();
         Ok(entries)
     }
 
