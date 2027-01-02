@@ -2,7 +2,7 @@ mod plugins_support;
 
 use atelier::plugins::core::item::Item;
 use atelier::status::core::claude_cli::ListError;
-use plugins_support::{assert_same, with, Act, Computer, EVERYTHING, OLD_PLUGIN, SKILLS_ONLY};
+use plugins_support::{assert_same, with, Act, Computer, EVERYTHING, OLD, SKILLS_ONLY};
 use std::fs;
 use std::time::Duration;
 
@@ -104,12 +104,12 @@ fn a_guard_that_was_not_chosen_is_told_too() {
 fn skills_that_claude_code_does_not_load_are_told() {
     let mut computer = Computer::new();
     computer.done(&EVERYTHING);
-    computer.claude.is_own_off = true;
+    computer.claude.is_own_off.set(true);
     assert_eq!(computer.status_of("skills"), "DISABLED");
     assert_eq!(computer.status_of("style"), "DISABLED");
     assert_eq!(computer.status().code, Some(0));
 
-    computer.claude.installed = vec![OLD_PLUGIN];
+    computer.claude.add(OLD);
     assert_eq!(computer.status_of("skills"), "SHADOWED");
     assert_eq!(computer.status().code, Some(1));
 

@@ -2,7 +2,7 @@ mod plugins_support;
 
 use atelier::plugins::core::block;
 use atelier::plugins::core::item::Item;
-use plugins_support::{assert_same, with, Act, Computer, EVERYTHING, OLD_PLUGIN, SKILLS_ONLY};
+use plugins_support::{assert_same, with, Act, Computer, EVERYTHING, OLD, SKILLS_ONLY};
 use sha2::{Digest, Sha256};
 use std::fs;
 
@@ -227,7 +227,7 @@ fn the_rules_belong_to_the_old_plugin_when_it_is_back() {
     let mut computer = Computer::new();
     computer.done(&EVERYTHING);
     as_from_another_version(&computer);
-    computer.claude.installed = vec![OLD_PLUGIN];
+    computer.claude.add(OLD);
     assert_eq!(computer.status_of("skills"), "SHADOWED");
     let before = computer.files();
     let ran = computer.run(&Act::Update);

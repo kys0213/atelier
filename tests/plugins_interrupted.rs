@@ -7,7 +7,9 @@ use atelier::plugins::core::folder::PluginFiles;
 use atelier::plugins::core::item::Item;
 use atelier::plugins::core::record::Record;
 use atelier::shared::dialog::Mode;
-use plugins_support::{assert_same, with, without, Act, Computer, EVERYTHING, SKILLS_ONLY};
+use plugins_support::{
+    assert_same, with, without, Act, Computer, Killed, EVERYTHING, SKILLS_ONLY,
+};
 use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -15,57 +17,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 const SETTINGS: &str = ".claude/settings.json";
-
-/// Does nothing more after a number of writes, as if it was killed.
-struct Killed<'a> {
-    disk: RealDisk<'a>,
-    left: Rc<Cell<usize>>,
-}
-
-impl Killed<'_> {
-    fn next<T>(&self, act: impl FnOnce(&RealDisk) -> Result<T, String>) -> Result<T, String> {
-        match self.left.get() {
-            0 => Err("killed".to_string()),
-            left => {
-                self.left.set(left - 1);
-                act(&self.disk)
-            }
-        }
-    }
-}
-
-impl Disk for Killed<'_> {
-    fn back_up(&self, file: &Path, content: &str) -> Result<PathBuf, String> {
-        self.next(|disk| disk.back_up(file, content))
-    }
-    fn replace(&self, file: &Path, before: Option<&str>, after: &str) -> Result<(), String> {
-        self.next(|disk| disk.replace(file, before, after))
-    }
-    fn remove_file(&self, file: &Path, before: &str) -> Result<(), String> {
-        self.next(|disk| disk.remove_file(file, before))
-    }
-    fn place_folder(&self, folder: &Path, files: &PluginFiles) -> Result<(), String> {
-        self.next(|disk| disk.place_folder(folder, files))
-    }
-    fn remove_folder(&self, folder: &Path) -> Result<(), String> {
-        self.next(|disk| disk.remove_folder(folder))
-    }
-    fn point(&self, link: &Path, target: &Path) -> Result<(), String> {
-        self.next(|disk| disk.point(link, target))
-    }
-    fn remove_link(&self, link: &Path) -> Result<(), String> {
-        self.next(|disk| disk.remove_link(link))
-    }
-    fn remove_empty_folder(&self, folder: &Path) {
-        let _ = self.next(|disk| {
-            disk.remove_empty_folder(folder);
-            Ok(())
-        });
-    }
-    fn save(&self, record: Option<&Record>) -> Result<(), String> {
-        self.next(|disk| disk.save(record))
-    }
-}
 
 /// Kills `act` after every number of writes from `first` and runs `again`. The
 /// files then have to be those after `act` was not killed.

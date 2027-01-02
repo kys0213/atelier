@@ -6,34 +6,111 @@ use atelier::git::commands::user_folders::UserFolders;
 use atelier::git::core::installed_cli::InstalledCli;
 use atelier::plugins::commands::change::Ending;
 use atelier::plugins::commands::place::{layout, Tools};
-use atelier::plugins::commands::{install, status, uninstall, update};
+use atelier::plugins::commands::{install, restore, status, uninstall, update};
 use atelier::plugins::core::apply::{Disk, RealDisk};
 use atelier::plugins::core::claude::ClaudeCode;
+use atelier::plugins::core::folder::PluginFiles;
 use atelier::plugins::core::item::{Item, Items};
 use atelier::plugins::core::layout::Layout;
+use atelier::plugins::core::record::Record;
 use atelier::shared::dialog::Mode;
 use atelier::shared::output::Output;
 use atelier::shared::store::{AtelierHome, Document};
 use atelier::status::core::claude_cli::ListError;
 use serde_json::{json, Value};
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use tempfile::TempDir;
 
 pub const OLD_PLUGIN: &str = "atelier@kys-claude-plugin";
+
+/// A plugin from a marketplace.
+#[derive(Clone)]
+pub struct Installed {
+    pub id: &'static str,
+    pub scope: &'static str,
+    pub is_on: bool,
+    /// The folder of a project.
+    pub folder: Option<&'static str>,
+}
+
+pub const OLD: Installed = Installed {
+    id: OLD_PLUGIN,
+    scope: "user",
+    is_on: true,
+    folder: None,
+};
+
+/// What `claude plugin install` and `uninstall` do besides what they say.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Fault {
+    /// It does its work and fails.
+    UninstallFails,
+    /// It does nothing and succeeds.
+    UninstallDoesNothing,
+    UninstallTurnsOwnOff,
+    /// As if the command was killed after it.
+    UninstallEndsTheLists,
+    UninstallBreaksClaudeMd,
+    InstallDoesNothing,
+}
 
 /// Lists what a real one does for the folders that are there.
 #[derive(Default)]
 pub struct FakeClaude {
     pub fails: Option<ListError>,
-    /// Plugins from a marketplace that the user installed.
-    pub installed: Vec<&'static str>,
-    pub is_own_off: bool,
+    /// Plugins from a marketplace.
+    pub installed: RefCell<Vec<Installed>>,
+    pub is_own_off: Cell<bool>,
     /// Does not know plugins in the skills folder.
     pub is_old: bool,
+    /// Does not see the folder in the settings of the user.
+    pub is_own_unseen: bool,
+    pub has_no_marketplace: bool,
+    pub fault: Cell<Option<Fault>>,
+    /// The commands that change something.
+    pub calls: RefCell<Vec<String>>,
+    are_lists_over: Cell<bool>,
     /// The settings of the user.
     usual: PathBuf,
+}
+
+impl FakeClaude {
+    pub fn add(&self, plugin: Installed) {
+        self.change_settings(|settings| {
+            settings["enabledPlugins"][plugin.id] = json!(plugin.is_on);
+        });
+        self.installed.borrow_mut().push(plugin);
+    }
+
+    pub fn has_old(&self) -> bool {
+        let installed = self.installed.borrow();
+        installed.iter().any(|plugin| plugin.id == OLD_PLUGIN)
+    }
+
+    /// The next command starts as usual.
+    pub fn recover(&self) {
+        self.fault.set(None);
+        self.are_lists_over.set(false);
+        self.is_own_off.set(false);
+    }
+
+    fn change_settings(&self, change: impl FnOnce(&mut Value)) {
+        let path = self.usual.join("settings.json");
+        let text = fs::read_to_string(&path).unwrap_or("{}".to_string());
+        let mut settings = serde_json::from_str(&text).unwrap();
+        change(&mut settings);
+        fs::write(path, format!("{settings:#}")).unwrap();
+    }
+
+    fn is_own_loaded(&self) -> bool {
+        let installed = self.installed.borrow();
+        let is_taken = installed.iter().any(|plugin| plugin.scope == "user");
+        !is_taken && !self.is_own_off.get()
+    }
 }
 
 impl ClaudeCode for FakeClaude {
@@ -41,26 +118,87 @@ impl ClaudeCode for FakeClaude {
         if let Some(error) = &self.fails {
             return Err(error.clone());
         }
-        let installed = match config_dir {
-            Some(_) => &[][..],
-            None => &self.installed,
-        };
+        if self.are_lists_over.get() {
+            return Err(ListError::Failed(None));
+        }
+        let is_usual = config_dir.is_none();
+        let installed = self.installed.borrow();
+        let installed = installed.iter().filter(|_| is_usual);
         let mut plugins: Vec<Value> = installed
-            .iter()
-            .map(|id| json!({ "id": id, "scope": "user", "enabled": true, "version": "0.68.3" }))
+            .map(|plugin| {
+                let mut listed = json!({
+                    "id": plugin.id,
+                    "scope": plugin.scope,
+                    "enabled": plugin.is_on,
+                    "version": "0.68.3",
+                    "installPath": "/cache/kys-claude-plugin/atelier/0.68.3",
+                });
+                if let Some(folder) = plugin.folder {
+                    listed["projectPath"] = json!(folder);
+                }
+                listed
+            })
             .collect();
         let config_dir = config_dir.unwrap_or(&self.usual);
         let manifest = config_dir.join("skills/atelier/.claude-plugin/plugin.json");
-        if let (Ok(manifest), false) = (fs::read_to_string(manifest), self.is_old) {
+        let is_seen = !self.is_old && !(is_usual && self.is_own_unseen);
+        if let (Ok(manifest), true) = (fs::read_to_string(manifest), is_seen) {
             let manifest: Value = serde_json::from_str(&manifest).unwrap();
             plugins.push(json!({
                 "id": format!("{}@skills-dir", manifest["name"].as_str().unwrap()),
                 "scope": "user",
-                "enabled": installed.is_empty() && !self.is_own_off,
+                "enabled": !is_usual || self.is_own_loaded(),
                 "version": manifest["version"],
             }));
         }
         Ok(serde_json::to_vec(&plugins).unwrap())
+    }
+
+    fn marketplaces(&self) -> Result<Vec<u8>, ListError> {
+        let marketplace = json!({
+            "name": "kys-claude-plugin",
+            "installLocation": self.usual,
+        });
+        let marketplaces = match self.has_no_marketplace {
+            true => vec![],
+            false => vec![marketplace],
+        };
+        Ok(serde_json::to_vec(&marketplaces).unwrap())
+    }
+
+    fn uninstall(&self, id: &str) -> Result<(), ListError> {
+        self.calls.borrow_mut().push(format!("uninstall {id}"));
+        if self.fault.get() == Some(Fault::UninstallDoesNothing) {
+            return Ok(());
+        }
+        let is_it = |plugin: &Installed| plugin.id == id && plugin.scope == "user";
+        self.installed.borrow_mut().retain(|plugin| !is_it(plugin));
+        self.change_settings(|settings| {
+            for key in ["enabledPlugins", "pluginConfigs"] {
+                let plugins = settings[key].as_object_mut();
+                plugins.map(|plugins| plugins.shift_remove(id));
+            }
+        });
+        match self.fault.get() {
+            Some(Fault::UninstallFails) => return Err(ListError::Failed(Some(1))),
+            Some(Fault::UninstallTurnsOwnOff) => self.is_own_off.set(true),
+            Some(Fault::UninstallEndsTheLists) => self.are_lists_over.set(true),
+            Some(Fault::UninstallBreaksClaudeMd) => {
+                let path = self.usual.join("CLAUDE.md");
+                fs::write(path, b"\xff").unwrap();
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn install(&self, arguments: &[&str]) -> Result<(), ListError> {
+        let call = format!("install {}", arguments.join(" "));
+        self.calls.borrow_mut().push(call);
+        if self.fault.get() != Some(Fault::InstallDoesNothing) && !self.has_old() {
+            self.add(OLD);
+        }
+        Ok(())
     }
 }
 
@@ -80,6 +218,8 @@ pub enum Act {
     },
     Update,
     Uninstall,
+    /// Goes back to the old plugin.
+    Restore,
 }
 
 pub const SKILLS_ONLY: Act = Act::Install {
@@ -224,6 +364,7 @@ impl Computer {
                 }
                 Act::Update => update::run(&tools, mode, ask, output),
                 Act::Uninstall => uninstall::run(&tools, mode, ask, output),
+                Act::Restore => restore::run(&tools, mode, ask, output),
             };
             match ended {
                 Ok(code) | Err(Ending::Code(code)) => Some(code),
@@ -273,7 +414,7 @@ impl Computer {
         found.retain(|path, _| !path.contains(".bak-") && !path.ends_with(".lock"));
         let root = self.root.path().to_str().unwrap();
         for content in found.values_mut() {
-            *content = content.replace(root, "~");
+            *content = without_times(&content.replace(root, "~"));
         }
         found
     }
@@ -310,6 +451,12 @@ fn collect(folder: &Path, rel: &str, found: &mut BTreeMap<String, String>) {
     }
 }
 
+/// The names of backups end with the time.
+fn without_times(content: &str) -> String {
+    let name = regex::Regex::new(r"\.bak-[0-9A-Za-z.-]+").unwrap();
+    name.replace_all(content, ".bak-time").into_owned()
+}
+
 /// Names the files that differ, because their contents are long.
 pub fn assert_same(
     found: &BTreeMap<String, String>,
@@ -336,4 +483,55 @@ pub fn assert_same(
         })
         .collect();
     assert!(different.is_empty(), "{told}: {}", different.join("\n"));
+}
+
+/// Does nothing more after a number of writes, as if it was killed.
+pub struct Killed<'a> {
+    pub disk: RealDisk<'a>,
+    pub left: Rc<Cell<usize>>,
+}
+
+impl Killed<'_> {
+    fn next<T>(&self, act: impl FnOnce(&RealDisk) -> Result<T, String>) -> Result<T, String> {
+        match self.left.get() {
+            0 => Err("killed".to_string()),
+            left => {
+                self.left.set(left - 1);
+                act(&self.disk)
+            }
+        }
+    }
+}
+
+impl Disk for Killed<'_> {
+    fn back_up(&self, file: &Path, content: &str) -> Result<PathBuf, String> {
+        self.next(|disk| disk.back_up(file, content))
+    }
+    fn replace(&self, file: &Path, before: Option<&str>, after: &str) -> Result<(), String> {
+        self.next(|disk| disk.replace(file, before, after))
+    }
+    fn remove_file(&self, file: &Path, before: &str) -> Result<(), String> {
+        self.next(|disk| disk.remove_file(file, before))
+    }
+    fn place_folder(&self, folder: &Path, files: &PluginFiles) -> Result<(), String> {
+        self.next(|disk| disk.place_folder(folder, files))
+    }
+    fn remove_folder(&self, folder: &Path) -> Result<(), String> {
+        self.next(|disk| disk.remove_folder(folder))
+    }
+    fn point(&self, link: &Path, target: &Path) -> Result<(), String> {
+        self.next(|disk| disk.point(link, target))
+    }
+    fn remove_link(&self, link: &Path) -> Result<(), String> {
+        self.next(|disk| disk.remove_link(link))
+    }
+    fn remove_empty_folder(&self, folder: &Path) {
+        let _ = self.next(|disk| {
+            disk.remove_empty_folder(folder);
+            Ok(())
+        });
+    }
+    fn save(&self, record: Option<&Record>) -> Result<(), String> {
+        self.next(|disk| disk.save(record))
+    }
 }

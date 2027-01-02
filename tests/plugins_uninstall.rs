@@ -2,7 +2,7 @@ mod plugins_support;
 
 use atelier::plugins::core::item::Item;
 use atelier::shared::dialog::Mode;
-use plugins_support::{assert_same, with, Act, Computer, EVERYTHING, OLD_PLUGIN, SKILLS_ONLY};
+use plugins_support::{assert_same, with, Act, Computer, EVERYTHING, OLD, SKILLS_ONLY};
 use std::fs;
 
 const LINK: &str = ".claude/skills/atelier";
@@ -139,7 +139,7 @@ fn it_works_without_claude_and_the_cli() {
 fn the_rules_and_the_guard_of_the_old_plugin_stay() {
     let mut computer = Computer::new();
     computer.done(&EVERYTHING);
-    computer.claude.installed = vec![OLD_PLUGIN];
+    computer.claude.add(OLD);
     let ran = computer.run(&Act::Uninstall);
     assert_eq!(ran.code, Some(1), "{}", ran.text);
     assert!(!computer.has(LINK));
