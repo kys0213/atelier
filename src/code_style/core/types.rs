@@ -230,7 +230,10 @@ impl AppliedChange {
     fn render(&self) -> String {
         match &self.action {
             ApplyAction::Installed => format!("installed: {}", self.path),
-            ApplyAction::Synced { backup } => format!("synced: {} (backup: {backup})", self.path),
+            ApplyAction::Synced { backup } => {
+                let backup = escape_unprintable(backup);
+                format!("synced: {} (backup: {backup})", self.path)
+            }
             ApplyAction::Removed { backup } => {
                 format!("removed: {} (backup: {backup})", self.path)
             }
@@ -246,11 +249,35 @@ impl AppliedChange {
     }
 }
 
+/// Why an orphaned rule that is really at `real` stays.
+pub fn outside_note(real: &str, is_shipped: bool) -> String {
+    let advice = if is_shipped {
+        "the plugin has this rule too, so do not delete it".to_string()
+    } else {
+        format!("if no one needs it, delete {real} yourself")
+    };
+    format!("outside the project, so not removed — {advice}")
+}
+
+/// An orphaned rule left at `path`; `note` says why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptRule {
+    pub path: String,
+    pub note: String,
+}
+
+impl KeptRule {
+    fn render(&self) -> String {
+        escape_unprintable(&format!("kept: {} ({})", self.path, self.note))
+    }
+}
+
 /// What a command changed. `unchanged` counts the copies already OK,
 /// `excluded` the rules the project left out and that stayed out.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ApplyReport {
     pub changes: Vec<AppliedChange>,
+    pub kept: Vec<KeptRule>,
     pub unchanged: usize,
     pub excluded: usize,
 }
@@ -266,8 +293,16 @@ impl ApplyReport {
             out.push_str(&change.render());
             out.push('\n');
         }
+        for rule in &self.kept {
+            out.push_str(&rule.render());
+            out.push('\n');
+        }
+        let kept = match self.kept.len() {
+            0 => String::new(),
+            count => format!(", {count} kept"),
+        };
         out.push_str(&format!(
-            "→ {} installed, {} synced, {} removed, {} unchanged, {} excluded\n",
+            "→ {} installed, {} synced, {} removed, {} unchanged, {} excluded{kept}\n",
             self.count(|a| matches!(a, ApplyAction::Installed)),
             self.count(|a| matches!(a, ApplyAction::Synced { .. })),
             self.count(|a| matches!(
