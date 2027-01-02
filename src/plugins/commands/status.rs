@@ -1,14 +1,24 @@
 use super::place::Tools;
 use super::render;
+use crate::plugins::core::claude::{old_named_around, Listed};
 use crate::plugins::core::plan::INSTALL;
 use crate::plugins::core::state::{Link, State};
-use crate::plugins::core::status::{unknown, Inspection, Line, SKILLS};
+use crate::plugins::core::status::{unknown, Inspection, Line, Status, SKILLS};
 use crate::shared::dialog::{FAILED, OK};
 use crate::shared::output::Output;
 
 pub fn run(tools: &Tools, output: &mut Output) -> i32 {
-    let lines = lines(tools);
+    let listed = Listed::by(tools.claude, None);
+    let lines = lines(tools, &listed);
     output.print(&render::status(&lines));
+    let is_used = lines
+        .iter()
+        .any(|line| line.name == SKILLS && line.status != Status::NotInstalled);
+    if let (Listed::Plugins(plugins), true) = (&listed, is_used) {
+        output.print(&render::old_in_folders(&plugins.old_in_folders));
+        let named = old_named_around(tools.folder, tools.layout.config_dir());
+        output.print(&render::old_named(&named));
+    }
     code(&lines)
 }
 
@@ -19,7 +29,7 @@ pub fn code(lines: &[Line]) -> i32 {
     }
 }
 
-fn lines(tools: &Tools) -> Vec<Line> {
+fn lines(tools: &Tools, listed: &Listed) -> Vec<Line> {
     let record = match tools.record() {
         Ok(record) => record,
         Err(why) => return unknown(&why),
@@ -29,7 +39,7 @@ fn lines(tools: &Tools) -> Vec<Line> {
         layout: tools.layout,
         state: &State::read(tools.layout, &written.unwrap_or_default()),
         record: record.as_ref(),
-        claude: tools.claude,
+        listed,
         cli: tools.cli.check(),
     };
     inspection.lines()
@@ -51,14 +61,12 @@ pub fn summary(tools: &Tools, has_old_plugin: Option<bool>) -> String {
     if is_unused {
         let more = match has_old_plugin {
             Some(false) => format!(". 놓으려면: {INSTALL}"),
-            Some(true) => {
-                ". 지금은 옛 플러그인을 계속 쓰세요. 옮기는 방법은 준비하고 있습니다".to_string()
-            }
+            Some(true) => format!(". 옛 플러그인에서 옮기려면: {INSTALL}"),
             None => String::new(),
         };
         return format!("{TITLE}\n  claude-code: 놓지 않았습니다{more}\n");
     }
-    let lines = lines(tools);
+    let lines = lines(tools, &Listed::by(tools.claude, None));
     let skills = lines.iter().find(|line| line.name == SKILLS);
     let skills = skills.map(Line::to_string).unwrap_or_default();
     let todo = lines.iter().filter(|line| line.needs_action());

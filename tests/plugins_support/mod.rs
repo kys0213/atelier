@@ -267,6 +267,8 @@ pub struct Computer {
     pub cli: FakeCli,
     /// The environment variable, as a path below the home folder.
     pub config_dir: Option<&'static str>,
+    /// Where the commands run, below the home folder.
+    pub folder: &'static str,
 }
 
 impl Computer {
@@ -281,6 +283,7 @@ impl Computer {
             root,
             cli: FakeCli(Ok(())),
             config_dir: None,
+            folder: "",
         }
     }
 
@@ -361,6 +364,7 @@ impl Computer {
             claude: &self.claude,
             cli: &self.cli,
             disk: disk.as_ref(),
+            folder: &self.path(self.folder),
         };
         self.captured(|output| {
             let ask = &mut answers.as_bytes();
@@ -396,6 +400,7 @@ impl Computer {
                 document: &document,
                 clock: &clock,
             },
+            folder: &self.path(self.folder),
         };
         self.captured(|output| Some(status::run(&tools, output)))
     }

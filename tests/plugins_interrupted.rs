@@ -7,9 +7,7 @@ use atelier::plugins::core::folder::PluginFiles;
 use atelier::plugins::core::item::Item;
 use atelier::plugins::core::record::Record;
 use atelier::shared::dialog::Mode;
-use plugins_support::{
-    assert_same, with, without, Act, Computer, Killed, EVERYTHING, SKILLS_ONLY,
-};
+use plugins_support::{assert_same, with, without, Act, Computer, Killed, EVERYTHING, SKILLS_ONLY};
 use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::symlink;

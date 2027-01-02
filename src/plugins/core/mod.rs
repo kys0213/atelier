@@ -9,6 +9,7 @@ pub mod layout;
 pub mod plan;
 pub mod record;
 pub mod released;
+pub mod restore;
 pub mod settings;
 pub mod state;
 pub mod status;

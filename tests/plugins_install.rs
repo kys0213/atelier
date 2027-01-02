@@ -6,7 +6,7 @@ use atelier::plugins::core::item::Item;
 use atelier::shared::dialog::Mode;
 use atelier::status::core::claude_cli::ListError;
 use plugins_support::{
-    assert_same, with, without, Act, Computer, EVERYTHING, Installed, OLD, SKILLS_ONLY,
+    assert_same, with, without, Act, Computer, Installed, EVERYTHING, OLD, SKILLS_ONLY,
 };
 use serde_json::{json, Value};
 use std::fs;

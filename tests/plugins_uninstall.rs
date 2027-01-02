@@ -142,7 +142,7 @@ fn it_works_without_claude_and_the_cli() {
 
 #[test]
 fn the_rules_and_the_guard_of_the_old_plugin_stay() {
-    let mut computer = Computer::new();
+    let computer = Computer::new();
     computer.done(&EVERYTHING);
     computer.claude.add(OLD);
     let ran = computer.run(&Act::Uninstall);

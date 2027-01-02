@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub const LIST_TIMEOUT: Duration = Duration::from_secs(5);
+const LIST: [&str; 3] = ["plugin", "list", "--json"];
 /// In bytes.
 pub const OUTPUT_LIMIT: usize = 2 * 1024 * 1024;
 const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -28,42 +29,40 @@ pub enum ListError {
     Io(String),
 }
 
-impl fmt::Display for ListError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let list = "`claude plugin list --json`";
+impl ListError {
+    /// `arguments` are those of `claude`.
+    pub fn told(&self, arguments: &[&str]) -> String {
+        let call = format!("`claude {}`", arguments.join(" "));
         match self {
-            Self::NoAbsolutePathEntry => write!(
-                f,
-                "PATH 에 절대 경로 항목이 없어 `claude` 를 찾을 수 없습니다"
-            ),
-            Self::ClaudeNotFound => write!(f, "PATH 에서 `claude` 를 찾지 못했습니다"),
-            Self::InterpreterNotFound => write!(
-                f,
-                "`claude` 를 찾았지만 실행하지 못했습니다. \
+            Self::NoAbsolutePathEntry => {
+                "PATH 에 절대 경로 항목이 없어 `claude` 를 찾을 수 없습니다".to_string()
+            }
+            Self::ClaudeNotFound => "PATH 에서 `claude` 를 찾지 못했습니다".to_string(),
+            Self::InterpreterNotFound => "`claude` 를 찾았지만 실행하지 못했습니다. \
                  파일의 첫 줄에 적힌 해석기가 없습니다"
-            ),
+                .to_string(),
             // The shell and `env` exit with 127 when they cannot find a command.
-            Self::Failed(Some(127)) => write!(
-                f,
-                "{list} 이 종료 코드 127 로 실패했습니다. `claude` 에 필요한 \
+            Self::Failed(Some(127)) => format!(
+                "{call} 이 종료 코드 127 로 실패했습니다. `claude` 에 필요한 \
                  명령(예: `node`)이 PATH 의 절대 경로 항목에 없을 수 있습니다"
             ),
-            Self::Failed(Some(code)) => {
-                write!(f, "{list} 이 종료 코드 {code} 로 실패했습니다")
+            Self::Failed(Some(code)) => format!("{call} 이 종료 코드 {code} 로 실패했습니다"),
+            Self::Failed(None) => format!("{call} 이 신호를 받아 중단됐습니다"),
+            Self::TimedOut(limit) => {
+                format!("{call} 이 {}초 안에 끝나지 않았습니다", limit.as_secs_f32())
             }
-            Self::Failed(None) => write!(f, "{list} 이 신호를 받아 중단됐습니다"),
-            Self::TimedOut(limit) => write!(
-                f,
-                "{list} 이 {}초 안에 끝나지 않았습니다",
-                limit.as_secs_f32()
-            ),
-            Self::TooMuchOutput(limit) => write!(
-                f,
-                "{list} 의 출력이 {} MiB 를 넘어 읽기를 멈췄습니다",
+            Self::TooMuchOutput(limit) => format!(
+                "{call} 의 출력이 {} MiB 를 넘어 읽기를 멈췄습니다",
                 limit / (1024 * 1024)
             ),
-            Self::Io(detail) => write!(f, "{list} 을 실행하지 못했습니다 ({detail})"),
+            Self::Io(detail) => format!("{call} 을 실행하지 못했습니다 ({detail})"),
         }
+    }
+}
+
+impl fmt::Display for ListError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.told(&LIST))
     }
 }
 
@@ -101,6 +100,16 @@ impl ClaudeCli {
         Self { config_dir, ..self }
     }
 
+    /// Raw stdout of `claude` with `arguments`.
+    pub fn ask(&self, arguments: &[&str]) -> Result<Vec<u8>, ListError> {
+        self.run(arguments, Stdio::null())
+    }
+
+    /// The user sees what `claude` says about a failure.
+    pub fn change(&self, arguments: &[&str]) -> Result<(), ListError> {
+        self.run(arguments, Stdio::inherit()).map(|_| ())
+    }
+
     fn collect(&self, stdout: ChildStdout, deadline: Instant) -> Result<Vec<u8>, ListError> {
         let output = read_on_another_thread(stdout)
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -116,19 +125,17 @@ impl ClaudeCli {
         }
         Ok(output)
     }
-}
 
-impl PluginList for ClaudeCli {
-    fn read(&self) -> Result<Vec<u8>, ListError> {
+    fn run(&self, arguments: &[&str], stderr: Stdio) -> Result<Vec<u8>, ListError> {
         let mut group = ProcessGroup::new();
         let deadline = Instant::now() + self.timeout;
         let mut command = Command::new(&self.command.program);
         command
-            .args(["plugin", "list", "--json"])
+            .args(arguments)
             .env("PATH", &self.command.path)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(stderr);
         if let Some(folder) = &self.folder {
             command.current_dir(folder);
         }
@@ -159,6 +166,12 @@ impl PluginList for ClaudeCli {
                 None => thread::sleep(EXIT_POLL_INTERVAL),
             }
         }
+    }
+}
+
+impl PluginList for ClaudeCli {
+    fn read(&self) -> Result<Vec<u8>, ListError> {
+        self.ask(&LIST)
     }
 }
 

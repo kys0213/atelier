@@ -140,10 +140,22 @@ impl Settings {
         self.value["enabledPlugins"].get(id).is_some()
     }
 
+    /// Whether the user turned agent teams off in the options of the plugin.
+    pub fn has_agent_teams_off_in(&self, plugin: &str) -> bool {
+        let options = &self.value["pluginConfigs"][plugin]["options"];
+        let value = &options["agent_teams"];
+        *value == json!(false) || *value == json!("false")
+    }
+
     /// The hooks that start the CLI, as the event and the command.
     pub fn hooks_calling_cli(&self) -> Vec<String> {
         static CALL: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"(?:^|[\s;&|(/`])atelier\s+[a-z]").unwrap());
+        self.hooks_where(|command| CALL.is_match(&command.replace(['"', '\''], "")))
+    }
+
+    /// As the event and the command.
+    pub fn hooks_where(&self, is_wanted: impl Fn(&str) -> bool) -> Vec<String> {
         let events = self.value["hooks"].as_object().into_iter().flatten();
         let hooks = events.flat_map(|(event, groups)| {
             let groups = groups.as_array().into_iter().flatten();
@@ -156,8 +168,7 @@ impl Settings {
                 let words = [hook["command"].as_str()?].into_iter();
                 let words: Vec<&str> = words.chain(args.filter_map(Value::as_str)).collect();
                 let command = words.join(" ");
-                let is_call = CALL.is_match(&command.replace(['"', '\''], ""));
-                is_call.then(|| format!("hooks.{event}: {}", shortened(&command)))
+                is_wanted(&command).then(|| format!("hooks.{event}: {}", shortened(&command)))
             })
             .collect()
     }

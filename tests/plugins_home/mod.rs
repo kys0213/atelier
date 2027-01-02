@@ -12,14 +12,38 @@ use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
 
-/// Lists the plugin in the skills folder.
+/// Lists the plugin in the skills folder, and the old one while there is a file
+/// `old` in the home folder.
 const CLAUDE: &str = r#"
-[ "$*" = "plugin list --json" ] || exit 64
-if [ -e "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/atelier/.claude-plugin/plugin.json" ]; then
-    echo '[{"id": "atelier@skills-dir", "scope": "user", "enabled": true, "version": "1.0.0"}]'
-else
-    echo '[]'
-fi
+is_on=true
+entry() {
+    printf '%s{"id": "%s", "scope": "user", "enabled": %s, "version": "1.0.0"}' "$comma" "$1" "$2"
+    comma=,
+}
+case "$*" in
+"plugin list --json")
+    printf '['
+    if [ -e "$HOME/old" ] && [ -z "$CLAUDE_CONFIG_DIR" ]; then
+        entry atelier@kys-claude-plugin true
+        is_on=false
+    fi
+    if [ -e "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/atelier/.claude-plugin/plugin.json" ]; then
+        entry atelier@skills-dir "$is_on"
+    fi
+    echo ']'
+    ;;
+"plugin marketplace list --json")
+    printf '[{"name": "kys-claude-plugin", "installLocation": "%s"}]\n' "$HOME"
+    ;;
+"plugin uninstall atelier@kys-claude-plugin --scope user")
+    echo "told by claude" >&2
+    /bin/rm "$HOME/old"
+    ;;
+"plugin install atelier@kys-claude-plugin")
+    : >"$HOME/old"
+    ;;
+*) exit 64 ;;
+esac
 "#;
 
 pub struct Home {

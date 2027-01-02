@@ -72,6 +72,23 @@ fn it_is_installed_shown_updated_and_removed() {
 }
 
 #[test]
+fn the_old_plugin_is_replaced_and_comes_back() {
+    let home = Home::new();
+    home.write("old", "");
+    let ran = home.done(&format!("{INSTALL} --yes"));
+    assert!(ran.stderr.contains("told by claude"), "{}", ran.stderr);
+    assert!(!home.path("old").exists());
+    assert_eq!(home.status_of("skills"), "OK");
+    assert_eq!(home.status_of("style"), "OK");
+
+    let back = "plugins uninstall --agent claude-code --restore-plugin --yes";
+    home.done(back);
+    assert!(home.path("old").exists());
+    assert!(!home.path(".claude/skills/atelier").exists());
+    assert_eq!(home.run(back).code, 1);
+}
+
+#[test]
 fn the_help_tells_what_the_status_cannot_know() {
     let help = Home::new().done("plugins status --help").stdout;
     let help = help.split_whitespace().collect::<Vec<_>>().join(" ");

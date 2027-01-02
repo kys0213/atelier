@@ -9,30 +9,59 @@ use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{ErrorKind, Write as _};
 use std::os::unix::fs::{symlink, DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const NEW_ID: &str = "atelier@skills-dir";
+pub const OLD_REPOSITORY: &str = "kys0213/kys-claude-plugin";
+const MARKETPLACES: [&str; 4] = ["plugin", "marketplace", "list", "--json"];
+/// An installation can download the marketplace.
+const CHANGE_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub trait ClaudeCode {
     /// Raw stdout of `claude plugin list --json`, outside of any project.
     /// `config_dir` takes the place of the folder with the settings.
     fn list(&self, config_dir: Option<&Path>) -> Result<Vec<u8>, ListError>;
+    /// Raw stdout of `claude plugin marketplace list --json`.
+    fn marketplaces(&self) -> Result<Vec<u8>, ListError>;
+    /// Removes the plugin `id` from the settings of the user.
+    fn uninstall(&self, id: &str) -> Result<(), ListError>;
+    /// `arguments` are those of `claude plugin install`.
+    fn install(&self, arguments: &[&str]) -> Result<(), ListError>;
 }
 
 pub struct RealClaudeCode {
     pub command: Result<ResolvedCommand, LookupError>,
 }
 
-impl ClaudeCode for RealClaudeCode {
-    fn list(&self, config_dir: Option<&Path>) -> Result<Vec<u8>, ListError> {
+impl RealClaudeCode {
+    fn cli(&self, timeout: Duration) -> Result<ClaudeCli, ListError> {
         let command = self.command.clone().map_err(|error| match error {
             LookupError::NoAbsoluteEntry => ListError::NoAbsolutePathEntry,
             LookupError::NotFound => ListError::ClaudeNotFound,
         })?;
-        ClaudeCli::new(command, LIST_TIMEOUT)
-            .in_folder(PathBuf::from("/"))
-            .with_config_dir(config_dir.map(Path::to_path_buf))
+        Ok(ClaudeCli::new(command, timeout).in_folder(PathBuf::from("/")))
+    }
+}
+
+impl ClaudeCode for RealClaudeCode {
+    fn list(&self, config_dir: Option<&Path>) -> Result<Vec<u8>, ListError> {
+        let cli = self.cli(LIST_TIMEOUT)?;
+        cli.with_config_dir(config_dir.map(Path::to_path_buf))
             .read()
+    }
+
+    fn marketplaces(&self) -> Result<Vec<u8>, ListError> {
+        self.cli(LIST_TIMEOUT)?.ask(&MARKETPLACES)
+    }
+
+    fn uninstall(&self, id: &str) -> Result<(), ListError> {
+        let arguments = ["plugin", "uninstall", id, "--scope", "user"];
+        self.cli(CHANGE_TIMEOUT)?.change(&arguments)
+    }
+
+    fn install(&self, arguments: &[&str]) -> Result<(), ListError> {
+        let arguments = [&["plugin", "install"], arguments].concat();
+        self.cli(CHANGE_TIMEOUT)?.change(&arguments)
     }
 }
 
@@ -44,6 +73,24 @@ pub struct Plugins {
     pub from_marketplaces: Vec<String>,
     /// The one in the skills folder.
     pub own: Option<Own>,
+    /// The old plugin in the settings of the user.
+    pub old: Option<OldPlugin>,
+    /// The old plugin in the settings of repositories.
+    pub old_in_folders: Vec<InFolder>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OldPlugin {
+    pub version: String,
+    pub is_on: bool,
+    /// The folder with its files.
+    pub folder: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InFolder {
+    pub scope: String,
+    pub folder: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +104,16 @@ pub enum Own {
 impl Plugins {
     pub fn has_old(&self) -> bool {
         self.from_marketplaces.iter().any(|id| id == PLUGIN_ID)
+    }
+
+    /// The ones from a marketplace that cannot be replaced.
+    pub fn others(&self) -> Vec<&str> {
+        let mut others: Vec<&str> = self.from_marketplaces.iter().map(String::as_str).collect();
+        if self.old.is_some() {
+            let own = others.iter().position(|id| *id == PLUGIN_ID);
+            own.map(|own| others.remove(own));
+        }
+        others
     }
 
     fn parse(output: &[u8]) -> Option<Self> {
@@ -78,8 +135,26 @@ impl Plugins {
                     (true, true) => Own::On,
                     (true, false) => Own::Off,
                 });
-            } else if !["project", "local"].contains(&scope) {
-                plugins.from_marketplaces.push(id.to_string());
+                continue;
+            }
+            let text = |key: &str| entry[key].as_str().map(str::to_string);
+            let is_old = id == PLUGIN_ID;
+            if ["project", "local"].contains(&scope) {
+                if is_old {
+                    plugins.old_in_folders.push(InFolder {
+                        scope: scope.to_string(),
+                        folder: text("projectPath"),
+                    });
+                }
+                continue;
+            }
+            plugins.from_marketplaces.push(id.to_string());
+            if is_old && scope == "user" {
+                plugins.old = Some(OldPlugin {
+                    version: text("version").unwrap_or_default(),
+                    is_on,
+                    folder: text("installPath"),
+                });
             }
         }
         Some(plugins)
@@ -108,6 +183,43 @@ impl Listed {
             }
             Err(error) => Listed::Failed(error.to_string()),
         }
+    }
+}
+
+/// The settings of the repository around `folder` that turn the old plugin on
+/// or off, and whether it is on. Claude Code then does not load the skills.
+pub fn old_named_around(folder: &Path, config_dir: &Path) -> Vec<(PathBuf, bool)> {
+    let root = folder.ancestors().find(|it| it.join(".git").exists());
+    let root = root.unwrap_or(folder);
+    let inside = folder.ancestors().take_while(|it| it.starts_with(root));
+    let folders = inside.map(|it| it.join(".claude"));
+    let folders = folders.filter(|it| it != config_dir);
+    let names = ["settings.json", "settings.local.json"];
+    let files = folders.flat_map(|it| names.map(|name| it.join(name)));
+    files
+        .filter_map(|file| {
+            let text = fs::read_to_string(&file).ok()?;
+            let settings: Value = serde_json::from_str(&text).ok()?;
+            let is_on = settings["enabledPlugins"].get(PLUGIN_ID)?.as_bool()?;
+            Some((file, is_on))
+        })
+        .collect()
+}
+
+/// The folder of the old marketplace. An error tells why it is not there.
+pub fn old_marketplace(claude: &dyn ClaudeCode) -> Result<String, String> {
+    let output = claude.marketplaces();
+    let output = output.map_err(|error| error.told(&MARKETPLACES))?;
+    let listed: Vec<Value> = serde_json::from_slice(&output)
+        .map_err(|_| "`claude plugin marketplace list --json`의 출력을 해석할 수 없습니다")?;
+    let (_, name) = PLUGIN_ID.split_once('@').unwrap_or_default();
+    let found = listed.iter().find(|market| market["name"] == name);
+    let folder = found.and_then(|market| market["installLocation"].as_str());
+    match folder {
+        Some(folder) if Path::new(folder).is_dir() => Ok(folder.to_string()),
+        _ => Err(format!(
+            "마켓플레이스 {name} 가 없거나 그 폴더가 없어서, 옮기다 실패하면 옛 플러그인을 다시 설치할 수 없습니다. 먼저 더하세요: claude plugin marketplace add {OLD_REPOSITORY}"
+        )),
     }
 }
 

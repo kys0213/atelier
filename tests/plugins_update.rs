@@ -224,7 +224,7 @@ fn without_a_record_it_does_not_guess_what_was_chosen() {
 
 #[test]
 fn the_rules_belong_to_the_old_plugin_when_it_is_back() {
-    let mut computer = Computer::new();
+    let computer = Computer::new();
     computer.done(&EVERYTHING);
     as_from_another_version(&computer);
     computer.claude.add(OLD);

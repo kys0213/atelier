@@ -136,21 +136,35 @@ pub struct Applier<'a> {
 impl Applier<'_> {
     /// `record` is the one before the command, or a new one.
     pub fn install(&self, plan: Plan, mut record: Record) -> Result<Done, String> {
+        self.place(&plan, &mut record)?;
+        self.finish(plan, record)
+    }
+
+    /// Only the skills and the choice.
+    pub fn place(&self, plan: &Plan, record: &mut Record) -> Result<(), String> {
         record.choose(&plan.items);
         record.is_removed = false;
-        record.written.kept = plan.kept;
-        self.disk.save(Some(&record))?;
-        let mut done = Done::default();
-        match plan.folder {
+        self.disk.save(Some(record))?;
+        match &plan.folder {
             FolderChange::Use(files) => {
-                self.use_folder(&files)?;
+                self.use_folder(files)?;
                 record.written.folder = Some(files.folder_name());
-                self.disk.save(Some(&record))?;
+                self.disk.save(Some(record))?;
             }
-            FolderChange::Keep(name) => record.written.folder = Some(name),
+            FolderChange::Keep(name) => record.written.folder = Some(name.clone()),
             FolderChange::Unlink | FolderChange::Leave => {}
         }
+        Ok(())
+    }
+
+    /// What is outside of the skills folder.
+    pub fn finish(&self, plan: Plan, mut record: Record) -> Result<Done, String> {
+        let mut done = Done::default();
+        record.written.kept = plan.kept;
         self.edit(plan.edits, &mut record, &mut done, true)?;
+        if let Some(moved) = &mut record.moved {
+            moved.is_under_way = false;
+        }
         self.disk.save(Some(&record))?;
         Ok(done)
     }
@@ -206,14 +220,25 @@ impl Applier<'_> {
 
     fn write(&self, edit: &Edit, record: &mut Record, done: &mut Done) -> Result<(), String> {
         let before = edit.before.as_deref();
+        let moved = record.moved.as_ref();
+        let first = edit.wrote.rule_name();
+        let first = first.filter(|name| moved.is_some_and(|m| !m.backups.contains_key(*name)));
+        let backup = match before {
+            Some(before) if edit.after.is_some() || first.is_some() => {
+                Some(self.disk.back_up(&edit.path, before)?)
+            }
+            _ => None,
+        };
+        done.backups.extend(backup.clone());
+        if let (Some(moved), Some(name)) = (&mut record.moved, first) {
+            moved.backups.insert(name.to_string(), backup);
+            self.disk.save(Some(record))?;
+        }
         let Some(after) = &edit.after else {
             return self
                 .disk
                 .remove_file(&edit.path, before.unwrap_or_default());
         };
-        if let Some(before) = before {
-            done.backups.push(self.disk.back_up(&edit.path, before)?);
-        }
         // Once it is written, the value does not tell who wrote it.
         let claims_value = edit.wrote.turns_on_agent_teams() && !record.written.agent_teams;
         if claims_value {

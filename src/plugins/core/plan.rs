@@ -86,6 +86,15 @@ impl Wrote {
         matches!(self, Wrote::Settings { agent_teams, .. } if *agent_teams)
     }
 
+    /// The name of the block or the rule.
+    pub fn rule_name(&self) -> Option<&'static str> {
+        match self {
+            Wrote::Block(_) => Some(BLOCK),
+            Wrote::Rule(name, _) => Some(name),
+            Wrote::Settings { .. } => None,
+        }
+    }
+
     pub fn put_in(self, written: &mut Written) {
         match self {
             Wrote::Block(digest) => written.block = digest,
@@ -163,12 +172,12 @@ pub struct Planner<'a> {
 
 /// What was found out while planning.
 #[derive(Default)]
-struct Draft {
-    edits: Vec<Edit>,
-    kept: BTreeSet<String>,
-    left: Vec<String>,
-    todo: Vec<String>,
-    refused: Vec<String>,
+pub(super) struct Draft {
+    pub edits: Vec<Edit>,
+    pub kept: BTreeSet<String>,
+    pub left: Vec<String>,
+    pub todo: Vec<String>,
+    pub refused: Vec<String>,
 }
 
 /// What an earlier run did with a file or an item.
@@ -218,15 +227,9 @@ impl Planner<'_> {
         }
         let mut keeps_record = false;
         if *request == Request::Uninstall {
-            let unknown = &self.state.unknown_rules;
-            draft.todo.extend(unknown.iter().map(|path| {
-                format!(
-                    "{} 은 이 버전이 모르는 규칙이라 지우지 않습니다. 직접 지우거나, 설치한 버전의 atelier로 제거하세요",
-                    path.display()
-                )
-            }));
+            self.unknown_rules(&mut draft);
             let has_teams = self.has_old_plugin && self.written().agent_teams;
-            keeps_record = has_teams || !unknown.is_empty();
+            keeps_record = has_teams || !self.state.unknown_rules.is_empty();
         }
         if !draft.refused.is_empty() {
             return Err(draft.refused);
@@ -242,24 +245,38 @@ impl Planner<'_> {
         })
     }
 
-    fn written(&self) -> Written {
+    pub(super) fn written(&self) -> Written {
         self.record
             .map(|record| record.written.clone())
             .unwrap_or_default()
+    }
+
+    pub(super) fn unknown_rules(&self, draft: &mut Draft) {
+        let unknown = self.state.unknown_rules.iter();
+        draft.todo.extend(unknown.map(|path| {
+            format!(
+                "{} 은 이 버전이 모르는 규칙이라 지우지 않습니다. 직접 지우거나, 설치한 버전의 atelier로 제거하세요",
+                path.display()
+            )
+        }));
+    }
+
+    pub(super) fn unlink(&self, draft: &mut Draft) -> FolderChange {
+        match &self.state.link {
+            Link::Own(_) | Link::Broken => FolderChange::Unlink,
+            Link::None | Link::Other => FolderChange::Leave,
+            Link::Unreadable(why) => {
+                draft.refused.push(why.clone());
+                FolderChange::Leave
+            }
+        }
     }
 
     fn folder(&self, request: &Request, items: &Items, draft: &mut Draft) -> FolderChange {
         let link = self.layout.link();
         let link = link.display();
         if *request == Request::Uninstall {
-            return match &self.state.link {
-                Link::Own(_) | Link::Broken => FolderChange::Unlink,
-                Link::None | Link::Other => FolderChange::Leave,
-                Link::Unreadable(why) => {
-                    draft.refused.push(why.clone());
-                    FolderChange::Leave
-                }
-            };
+            return self.unlink(draft);
         }
         let files = PluginFiles::new(items);
         let is_deleted = *request == Request::Update && self.written().folder.is_some();

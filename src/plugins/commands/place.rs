@@ -18,6 +18,8 @@ pub struct Tools<'a> {
     pub claude: &'a dyn ClaudeCode,
     pub cli: &'a dyn InstalledCli,
     pub disk: &'a dyn Disk,
+    /// Where the command runs.
+    pub folder: &'a Path,
 }
 
 impl Tools<'_> {
@@ -54,6 +56,7 @@ pub struct Place {
     claude: RealClaudeCode,
     cli: RealInstalledCli,
     clock: LocalClock,
+    folder: PathBuf,
 }
 
 impl Place {
@@ -68,6 +71,7 @@ impl Place {
             },
             cli: RealInstalledCli::new(std::env::var_os("HOME")),
             clock: create_backup_clock(),
+            folder: std::env::current_dir().unwrap_or_default(),
         })
     }
 
@@ -82,6 +86,7 @@ impl Place {
             claude: &self.claude,
             cli: &self.cli,
             disk: &disk,
+            folder: &self.folder,
         })
     }
 }

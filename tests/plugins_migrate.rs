@@ -141,6 +141,24 @@ fn what_the_old_plugin_did_not_install_is_not_added() {
 }
 
 #[test]
+fn a_part_of_the_rules_or_the_guard_is_not_completed() {
+    let computer = with_old();
+    let rules = computer.read(CLAUDE_MD).replace(OLD_BLOCK, "");
+    computer.write(CLAUDE_MD, &rules);
+    change_settings(&computer, |settings| {
+        let guards = settings["hooks"]["PreToolUse"].as_array_mut().unwrap();
+        guards.pop();
+    });
+    let ran = computer.run(&SKILLS_ONLY);
+    assert_code(&ran, 1);
+    assert_eq!(computer.status_of("skills"), "OK");
+    assert_eq!(computer.status_of("rules"), "NOT_INSTALLED");
+    assert_eq!(computer.status_of("guard"), "MODIFIED");
+    assert_eq!(computer.read(CLAUDE_MD), rules);
+    assert_eq!(computer.read(OLD_RULE), OLD_RULE_TEXT);
+}
+
+#[test]
 fn the_choice_of_the_old_plugin_for_agent_teams_is_kept() {
     let computer = with_agent_teams_off();
     let ran = computer.run(&SKILLS_ONLY);
@@ -189,12 +207,7 @@ fn what_the_user_changed_stays_theirs() {
 fn a_computer_that_is_not_ready_is_left_alone() {
     type Break = fn(&mut Computer);
     let cases: [(&str, Break); 11] = [
-        ("해석할 수 없습니다", |computer| {
-            computer.claude.add(Installed {
-                id: "atelier@",
-                scope: "",
-                ..OLD
-            });
+        ("종료 코드 3", |computer| {
             computer.claude.fails = Some(ListError::Failed(Some(3)));
         }),
         ("꺼져", |computer| {
@@ -240,11 +253,6 @@ fn a_computer_that_is_not_ready_is_left_alone() {
     for (told, break_it) in cases {
         let mut computer = with_old();
         break_it(&mut computer);
-        let told = match told {
-            "해석할 수 없습니다" => "종료 코드 3",
-            "두 번" => "duplicate",
-            told => told,
-        };
         assert_refused(&computer, &SKILLS_ONLY, told);
     }
 }
@@ -611,6 +619,35 @@ fn a_plugin_of_a_repository_stays_and_is_told() {
             ),
         );
     }
+}
+
+#[test]
+fn settings_of_a_repository_that_still_name_the_plugin_are_told() {
+    let mut computer = with_old();
+    computer.done(&SKILLS_ONLY);
+    computer.write("work/it/.git/HEAD", "");
+    computer.write("work/it/src/main.rs", "");
+    computer.write("work/.claude/settings.json", &named(true));
+    computer.folder = "work/it/src";
+    assert!(!computer.status().text.contains(OLD_PLUGIN));
+
+    for (file, is_on, told) in [
+        ("settings.json", true, "옛 플러그인이 동작합니다"),
+        ("settings.local.json", false, "로드되지 않습니다"),
+    ] {
+        let path = format!("work/it/.claude/{file}");
+        computer.write(&path, &named(is_on));
+        let ran = computer.status();
+        assert_code(&ran, 0);
+        for told in [told, &path, OLD_PLUGIN] {
+            assert_told(&ran, told);
+        }
+        fs::remove_file(computer.path(&path)).unwrap();
+    }
+}
+
+fn named(is_on: bool) -> String {
+    json!({ "enabledPlugins": { OLD_PLUGIN: is_on } }).to_string()
 }
 
 #[test]

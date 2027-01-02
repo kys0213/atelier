@@ -1,4 +1,5 @@
 use super::change::{approve, halted, refused, Ending};
+use super::migrate::reinstall_command;
 use super::place::Tools;
 use super::render;
 use crate::plugins::core::apply::Applier;
@@ -18,7 +19,7 @@ pub fn run(
     output: &mut Output,
 ) -> Result<i32, Ending> {
     let refuse = |why: &[String], output: &mut Output| refused(why, COMMAND, output);
-    let record = tools.record().map_err(|why| refuse(&[why], output))?;
+    let mut record = tools.record().map_err(|why| refuse(&[why], output))?;
     let written = record.as_ref().map(|record| record.written.clone());
     let state = State::read(tools.layout, &written.unwrap_or_default());
     let has_old_plugin = match Listed::by(tools.claude, None) {
@@ -39,6 +40,7 @@ pub fn run(
     let has_changes = plan.changes_something() || is_installed;
     approve(tools, &plan, has_changes, mode, ask, output)?;
 
+    let moved = record.as_mut().and_then(|record| record.moved.take());
     let has_todo = !plan.todo.is_empty();
     if mode != Mode::Unasked {
         let applier = Applier {
@@ -52,6 +54,12 @@ pub fn run(
         if has_changes {
             output.line("\n지웠습니다. 열려 있는 Claude Code 세션은 다시 시작하세요");
         }
+    }
+    if let Some(moved) = moved.filter(|_| !has_old_plugin) {
+        output.line(&format!(
+            "옛 플러그인을 다시 쓰려면: {}. 플러그인만 설치되고 규칙과 guard는 돌아오지 않습니다",
+            reinstall_command(moved.agent_teams)
+        ));
     }
     let has_hooks = tell_hooks(tools, output);
     Ok(if has_todo || has_hooks { FAILED } else { OK })

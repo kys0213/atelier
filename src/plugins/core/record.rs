@@ -6,6 +6,7 @@ use crate::shared::store::{Document, StoreError, LOCK_WAIT};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 const AGENTS: &str = "agents";
 const CLAUDE_CODE: &str = "claude-code";
@@ -25,6 +26,29 @@ pub struct Record {
     pub is_removed: bool,
     #[serde(default)]
     pub written: Written,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<Moved>,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
+}
+
+/// How it was before the skills replaced the old plugin.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Moved {
+    /// Until the rules of the old plugin were taken over as well.
+    #[serde(
+        default,
+        rename = "under_way",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub is_under_way: bool,
+    pub version: String,
+    /// The option of the old plugin.
+    pub agent_teams: bool,
+    /// The backup of each file before its block or rule was first changed.
+    /// `None` when there was no file.
+    #[serde(default)]
+    pub backups: BTreeMap<String, Option<PathBuf>>,
     #[serde(flatten)]
     extra: Map<String, Value>,
 }
@@ -69,6 +93,10 @@ impl Record {
         self.items.retain(|name| Item::parse(name).is_none());
         let names = items.iter().map(|item| item.name().to_string());
         self.items.extend(names);
+    }
+
+    pub fn is_moving(&self) -> bool {
+        self.moved.as_ref().is_some_and(|moved| moved.is_under_way)
     }
 }
 
