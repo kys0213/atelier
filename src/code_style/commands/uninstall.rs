@@ -72,7 +72,7 @@ pub fn run(
     for path in written {
         require_writable(deps, path)?;
     }
-    let report = apply(deps, removals)?;
+    let report = apply(&ws, removals)?;
     if leaves_no_language {
         ws.remove_record()?;
     } else {

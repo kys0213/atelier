@@ -125,6 +125,8 @@ pub fn select(langs: &[&str], apps: &[&str]) -> Selection {
 pub struct MemFs {
     pub files: RefCell<BTreeMap<String, Vec<u8>>>,
     pub empty_dirs: RefCell<BTreeSet<String>>,
+    /// Files that a path finds but `list_dir` does not name.
+    pub unlisted: RefCell<BTreeSet<String>>,
     pub writes: RefCell<Vec<(String, String)>>,
     pub removals: RefCell<Vec<String>>,
     /// What `real_path` answers for a path, when that is not the path itself.
@@ -265,7 +267,9 @@ impl RuleTreeFs for MemFs {
         let mut dirs = BTreeSet::new();
         let empty_dirs = self.empty_dirs.borrow();
         let keys = self.files.borrow().keys().cloned().collect::<Vec<_>>();
-        for key in keys.iter().chain(empty_dirs.iter()) {
+        let unlisted = self.unlisted.borrow();
+        let listed = keys.iter().filter(|key| !unlisted.contains(*key));
+        for key in listed.chain(empty_dirs.iter()) {
             let Some(rest) = key.strip_prefix(&prefix) else {
                 continue;
             };
@@ -295,6 +299,13 @@ impl RuleTreeFs for MemFs {
         self.write(path, content)
     }
 
+    fn write_new(&self, path: &str, content: &str) -> Result<bool, String> {
+        if self.exists(path) || self.is_dir(path) {
+            return Ok(false);
+        }
+        self.write(path, content).map(|()| true)
+    }
+
     fn remove_file(&self, path: &str) -> Result<(), String> {
         if self.files.borrow_mut().remove(path).is_none() {
             return Err(format!("{path}: No such file or directory"));
@@ -314,7 +325,7 @@ impl RuleTreeFs for MemFs {
         ))
     }
 
-    fn is_same_folder(&self, a: &Path, b: &Path) -> bool {
+    fn is_same_entry(&self, a: &Path, b: &Path) -> bool {
         let same_folders = self.same_folders.borrow();
         let is_listed = |a: &Path, b: &Path| same_folders.contains(&(a.into(), b.into()));
         !self.hides_same_folders.get() && (a == b || is_listed(a, b) || is_listed(b, a))
@@ -322,6 +333,10 @@ impl RuleTreeFs for MemFs {
 
     fn check_writable(&self, _path: &str) -> std::io::Result<()> {
         Ok(())
+    }
+
+    fn written_path(&self, path: &str) -> Result<PathBuf, String> {
+        Ok(PathBuf::from(path))
     }
 }
 

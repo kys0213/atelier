@@ -172,8 +172,40 @@ fn folders_that_cannot_be_looked_at_are_not_the_same() {
     let fs = create_artifact_fs();
     let missing = tmp.path().join("missing");
 
-    assert!(fs.is_same_folder(tmp.path(), &tmp.path().join(".")));
-    assert!(!fs.is_same_folder(&missing, &tmp.path().join("missing too")));
-    assert!(!fs.is_same_folder(&missing, &missing));
-    assert!(!fs.is_same_folder(tmp.path(), &missing));
+    assert!(fs.is_same_entry(tmp.path(), &tmp.path().join(".")));
+    assert!(!fs.is_same_entry(&missing, &tmp.path().join("missing too")));
+    assert!(!fs.is_same_entry(&missing, &missing));
+    assert!(!fs.is_same_entry(tmp.path(), &missing));
+}
+
+#[test]
+fn a_wrong_name_is_an_error_on_one_line_that_shows_it() {
+    for (json, expected) in [
+        (
+            r#"{"langs": ["go", "a\n/b"], "apps": [], "rules": []}"#,
+            r#""langs" has a wrong name: "a\u{a}/b" — expected a folder name. "#,
+        ),
+        (
+            r#"{"langs": ["go"], "apps": [".."], "rules": []}"#,
+            r#""apps" has a wrong name: ".." — expected a folder name. "#,
+        ),
+        (
+            r#"{"langs": ["go"], "apps": [], "rules": ["a"]}"#,
+            r#""rules" has a wrong name: "a" — expected <group>/<file>. "#,
+        ),
+    ] {
+        let error = InstallRecord::parse(json).unwrap_err();
+        assert_eq!(
+            error,
+            format!(
+                "{expected}Look at the record and undo the change or fix the name, then re-run"
+            )
+        );
+    }
+}
+
+#[test]
+fn a_name_that_only_looks_odd_is_read() {
+    let json = r#"{"langs": ["...", "Go", "a b", "한글"], "apps": [".x"], "rules": ["Go/..md"]}"#;
+    InstallRecord::parse(json).unwrap();
 }

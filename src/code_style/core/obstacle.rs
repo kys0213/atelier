@@ -86,6 +86,16 @@ impl Obstacle {
         }
     }
 
+    /// `for_rules` for a broken link that has to lead to a file named `name`.
+    pub fn for_misnamed_rule(&self, name: &str, once_gone: &str) -> String {
+        format!(
+            "{}. Point it to a file named {} to fix the link, then re-run. \
+             Or remove the link{once_gone}.",
+            self.cause(),
+            escape_unprintable(name)
+        )
+    }
+
     fn behind_link(&self, place: &str, target: &str, once_gone: &str) -> String {
         let end = match self {
             Obstacle::NotAFile {
@@ -134,6 +144,16 @@ impl Obstacle {
         format!(
             "{cause}. Move it away and {put_back}, then re-run. \
              Or only move it away{once_gone}."
+        )
+    }
+
+    pub fn is_missing_file(&self) -> bool {
+        matches!(
+            self,
+            Obstacle::BrokenLink {
+                missing: Missing::File(_),
+                ..
+            }
         )
     }
 
