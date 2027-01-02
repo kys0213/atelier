@@ -1000,6 +1000,13 @@ fn a_rule_linked_to_a_file_with_another_name_stops_before_any_change() {
     type Prepare = fn(&Sandbox, &Path);
     const REFUSED: &str = "nothing was changed";
     const UNREADABLE: &str = "cannot read the rule go/errors.md";
+    let sb = Sandbox::new();
+    write(&sb.at("outside/ERRORS.md"), "mine\n");
+    let another_case = if sb.at("outside/errors.md").exists() {
+        (REFUSED, "outside the project")
+    } else {
+        (UNREADABLE, "outside/errors.md is missing")
+    };
     let cases: [(&str, Prepare, &str, &str); 11] = [
         (
             "another name",
@@ -1066,8 +1073,8 @@ fn a_rule_linked_to_a_file_with_another_name_stops_before_any_change() {
                 write(&sb.at("outside/ERRORS.md"), "mine\n");
                 replace_with_link(rule, &sb.at("outside/errors.md"));
             },
-            REFUSED,
-            "outside the project",
+            another_case.0,
+            another_case.1,
         ),
         (
             "a folder",
