@@ -43,7 +43,7 @@ fn guards() -> Value {
         })
     };
     json!({ "PreToolUse": [
-        guard(GuardTargetKind::Write, "Write|Edit|NotebookEdit"),
+        guard(GuardTargetKind::Write, "Write|Edit"),
         guard(GuardTargetKind::Commit, "Bash"),
     ] })
 }

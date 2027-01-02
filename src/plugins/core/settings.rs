@@ -135,6 +135,11 @@ impl Settings {
         self.value["enabledPlugins"]["atelier@skills-dir"] == json!(false)
     }
 
+    /// Whether the plugin is on or off here.
+    pub fn names_plugin(&self, id: &str) -> bool {
+        self.value["enabledPlugins"].get(id).is_some()
+    }
+
     /// The hooks that start the CLI, as the event and the command.
     pub fn hooks_calling_cli(&self) -> Vec<String> {
         static CALL: LazyLock<Regex> =

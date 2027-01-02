@@ -16,6 +16,13 @@ pub struct Record {
     /// The folder with the settings that were changed.
     pub config_dir: String,
     items: Vec<String>,
+    /// Nothing is installed any more, but something of `written` is left.
+    #[serde(
+        default,
+        rename = "removed",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub is_removed: bool,
     #[serde(default)]
     pub written: Written,
     #[serde(flatten)]

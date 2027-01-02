@@ -72,6 +72,15 @@ fn it_is_installed_shown_updated_and_removed() {
 }
 
 #[test]
+fn the_help_tells_what_the_status_cannot_know() {
+    let help = Home::new().done("plugins status --help").stdout;
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    for limit in ["managed settings", "another wrong value in the same file"] {
+        assert!(help.contains(limit), "{help}");
+    }
+}
+
+#[test]
 fn nothing_changes_without_a_confirmation() {
     let home = Home::new();
     let ran = home.run(INSTALL);

@@ -33,7 +33,7 @@ version: 1.0.0
 atelier plugins status
 ```
 
-`<도구>/<항목>=<STATUS>` 줄을 읽습니다. exit 1 은 할 일이 있다는 뜻이고, 할 일은 괄호 안에 있습니다. guard 가 막는지는 `claude-code/guard=ENFORCED` 일 때만 그렇다고 말합니다.
+`<도구>/<항목>=<STATUS>` 줄을 읽습니다. exit 1 은 할 일이 있다는 뜻이고, 할 일은 괄호 안에 있습니다. guard 가 막는지는 `claude-code/guard=ENFORCED` 일 때만 그렇다고 말합니다. 그때도 저장소 설정, 관리 설정, `claude` 의 실행 인자가 hook 을 끈 것과, 개인 `settings.json` 의 다른 값이 틀려 Claude Code 가 그 파일을 적용하지 않은 것은 알 수 없다고 함께 알립니다.
 
 ## Step 2 — 켜기와 끄기
 

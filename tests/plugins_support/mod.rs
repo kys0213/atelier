@@ -65,6 +65,8 @@ pub struct FakeClaude {
     /// Plugins from a marketplace.
     pub installed: RefCell<Vec<Installed>>,
     pub is_own_off: Cell<bool>,
+    /// Why the plugin in the skills folder is not loaded as a whole.
+    pub own_errors: Vec<&'static str>,
     /// Does not know plugins in the skills folder.
     pub is_old: bool,
     /// Does not see the folder in the settings of the user.
@@ -106,10 +108,13 @@ impl FakeClaude {
         fs::write(path, format!("{settings:#}")).unwrap();
     }
 
-    fn is_own_loaded(&self) -> bool {
+    fn is_taken(&self) -> bool {
         let installed = self.installed.borrow();
-        let is_taken = installed.iter().any(|plugin| plugin.scope == "user");
-        !is_taken && !self.is_own_off.get()
+        installed.iter().any(|plugin| plugin.scope == "user")
+    }
+
+    fn is_own_loaded(&self) -> bool {
+        !self.is_taken() && !self.is_own_off.get()
     }
 }
 
@@ -144,12 +149,19 @@ impl ClaudeCode for FakeClaude {
         let is_seen = !self.is_old && !(is_usual && self.is_own_unseen);
         if let (Ok(manifest), true) = (fs::read_to_string(manifest), is_seen) {
             let manifest: Value = serde_json::from_str(&manifest).unwrap();
-            plugins.push(json!({
+            let mut own = json!({
                 "id": format!("{}@skills-dir", manifest["name"].as_str().unwrap()),
                 "scope": "user",
                 "enabled": !is_usual || self.is_own_loaded(),
                 "version": manifest["version"],
-            }));
+            });
+            if is_usual && self.is_taken() {
+                own["errors"] = json!(["name \"atelier\" is already taken"]);
+            }
+            if !self.own_errors.is_empty() {
+                own["errors"] = json!(self.own_errors);
+            }
+            plugins.push(own);
         }
         Ok(serde_json::to_vec(&plugins).unwrap())
     }

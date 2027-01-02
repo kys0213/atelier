@@ -44,6 +44,7 @@ impl Found {
         let document = Files::of(&home).record;
         match record::read(&document) {
             Ok(None) => return Ok(Found::Nothing),
+            Ok(Some(record)) if record.is_removed => return Ok(Found::Nothing),
             Err(why) => return Ok(Found::Unreadable(why)),
             Ok(Some(_)) => {}
         }

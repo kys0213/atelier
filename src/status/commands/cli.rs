@@ -44,7 +44,7 @@ pub fn run(_cli: Cli) -> i32 {
     let report = format!(
         "atelier {version}\n\n{}\n{}\n{}",
         in_orca(),
-        in_agents(),
+        in_agents(status.is_installed()),
         render(&status)
     );
     match std::io::stdout().write_all(report.as_bytes()) {
@@ -56,14 +56,14 @@ pub fn run(_cli: Cli) -> i32 {
     }
 }
 
-fn in_agents() -> String {
+fn in_agents(has_old_plugin: Option<bool>) -> String {
     let failed = |why: &str| format!("{}\n  실패: {why}\n", plugins::TITLE);
     let home = match AtelierHome::new(std::env::var_os("HOME")) {
         Ok(home) => home,
         Err(error) => return failed(&error.to_string()),
     };
     match plugins::place::Place::new(&home) {
-        Ok(place) => place.with(plugins::status::summary),
+        Ok(place) => place.with(|tools| plugins::status::summary(tools, has_old_plugin)),
         Err(why) => failed(&why),
     }
 }

@@ -9,9 +9,10 @@ use crate::plugins::core::layout::Layout;
 use crate::plugins::core::record::Written;
 use crate::plugins::core::released::{origin, Origin, BLOCK};
 use crate::plugins::core::settings::Settings;
+use crate::status::core::old_plugin::PLUGIN_ID;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// `None` when there is no file. A link that leads nowhere is an error.
 pub fn read_text(path: &Path) -> Result<Option<String>, String> {
@@ -127,6 +128,8 @@ pub struct State {
     pub link: Link,
     pub claude_md: ClaudeMd,
     pub rules: Vec<RuleFile>,
+    /// The files of recorded rules that this version does not know.
+    pub unknown_rules: Vec<PathBuf>,
     pub settings: Result<Settings, String>,
 }
 
@@ -146,20 +149,33 @@ impl State {
                 recorded: written.block.clone(),
             },
             rules: rules.collect(),
+            unknown_rules: written
+                .rules
+                .keys()
+                .filter(|name| !POLICY_RULES.contains(&name.as_str()))
+                .map(|name| layout.policy_rule(name))
+                .filter(|path| path.symlink_metadata().is_ok())
+                .collect(),
             settings: Settings::read(&layout.settings()),
         }
     }
 
-    /// What is installed and nobody changed.
+    /// Whether the settings name the plugin from the old marketplace.
+    pub fn names_old_plugin(&self) -> bool {
+        let settings = self.settings.as_ref();
+        settings.is_ok_and(|settings| settings.names_plugin(PLUGIN_ID))
+    }
+
+    /// What is installed as a whole and nobody changed.
     pub fn unchanged(&self) -> Items {
         let is_own = |text: Result<Text, String>| {
             matches!(text, Ok(Text::Found(Origin::Current | Origin::Old)))
         };
         let has_rules =
-            is_own(self.claude_md.block()) || self.rules.iter().any(|rule| is_own(rule.text()));
+            is_own(self.claude_md.block()) && self.rules.iter().all(|rule| is_own(rule.text()));
         let has_guard = self.settings.as_ref().is_ok_and(|settings| {
             let guards = settings.guards(&[]);
-            !guards.own.is_empty() && guards.changed.is_empty()
+            guards.is_complete() && guards.changed.is_empty()
         });
         let found = [(Item::Rules, has_rules), (Item::Guard, has_guard)];
         let found = found.into_iter().filter(|(_, is_found)| *is_found);

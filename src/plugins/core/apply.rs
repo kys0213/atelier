@@ -16,6 +16,9 @@ use std::io::{self, ErrorKind};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
+/// In the name of a folder that was not placed or removed as a whole.
+const UNFINISHED: &str = ".new-";
+
 /// Every write of the commands.
 pub trait Disk {
     /// Keeps `content`, read from `file`, beside the real file. Fails when the
@@ -71,7 +74,7 @@ impl Disk for RealDisk<'_> {
     }
 
     fn place_folder(&self, folder: &Path, files: &PluginFiles) -> Result<(), String> {
-        let staged = sibling(folder, &format!(".new-{}", std::process::id()));
+        let staged = sibling(folder, &format!("{UNFINISHED}{}", std::process::id()));
         if let Some(own) = folder.parent() {
             fs::create_dir_all(own).map_err(told(own))?;
         }
@@ -83,7 +86,10 @@ impl Disk for RealDisk<'_> {
     }
 
     fn remove_folder(&self, folder: &Path) -> Result<(), String> {
-        fs::remove_dir_all(folder).map_err(told(folder))
+        // A part of it would look like something that the user changed.
+        let unfinished = sibling(folder, &format!("{UNFINISHED}{}", std::process::id()));
+        let removed = fs::rename(folder, &unfinished).and_then(|()| fs::remove_dir_all(unfinished));
+        removed.map_err(told(folder))
     }
 
     fn point(&self, link: &Path, target: &Path) -> Result<(), String> {
@@ -131,6 +137,7 @@ impl Applier<'_> {
     /// `record` is the one before the command, or a new one.
     pub fn install(&self, plan: Plan, mut record: Record) -> Result<Done, String> {
         record.choose(&plan.items);
+        record.is_removed = false;
         record.written.kept = plan.kept;
         self.disk.save(Some(&record))?;
         let mut done = Done::default();
@@ -154,6 +161,7 @@ impl Applier<'_> {
         let is_recorded = record.is_some();
         let mut record = record.unwrap_or_default();
         record.choose(&plan.items);
+        record.is_removed = plan.keeps_record;
         if is_recorded {
             self.disk.save(Some(&record))?;
         }
@@ -170,7 +178,8 @@ impl Applier<'_> {
             self.disk.remove_empty_folder(folder);
         }
         if is_recorded {
-            self.disk.save(None)?;
+            record.written.folder = None;
+            self.disk.save(plan.keeps_record.then_some(&record))?;
         }
         Ok(done)
     }
@@ -257,7 +266,7 @@ impl Applier<'_> {
         let mut changed = Vec::new();
         for folder in other_folders(self.layout.own(), kept) {
             let name = folder.file_name().unwrap_or_default().to_string_lossy();
-            let is_unfinished = name.contains(".new-");
+            let is_unfinished = name.contains(UNFINISHED);
             if is_unfinished || PlacedFolder::read(&folder).is_ok_and(|placed| placed.is_intact) {
                 self.disk.remove_folder(&folder)?;
             } else {

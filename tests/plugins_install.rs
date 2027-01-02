@@ -251,18 +251,52 @@ fn the_rules_and_the_guard_of_an_earlier_version_are_taken_over() {
 }
 
 #[test]
-fn a_guard_with_a_fixed_default_branch_belongs_to_the_user() {
-    let computer = Computer::new();
-    computer.done(&with(&[Item::Guard]));
-    fs::remove_dir_all(computer.path(".atelier")).unwrap();
-    let text = computer.read(".claude/settings.json");
-    let fixed = text.replace("git guard write", "git guard write --default-branch trunk");
-    computer.write(".claude/settings.json", &fixed);
+fn a_part_of_the_rules_or_of_the_guard_is_not_taken_over() {
+    let parts: [fn(&Computer); 3] = [
+        |computer| computer.write(".claude/CLAUDE.md", "# mine\n"),
+        |computer| {
+            let rule = computer.path(".claude/rules/atelier/plan-writing.md");
+            fs::remove_file(rule).unwrap();
+        },
+        |computer| computer.write(".claude/rules/atelier/plan-writing.md", "mine"),
+    ];
+    for take_away in parts {
+        let computer = Computer::new();
+        computer.done(&with(&[Item::Rules, Item::Guard]));
+        for left in [".atelier", ".claude/skills"] {
+            fs::remove_dir_all(computer.path(left)).unwrap();
+        }
+        take_away(&computer);
+        let mut settings = computer.settings();
+        let guards = settings["hooks"]["PreToolUse"].as_array_mut().unwrap();
+        guards.pop();
+        computer.write(".claude/settings.json", &settings.to_string());
 
-    let ran = computer.run(&SKILLS_ONLY);
-    assert!(!ran.text.contains("이어받는 것"), "{}", ran.text);
-    assert_eq!(computer.read(".claude/settings.json"), fixed);
-    assert_eq!(computer.status_of("guard"), "MODIFIED");
+        let before = computer.files();
+        let ran = computer.run(&SKILLS_ONLY);
+        assert!(!ran.text.contains("이어받는 것"), "{}", ran.text);
+        let mut after = computer.files();
+        after.retain(|path, _| before.contains_key(path));
+        assert_same(&after, &before, "");
+    }
+}
+
+#[test]
+fn a_guard_with_a_default_branch_belongs_to_the_user() {
+    for branch in ["trunk", "\\\"$BRANCH\\\""] {
+        let computer = Computer::new();
+        computer.done(&with(&[Item::Guard]));
+        fs::remove_dir_all(computer.path(".atelier")).unwrap();
+        let text = computer.read(".claude/settings.json");
+        let changed = format!("git guard write --default-branch {branch}");
+        let fixed = text.replace("git guard write", &changed);
+        computer.write(".claude/settings.json", &fixed);
+
+        let ran = computer.run(&SKILLS_ONLY);
+        assert!(!ran.text.contains("이어받는 것"), "{}", ran.text);
+        assert_eq!(computer.read(".claude/settings.json"), fixed);
+        assert_eq!(computer.status_of("guard"), "MODIFIED");
+    }
 }
 
 #[test]
@@ -347,6 +381,10 @@ fn it_is_refused_where_the_skills_would_not_load() {
         ..OLD
     });
     assert_unchanged(&computer, &SKILLS_ONLY, "atelier@other");
+
+    let mut computer = Computer::new();
+    computer.claude.own_errors = vec!["Hook load failed"];
+    assert_unchanged(&computer, &SKILLS_ONLY, "Hook load failed");
 
     let mut computer = Computer::new();
     computer.claude.is_old = true;

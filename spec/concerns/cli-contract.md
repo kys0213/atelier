@@ -51,6 +51,7 @@ UTF-8 이 아닌 인자는 명령에 닿기 전에 거절해서 모두 2 예요.
 - `code-style` 의 모든 명령은 설치 기록 `installed.json` 이 있는데 읽지 못하면 2 로 끝나고 아무것도 바꾸지 않아요. 끊긴 symlink, 폴더, 권한이 없는 것도 읽지 못한 것이에요. 아무것도 없을 때만 설치 기록이 없는 것으로 봐요.
 - 하위 명령 없이 부르면 `drift`, `code-style`, `git`, `session`, `orchestrator` 는 도움말을 보여 주고 0 이에요. `check`, `ade`, `plugins`, `config` 와 `atelier` 만 부른 것은 2 예요.
 - **`plugins` 의 0 은 guard 가 막는다는 뜻이 아니에요.** guard 를 고르지 않아도 0 이에요. 막는지는 [`claude-code/guard` 줄](#plugins-status)로 판단하세요.
+- `plugins` 의 1 은 "바꾸지 못함"과 "바꿨고 할 일이 남음"을 구분하지 않아요. 무엇이 놓였는지는 `plugins status` 로 보세요.
 - `drift sync` 는 [`plugins` 가 놓은 규칙](agent-plugins.md#다른-명령과-함께-쓰기)을 다른 원본으로 바꾸려고 하면 2 로 끝나고 아무것도 바꾸지 않아요.
 
 ### guard 를 부르는 hook
@@ -131,17 +132,17 @@ JSON 이 아니지만 형식을 고정한 표준 출력이에요. 표준 오류�
 | STATUS | 뜻 | 이 STATUS 만 있을 때의 종료 코드 |
 |---|---|---|
 | `OK` | 지금 `atelier` 의 내용과 같고 켜져 있음 | 0 |
-| `ENFORCED` | `guard` 만. 개인 설정의 등록이 온전하고, 그 파일이 hook 을 끄지 않았고, 등록이 부르는 `atelier` 가 돎 | 0 |
+| `ENFORCED` | `guard` 만. 개인 설정의 등록이 온전하고, 그 파일에 `disableAllHooks` 가 켜져 있지 않고, 등록이 부르는 `atelier` 가 돎. 알 수 없는 것은 아래에 있어요 | 0 |
 | `NOT_INSTALLED` | 고르지 않음 | 0 |
 | `MODIFIED` | 사용자가 고침 | 0. `guard` 는 1 |
-| `DISABLED` | 사용자가 끔 | 0. `guard` 는 1 |
+| `DISABLED` | 사용자가 껐거나, Claude Code 가 그 파일을 적용하지 않음 | 0. `guard` 는 1 |
 | `OUTDATED` | `atelier` 와 버전이 다름 | 1 |
 | `SHADOWED` | 이름이 같은 마켓플레이스 플러그인이 있어 로드되지 않음 | 1 |
 | `MISSING` | 놓았는데 없음 | 1 |
 | `UNKNOWN` | 읽지 못했거나 확인하지 못함 | 1 |
 
 - `guard` 에는 `OK` 를 쓰지 않아요. 고르지 않았어도 개인 설정에 등록이 있으면 그것을 판정해요.
-- `ENFORCED` 도 저장소의 설정, 관리 설정, `claude` 의 실행 인자가 hook 을 끈 것은 알 수 없어요.
+- **알 수 없는 것**: 저장소의 설정, 관리 설정, `claude` 의 실행 인자가 hook 을 끈 것과, 개인 `settings.json` 의 다른 값이 틀려 Claude Code 가 그 파일을 적용하지 않은 것이에요. `guard` 의 `ENFORCED` 와 `push-check`, `model-check` 의 `OK` 가 모두 그래요.
 
 ### `config get`
 
@@ -217,6 +218,10 @@ JSON 이 아니지만 형식을 고정한 표준 출력이에요. 표준 오류�
 - 명령이 도는 동안 경로의 링크가 바뀔 때. 위의 약속은 링크가 그대로일 때의 것이에요.
 
 `installed.json` 의 내용이 틀리면 어느 명령도 아무것도 바꾸지 않고 2 로 끝나요. `langs` 와 `apps` 의 이름이 폴더 이름 하나가 아니거나, `rules` 가 `<그룹>/<파일>` 이 아닌 것도 그래요. 기록을 읽지 못할 때의 규칙은 위의 [종료 코드](#종료-코드)에 있어요.
+
+## `plugins install`
+
+거절하는 조건은 정하지 않아요. 지금 거절하는 곳에서도 나중 버전은 설치하거나 다른 것을 바꿀 수 있어요. 예를 들어 지금은 옛 플러그인이 있으면 `--yes` 를 줘도 아무것도 바꾸지 않지만, 옮기는 기능이 생기면 그것을 지우고 옮길 수 있어요. script 에서 거절을 안전장치로 쓰지 말고, 바꿀 것을 `--dry-run` 으로 먼저 보세요.
 
 ## 계약이 아닌 JSON
 
