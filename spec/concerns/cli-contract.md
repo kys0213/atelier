@@ -40,11 +40,11 @@ UTF-8 이 아닌 인자는 명령에 닿기 전에 거절해서 모두 2 예요.
 | `drift sync`, `code-style` 의 나머지 | 성공 | | 틀린 인자, 실행하지 못함 | |
 | `plugins install`, `plugins update`, `plugins uninstall` | 끝났고 할 일이 없음. 사용자가 고쳐 둔 것만 남아도 0. `--dry-run` 으로 보여 줌 | 거절했거나, 실패했거나, 확인받지 못했거나, 사용자가 할 일이 남음. 고친 guard 를 남긴 것과, 제거한 뒤 개인 설정에 `atelier` 를 부르는 hook 이 남은 것도 1 | 틀린 인자나 환경 변수 | |
 | `plugins status` | 할 일이 없음 | 할 일이 있거나 확인하지 못함 | 틀린 인자나 환경 변수 | |
-| `git guard`, `git pr-guard` | 허용하거나 사용자에게 물음 | 틀린 인자. 호출을 검사하지 않음 | 막음. git 의 답을 얻지 못해 막는 것도 2 | |
+| `git guard`, `git pr-guard` | 허용하거나 사용자에게 물음 | 틀린 인자. 호출을 검사하지 않음 | 막음. git 의 답을 얻지 못해 막는 것과, `--input codex` 에서 입력을 읽지 못해 막는 것도 2 | |
 | `git hook`, `git reviews`, `git setup guard` | 성공 | 실패. `git hook` 의 하위 명령이 없거나 틀린 것, 종류나 명령이 빠졌거나 빈 것, `git hook` 의 남는 인자도 1 | 모르는 옵션, 틀린 값, 빠진 필수 인자. `git hook register` 의 1 보다 작은 `--timeout` 과, `register` 에만 있는 `--timeout`, `--on-failure` 를 `unregister` 나 `list` 에 준 것도 2. `git reviews` 와 `git setup guard` 는 남는 인자도 2 | |
 | `session`, `orchestrator` | 출력하지 못한 때를 빼고 언제나 0. 틀린 인자도 0 | | | |
 
-- `git guard` 와 `git pr-guard` 의 2 는 Claude Code 가 도구 호출을 막는 신호라서, guard 는 막을 때에만 2 로 답해요. 없거나 틀린 대상, 모르는 옵션, 틀리거나 빠진 값, 남는 인자는 모두 1 이에요. 다만 `atelier git --x guard write` 처럼 `guard` 앞에 놓인 틀린 옵션과 UTF-8 이 아닌 인자는 guard 에 닿기 전에 거절해서 2 예요. 1 일 때 무엇이 틀렸는지와 이번 호출을 검사하지 않았다는 것을 표준 오류에 적어요.
+- `git guard` 와 `git pr-guard` 의 2 는 Claude Code 와 Codex 가 도구 호출을 막는 신호라서, guard 는 막을 때에만 2 로 답해요. 없거나 틀린 대상, 모르는 옵션, 틀리거나 빠진 값, 남는 인자는 모두 1 이에요. 다만 `atelier git --x guard write` 처럼 `guard` 앞에 놓인 틀린 옵션과 UTF-8 이 아닌 인자는 guard 에 닿기 전에 거절해서 2 예요. 1 일 때 무엇이 틀렸는지와 이번 호출을 검사하지 않았다는 것을 표준 오류에 적어요.
 - 그 1 이 도구 호출을 막는지는 hook 에 적힌 명령이 정해요. 전체는 아래 [guard 를 부르는 hook](#guard-를-부르는-hook)에 있어요.
 - `session push-check` 의 판정은 표준 출력의 JSON 으로 답해요. hook 이 0 이 아닌 코드로 세션이 끝나는 것을 막지 않게 하려는 거예요.
 - 읽는 쪽이 닫힌 pipe 처럼 답을 출력하지 못했을 때, `drift`, `code-style`, `git`, `session`, `orchestrator` 의 코드는 정하지 않아요. 지금은 101 일 때가 많아요. `--help` 와 `--version` 을 빼면 `check`, `ade`, `plugins`, `status`, `config` 는 정한 코드로 답해요.
@@ -66,6 +66,15 @@ Claude Code 는 2 가 아닌 실패를 기본으로 통과시켜요. 그래서 g
 | 다른 명령으로 감싼 것 | 감싼 명령의 종료 코드를 따라요 |
 
 검사 없이 통과하는 두 방법도 hook 에 `"onFailure": "block"` 이 있으면 Claude Code 2.1.295 부터 막아요. 직접 적기보다 `git setup guard` 로 등록하는 것을 권해요. 프로젝트에 등록한 명령은 이 컴퓨터에 `atelier` 가 없을 때만 경고하고 통과해요.
+
+### Codex 의 입력
+
+`git guard write --input codex` 와 `git guard commit --input codex` 는 표준 입력을 Codex 의 `PreToolUse` 입력으로 읽어요. `--input` 이 없으면 Claude Code 의 입력으로 읽어요.
+
+- `write` 는 `apply_patch` 의 patch 에서 만들고 고치고 지우고 옮기는 파일을 모두 찾아, 파일마다 그 파일이 속한 저장소의 브랜치로 판정해요. 상대 경로는 입력의 `cwd` 에서 시작해요. `commit` 은 셸 명령을 Claude Code 에서와 같은 기준으로 판정해요.
+- **판정할 수 없는 입력은 2 로 막아요.** JSON 이 아니거나, `tool_input.command` 가 없거나, `cwd` 가 절대 경로가 아니거나, patch 에 모르는 줄이 있거나 파일이 없을 때예요. 이유와 guard 를 끄는 방법을 표준 오류에 적어요. Claude Code 의 입력을 읽지 못했을 때는 지금처럼 빈 입력으로 봐요.
+- **원격 환경은 브랜치를 확인할 수 없어요.** 입력의 `tool_target_is_remote` 가 참이면 patch 는 모두 막고, 셸 명령은 저장소를 바꾸지 않는 것만 허용해요.
+- `git guard pr` 과 `--opaque-exec ask` 는 `--input codex` 와 함께 쓸 수 없어서 1 이에요.
 
 ## script 가 읽는 출력
 

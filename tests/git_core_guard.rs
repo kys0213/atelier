@@ -9,6 +9,7 @@ use atelier::git::core::guard::{
 };
 use atelier::git::types::{DefaultBranchSource, ProtectionRule};
 use atelier::git::types::{GuardInput, GuardOutput, GuardTarget, GuardVerdict, OpaqueExecPolicy};
+use atelier::shared::agent::Agent;
 use git_mocks::{MockGit, MockGitFactory};
 use std::cell::Cell;
 use std::path::Path;
@@ -16,6 +17,7 @@ use std::rc::Rc;
 
 fn base_input() -> GuardInput {
     GuardInput {
+        agent: Agent::ClaudeCode,
         target: GuardTarget::Write { file_path: None },
         project_dir: "/tmp/test".to_string(),
         create_branch_script: "git switch -c".to_string(),

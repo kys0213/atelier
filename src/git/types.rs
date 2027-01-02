@@ -1,5 +1,6 @@
 //! Types shared by the git commands and core.
 
+use crate::shared::agent::Agent;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -91,6 +92,23 @@ pub enum GuardTarget {
         /// Shell cwd the hook reported; `None` falls back to the project dir.
         cwd: Option<String>,
     },
+    Patch {
+        paths: Vec<String>,
+        /// Where the relative paths start.
+        cwd: String,
+    },
+    /// The guard cannot ask git about the repositories of another computer.
+    RemotePatch,
+    RemoteCommand {
+        command: String,
+        cwd: String,
+    },
+}
+
+/// Whose hook input the guard reads when it is not Claude Code's.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuardInputFormat {
+    Codex,
 }
 
 /// What the guard does on a protected branch when a command's effect cannot be
@@ -111,6 +129,8 @@ pub enum GuardCommandTarget {
 
 #[derive(Debug, Clone)]
 pub struct GuardInput {
+    /// The one whose tool call it is.
+    pub agent: Agent,
     pub target: GuardTarget,
     pub project_dir: String,
     pub create_branch_script: String,
@@ -164,7 +184,7 @@ pub struct GuardDecision {
 }
 
 impl GuardDecision {
-    /// `2` is the deny signal Claude Code reads from a PreToolUse hook.
+    /// `2` is the deny signal of a PreToolUse hook, in Claude Code and in Codex.
     pub fn exit_code(&self) -> i32 {
         match self.verdict {
             GuardVerdict::Block => 2,

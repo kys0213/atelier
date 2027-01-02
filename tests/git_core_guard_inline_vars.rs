@@ -6,6 +6,7 @@ mod git_mocks;
 
 use atelier::git::core::guard::{create_guard_service, GuardService};
 use atelier::git::types::{GuardInput, GuardOutput, GuardTarget, GuardVerdict, OpaqueExecPolicy};
+use atelier::shared::agent::Agent;
 use git_mocks::{MockGit, MockGitFactory};
 
 fn judge(command: &str) -> GuardOutput {
@@ -16,6 +17,7 @@ fn judge(command: &str) -> GuardOutput {
         .replace("@OUT@", &out.path().to_string_lossy())
         .replace("@REPO@", &repo.path().to_string_lossy());
     let input = GuardInput {
+        agent: Agent::ClaudeCode,
         target: GuardTarget::Commit {
             command: Some(command),
             cwd: None,

@@ -4,6 +4,7 @@ use crate::git::core::git::GitService;
 use crate::git::core::github::GitHubService;
 use crate::git::core::guard::git_failure_reason;
 use crate::git::types::{PrGuardInput, PrGuardOutput};
+use crate::shared::agent::Agent;
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -43,7 +44,12 @@ impl PrGuardService for RealPrGuardService<'_> {
         if let Err(failure) = self.git.is_inside_work_tree() {
             return PrGuardOutput {
                 allowed: false,
-                reason: Some(git_failure_reason("gh pr create", "현재 폴더", &failure)),
+                reason: Some(git_failure_reason(
+                    Agent::ClaudeCode,
+                    "gh pr create",
+                    "현재 폴더",
+                    &failure,
+                )),
                 pr_number: None,
             };
         }

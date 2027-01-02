@@ -38,7 +38,7 @@ atelier git reviews [pr-number]
 ## 2. Tool Guard (branch 보호 · PR 중복)
 
 ```bash
-atelier git guard <write|commit|pr> --project-dir=<p> [--create-branch-script=<s>] [--default-branch=<b>] [--protected-branches=<csv>] [--opaque-exec <block|ask|allow>]
+atelier git guard <write|commit|pr> --project-dir=<p> [--create-branch-script=<s>] [--default-branch=<b>] [--protected-branches=<csv>] [--opaque-exec <block|ask|allow>] [--input codex]
 ```
 
 - `write`/`commit`: 보호 브랜치에서 차단 시 exit 2 + stderr, 통과 시 exit 0, 확인 요청(Ask) 시 exit 0 + stdout JSON (아래). 차단 메시지의 브랜치 생성 안내는
@@ -69,6 +69,7 @@ atelier git guard <write|commit|pr> --project-dir=<p> [--create-branch-script=<s
   - `gh` 를 실행하지 못하는 `pr` 은 통과한다.
 - `--default-branch` 미지정 시 guard 가 런타임에 readonly 감지(`origin/HEAD` → `origin` 의 main/develop/master 순서)한다. 로컬 브랜치는 보지 않는다. 원격이 없는 저장소처럼 찾지 못하면 `main` 의 변경도 통과시킨다. 이때는 `setup guard` 도 값을 넣지 못하므로, `--scope project` 로 등록한 뒤 편집기로 `guard write`·`guard commit` 바로 뒤에 `--default-branch <이름>` 을 넣는다.
   이 값을 박는 것은 `atelier git setup guard` 의 책임이다 (§4).
+- `--input codex` (`write`·`commit`): stdin 을 Codex 의 `PreToolUse` 입력으로 읽는다. `write` 는 `apply_patch` 의 patch 에 나온 파일마다 판정한다. 읽을 수 없는 입력은 exit 2 로 막는다. 원격 환경의 patch 와 저장소를 바꾸는 명령도 막는다. `pr` 이나 `--opaque-exec ask` 와 함께 쓰면 exit 1 이다.
 - **틀린 인자는 exit 1**: 없거나 틀린 대상, 모르는 옵션, 틀리거나 빠진 값, 남는 인자가 모두 같다(`pr-guard` 포함). exit 2 는 막을 때에만 쓴다. stderr 에 틀린 것과 이번 호출을 검사하지 않았다는 것이 나온다.
   - `setup guard` 가 등록한 명령(§4)은 0 이 아닌 코드를 모두 2 로 바꾸므로 이 1 도 막는다.
   - 옛 형식의 등록(`atelier git guard …`, `atelier git pr-guard`)과 직접 적은 hook 은 검사 없이 통과한다(`onFailure: "block"` 이 있으면 Claude Code 2.1.295 부터 막는다). 직접 적지 말고 `setup guard` 로 등록한다. 옛 형식은 다시 실행하면 바뀌고, `leftAsIs` 로 나오는 등록은 지우고 실행한다.
