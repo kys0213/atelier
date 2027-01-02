@@ -6,8 +6,7 @@
 use crate::code_style::core::obstacle::{Obstacle, Wanted};
 use crate::drift::core::artifact::{ArtifactFs, RealArtifactFs};
 use crate::shared::access::{self, Change};
-use std::fs::OpenOptions;
-use std::io::{ErrorKind, Write};
+use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
@@ -32,9 +31,6 @@ pub trait RuleTreeFs: ArtifactFs {
     fn list_dir(&self, path: &str) -> Result<DirEntries, String>;
     /// Writes `content`, creating any missing parent directories first.
     fn write_creating_parents(&self, path: &str, content: &str) -> Result<(), String>;
-    /// Writes `content` to a new file, or answers `false` when anything, even
-    /// a broken symbolic link, is already at `path`.
-    fn write_new(&self, path: &str, content: &str) -> Result<bool, String>;
     /// Removes a file, or a symbolic link and not what it leads to.
     fn remove_file(&self, path: &str) -> Result<(), String>;
     /// Where the symbolic link at `path` points, as it is written there.
@@ -114,15 +110,6 @@ impl RuleTreeFs for RealArtifactFs {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
         self.write(path, content)
-    }
-
-    fn write_new(&self, path: &str, content: &str) -> Result<bool, String> {
-        match OpenOptions::new().write(true).create_new(true).open(path) {
-            Ok(mut file) => file.write_all(content.as_bytes()).map(|()| true),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(false),
-            Err(e) => Err(e),
-        }
-        .map_err(|e| format!("{path}: {e}"))
     }
 
     fn remove_file(&self, path: &str) -> Result<(), String> {

@@ -1,5 +1,6 @@
 use assert_cmd::Command;
 use std::collections::BTreeMap;
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 const REPOSITORY_ASSETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets");
@@ -45,7 +46,8 @@ impl Home {
         )
     }
 
-    fn files(&self) -> BTreeMap<String, String> {
+    /// Permission bits and content by path.
+    fn files(&self) -> BTreeMap<String, (u32, String)> {
         let mut found = BTreeMap::new();
         let mut folders = vec![self.tmp.path().to_path_buf()];
         while let Some(folder) = folders.pop() {
@@ -55,7 +57,9 @@ impl Home {
                     folders.push(path);
                 } else {
                     let rel = relative(&path, self.tmp.path());
-                    found.insert(without_time(&rel), std::fs::read_to_string(&path).unwrap());
+                    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+                    let content = std::fs::read_to_string(&path).unwrap();
+                    found.insert(without_time(&rel), (mode, content));
                 }
             }
         }
@@ -74,8 +78,9 @@ fn without_time(text: &str) -> String {
 }
 
 /// Runs `steps` in two homes, one with the originals of the repository and one
-/// with what the binary has, and checks that nothing tells them apart.
-fn assert_same(prepare: impl Fn(&Home), steps: &[(&[&str], i32)]) {
+/// with what the binary has, and checks that nothing tells them apart. Returns
+/// the second home.
+fn assert_same(prepare: impl Fn(&Home), steps: &[(&[&str], i32)]) -> Home {
     let (given, omitted) = (Home::new(), Home::new());
     for home in [&given, &omitted] {
         prepare(home);
@@ -87,6 +92,7 @@ fn assert_same(prepare: impl Fn(&Home), steps: &[(&[&str], i32)]) {
         assert_eq!(built_in.0, *code, "{args:?}: {built_in:?}");
         assert!(given.files() == omitted.files(), "{args:?}");
     }
+    omitted
 }
 
 #[test]
@@ -181,4 +187,109 @@ fn an_empty_plugin_root_is_refused_and_changes_nothing() {
         assert!(told.contains("plugin source"), "{args:?}: {told}");
         assert!(home.files() == before, "{args:?}");
     }
+}
+
+const CODE_STYLE: &str = "project/.claude/rules/atelier/code-style";
+
+fn install_go(home: &Home) {
+    let (code, ..) = home.run(&["code-style", "install", "--lang", "go"], None);
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn backups_are_as_private_as_the_originals() {
+    let rules = [
+        ".claude/CLAUDE.md".to_string(),
+        ".claude/rules/atelier/plan-writing.md".to_string(),
+        format!("{CODE_STYLE}/go/go-errors.md"),
+    ];
+    let mine = "<!-- [coding-style:begin] DO NOT REMOVE THIS LINE -->\nmine\n\
+                <!-- [coding-style:end] DO NOT REMOVE THIS LINE -->\n";
+
+    let home = assert_same(
+        |home| {
+            install_go(home);
+            for rule in &rules {
+                home.write(rule, mine);
+                let private = std::fs::Permissions::from_mode(0o600);
+                std::fs::set_permissions(home.tmp.path().join(rule), private).unwrap();
+            }
+        },
+        &[
+            (&["drift", "sync", "--target", "claude-md"], 0),
+            (&["drift", "sync", "--target", "user-rules"], 0),
+            (&["code-style", "update"], 0),
+        ],
+    );
+
+    let files = home.files();
+    for rule in &rules {
+        let backup = &files[&format!("{rule}.bak-TIME")];
+        assert_eq!(backup, &(0o600, mine.to_string()), "{rule}");
+    }
+}
+
+#[test]
+fn a_record_outside_the_project_is_backed_up_there() {
+    let home = assert_same(
+        |home| {
+            install_go(home);
+            let record = home.tmp.path().join(CODE_STYLE).join("installed.json");
+            let shared = home.tmp.path().join("shared.json");
+            std::fs::rename(&record, &shared).unwrap();
+            symlink(shared, record).unwrap();
+        },
+        &[(&["code-style", "install", "--lang", "rust"], 0)],
+    );
+
+    assert!(home.files().contains_key("shared.json.bak-TIME"));
+}
+
+#[test]
+fn a_name_with_control_characters_is_shown_on_one_line() {
+    let hostile = "x\u{1b}[31m\nfake";
+    for args in [
+        ["code-style", "install", "--lang", hostile],
+        ["code-style", "restore", "--rule", hostile],
+    ] {
+        let home = Home::new();
+        install_go(&home);
+        let (code, _, told) = home.run(&args, None);
+        assert_eq!(code, 2, "{told}");
+        assert!(told.contains("x\\u{1b}[31m\\u{a}fake"), "{told:?}");
+        assert_eq!(told.lines().count(), 1, "{told:?}");
+    }
+}
+
+#[test]
+fn a_new_rule_whose_place_is_taken_in_another_case_stops_before_any_change() {
+    let taken = format!("{CODE_STYLE}/go/GO-ERRORS.md");
+    let prepare = |home: &Home| {
+        install_go(home);
+        let record = format!("{CODE_STYLE}/installed.json");
+        let mut content: serde_json::Value = serde_json::from_str(&home.read(&record)).unwrap();
+        let rules = content["rules"].as_array_mut().unwrap();
+        rules.retain(|rule| rule != "go/go-errors.md");
+        home.write(&record, &content.to_string());
+        let rule = home.tmp.path().join(CODE_STYLE).join("go/go-errors.md");
+        std::fs::remove_file(&rule).unwrap();
+        std::fs::create_dir(home.tmp.path().join(&taken)).unwrap();
+        home.write(&format!("{CODE_STYLE}/base/naming.md"), "edited\n");
+    };
+    let probe = Home::new();
+    prepare(&probe);
+    if !probe
+        .tmp
+        .path()
+        .join(CODE_STYLE)
+        .join("go/go-errors.md")
+        .exists()
+    {
+        eprintln!("skipped: names that differ only in case are two files on this volume");
+        return;
+    }
+
+    let home = assert_same(prepare, &[(&["code-style", "update"], 2)]);
+
+    assert!(home.files() == probe.files());
 }

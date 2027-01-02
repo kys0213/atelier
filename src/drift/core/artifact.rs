@@ -5,10 +5,12 @@
 //! like `session/core/baseline.rs`.
 
 use crate::drift::core::types::ArtifactContent;
+use crate::shared::backup;
 use crate::shared::shell::exec;
+use std::path::Path;
 
 /// Every read, write and existence probe the drift commands perform. One trait
-/// rather than per-role traits because check and sync use the same three
+/// rather than per-role traits because check and sync use the same
 /// operations on the same files — splitting would only multiply doubles.
 ///
 /// `read` classifies the decode outcome instead of failing on non-UTF-8 bytes:
@@ -19,6 +21,23 @@ pub trait ArtifactFs {
     fn exists(&self, path: &str) -> bool;
     fn read(&self, path: &str) -> Result<ArtifactContent, String>;
     fn write(&self, path: &str, content: &str) -> Result<(), String>;
+    /// Writes `content` to a new file whose permission bits are never wider
+    /// than those of `original`, or answers `false` when anything, even a
+    /// broken symbolic link, is already at `backup`.
+    fn write_backup(&self, backup: &str, original: &str, content: &str) -> Result<bool, String>;
+}
+
+/// Keeps `content`, read from `file`, in a new file beside it.
+pub fn back_up<F: ArtifactFs + ?Sized>(
+    fs: &F,
+    file: &str,
+    content: &str,
+    stamp: &str,
+) -> Result<String, String> {
+    let made = backup::back_up(Path::new(file), stamp, |backup| {
+        fs.write_backup(&backup.to_string_lossy(), file, content)
+    })?;
+    Ok(made.to_string_lossy().into_owned())
 }
 
 /// Real filesystem implementation.
@@ -46,6 +65,11 @@ impl ArtifactFs for RealArtifactFs {
     /// is the user's CLAUDE.md, whose inode and permissions must survive.
     fn write(&self, path: &str, content: &str) -> Result<(), String> {
         std::fs::write(path, content).map_err(|e| format!("{path}: {e}"))
+    }
+
+    fn write_backup(&self, backup: &str, original: &str, content: &str) -> Result<bool, String> {
+        backup::write_as_private_as(Path::new(original), Path::new(backup), content.as_bytes())
+            .map_err(|e| format!("{backup}: {e}"))
     }
 }
 

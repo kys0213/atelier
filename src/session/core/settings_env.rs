@@ -1,4 +1,5 @@
-use crate::shared::replace::{replace_file, sibling};
+use crate::shared::backup::{back_up, write_as_private_as};
+use crate::shared::replace::replace_file;
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 
@@ -65,16 +66,18 @@ impl SettingsFile for FsSettingsFile {
 
     fn replace(&self, content: &str) -> Result<Option<String>, String> {
         let before = self.read()?;
-        let backup = match before {
+        let backup = match &before {
             None => None,
-            Some(_) => {
+            Some(before) => {
                 let target = std::fs::canonicalize(&self.path).map_err(|e| e.to_string())?;
                 let stamp = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs())
                     .unwrap_or_default();
-                let backup = sibling(&target, &format!(".bak-{stamp}"));
-                std::fs::copy(&target, &backup).map_err(|e| e.to_string())?;
+                let backup = back_up(&target, &stamp.to_string(), |backup| {
+                    write_as_private_as(&target, backup, before.as_bytes())
+                        .map_err(|e| e.to_string())
+                })?;
                 Some(backup.to_string_lossy().into_owned())
             }
         };

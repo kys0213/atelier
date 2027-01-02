@@ -3052,3 +3052,167 @@ fn an_app_whose_rules_are_all_unreadable_is_still_the_app_without_a_record() {
         assert_eq!(tree(fx.tmp.path()), before, "{sub} {args:?}");
     }
 }
+
+const HOSTILE: &str = "x\u{1b}[31m\u{200b}\nfake";
+const SHOWN: &str = "x\\u{1b}[31m\u{200b}\\u{a}fake";
+
+/// Runs `sub` and returns what it printed, as the code and both outputs.
+fn printed(fx: &Fixture, sub: &str, args: &[&str]) -> (Option<i32>, String) {
+    let output = fx.cmd(sub, &[]).args(args).output().unwrap();
+    let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+    let all = text(&output.stdout) + &text(&output.stderr);
+    (output.status.code(), all)
+}
+
+#[track_caller]
+fn assert_shows_the_name_on_one_line(shown: &str) {
+    assert!(shown.contains(SHOWN), "{shown:?}");
+    assert!(!shown.contains('\u{1b}'), "{shown:?}");
+    let broken = shown.lines().find(|line| line.starts_with("fake"));
+    assert_eq!(broken, None, "{shown:?}");
+}
+
+#[test]
+fn a_recorded_name_with_control_characters_is_shown_on_one_line() {
+    let fx = with_two_languages();
+    let record = record_of(&fx);
+    let mut content: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
+    for field in ["langs", "apps"] {
+        let name = format!("{field}-{HOSTILE}");
+        content[field].as_array_mut().unwrap().push(name.into());
+    }
+    std::fs::write(&record, content.to_string()).unwrap();
+
+    for (sub, args) in [
+        ("uninstall", ["--lang", "none"]),
+        ("uninstall", ["--app", "none"]),
+        ("restore", ["--rule", "none/x.md"]),
+    ] {
+        let (code, shown) = printed(&fx, sub, &args);
+        assert_eq!(code, Some(2), "{shown}");
+        assert_shows_the_name_on_one_line(&shown);
+        assert_eq!(shown.lines().count(), 1, "{shown}");
+    }
+    write(
+        &fx.at(&format!("{INSTALL_DIR}/langs-{HOSTILE}/r.md")),
+        "mine\n",
+    );
+    for (sub, code) in [("check", 1), ("update", 0)] {
+        let (found, shown) = printed(&fx, sub, &[]);
+        assert_eq!(found, Some(code), "{shown}");
+        assert_shows_the_name_on_one_line(&shown);
+    }
+}
+
+#[test]
+fn an_argument_with_control_characters_is_shown_on_one_line() {
+    let fx = with_two_languages();
+    let rule = format!("{HOSTILE}/x.md");
+    let missing = format!("go/{HOSTILE}.md");
+    let option = format!("--{HOSTILE}");
+    for (sub, args) in [
+        ("install", vec!["--lang", HOSTILE]),
+        ("install", vec!["--lang", "go", "--app", HOSTILE]),
+        ("update", vec!["--lang", HOSTILE]),
+        ("check", vec!["--app", HOSTILE]),
+        ("uninstall", vec!["--lang", HOSTILE]),
+        ("uninstall", vec!["--app", HOSTILE]),
+        ("restore", vec!["--rule", HOSTILE]),
+        ("restore", vec!["--rule", &rule]),
+        ("restore", vec!["--rule", &missing]),
+        ("check", vec![HOSTILE]),
+        ("update", vec![&option]),
+    ] {
+        let (code, shown) = printed(&fx, sub, &args);
+        assert_eq!(code, Some(2), "{sub} {args:?}: {shown}");
+        assert_shows_the_name_on_one_line(&shown);
+    }
+    let unknown = atelier().args(["code-style", HOSTILE]).output().unwrap();
+    assert_eq!(unknown.status.code(), Some(2));
+    assert_shows_the_name_on_one_line(std::str::from_utf8(&unknown.stderr).unwrap());
+}
+
+#[test]
+fn a_file_with_control_characters_is_shown_on_one_line() {
+    let fx = with_two_languages();
+    let file = format!("{HOSTILE}.md");
+    write(&fx.copy("go", &file), "mine\n");
+    let removed = printed(&fx, "update", &[]);
+    write(&fx.source("go", &file), "new\n");
+    let installed = printed(&fx, "install", &["--lang", "go"]);
+    write(&fx.copy("go", &file), "mine\n");
+    let synced = printed(&fx, "update", &[]);
+    std::fs::remove_file(fx.copy("go", &file)).unwrap();
+    let restored = printed(&fx, "restore", &["--rule", "go/go-errors.md"]);
+    write(&fx.copy("go", &file), "mine\n");
+    let uninstalled = printed(&fx, "uninstall", &["--lang", "go"]);
+
+    for ((code, shown), lines) in [(removed, 2), (installed, 2), (synced, 2), (uninstalled, 4)] {
+        assert_eq!(code, Some(0), "{shown}");
+        assert_shows_the_name_on_one_line(&shown);
+        assert_eq!(shown.lines().count(), lines, "{shown}");
+    }
+    assert_eq!(restored.0, Some(0));
+}
+
+#[test]
+fn a_folder_with_control_characters_is_shown_on_one_line() {
+    let fx = with_two_languages();
+    let project = fx.at(HOSTILE);
+    std::fs::rename(fx.project_dir(), &project).unwrap();
+    let run = |sub: &str, args: &[&str]| {
+        let output = atelier()
+            .args(["code-style", sub, "--plugin-root", &fx.plugin_root()])
+            .args(["--project-dir", &project])
+            .args(args)
+            .output()
+            .unwrap();
+        let shown = [output.stdout, output.stderr].concat();
+        (output.status.code(), String::from_utf8(shown).unwrap())
+    };
+    let moved = |path: String| path.replace(&fx.project_dir(), &project);
+    let rule = moved(fx.copy("go", "go-errors.md"));
+    let record = moved(record_of(&fx));
+
+    write(&rule, "mine\n");
+    let synced = run("update", &[]);
+    std::fs::write(&rule, b"\xff").unwrap();
+    let not_utf_8 = run("update", &[]);
+    let uninstalled = run("uninstall", &["--app", "cli"]);
+    std::fs::remove_file(&rule).unwrap();
+    let restored = run("restore", &["--rule", "go/go-errors.md"]);
+    write(&record, "{");
+    let broken = ["check", "update"].map(|sub| run(sub, &[]));
+
+    let failed = [not_utf_8].into_iter().chain(broken);
+    let worked = [synced, uninstalled, restored].map(|(code, shown)| (code, 0, shown));
+    let all = failed.map(|(code, shown)| (code, 2, shown)).chain(worked);
+    for (code, expected, shown) in all {
+        assert_eq!(code, Some(expected), "{shown}");
+        assert_shows_the_name_on_one_line(&shown);
+        assert_eq!(shown.lines().count(), if expected == 0 { 2 } else { 1 });
+    }
+}
+
+#[test]
+fn output_of_several_lines_keeps_its_lines() {
+    let fx = Fixture::new();
+    let (code, shown) = printed(&fx, "install", &["--lang", "go", "--app", "cli"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(shown.lines().count(), 5, "{shown}");
+
+    let usage = atelier()
+        .args(["code-style", "check", "--unknown"])
+        .output()
+        .unwrap();
+    assert_eq!(usage.status.code(), Some(2));
+    let usage = String::from_utf8(usage.stderr).unwrap();
+    assert!(usage.contains("\n\nUsage: code-style check "), "{usage}");
+
+    for args in [&["--help"][..], &["check", "--help"], &["--version"]] {
+        let output = atelier().arg("code-style").args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert!(!output.stdout.is_empty() && output.stderr.is_empty());
+    }
+}

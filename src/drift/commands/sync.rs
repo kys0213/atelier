@@ -1,4 +1,5 @@
 use crate::drift::commands::{require_source, scope_installed, DriftDeps};
+use crate::drift::core::artifact::back_up;
 use crate::drift::core::types::{
     scan_markers, template_policy_rule_rel, ArtifactContent, DriftPaths, SyncReport, SyncTarget,
     POLICY_RULES, TEMPLATE_CLAUDE_MD_REL,
@@ -36,12 +37,6 @@ pub fn run(
             sync_user_rules(deps, paths, &names, scope_installed(deps, &scope))
         }
     }
-}
-
-fn backup(deps: &DriftDeps, target_path: &str, content: &str) -> Result<String, String> {
-    let backup_path = format!("{target_path}.bak-{}", deps.clock.backup_timestamp());
-    deps.fs.write(&backup_path, content)?;
-    Ok(backup_path)
 }
 
 /// Non-UTF-8 bytes cannot go through the `&str` write path, not even into a
@@ -104,7 +99,8 @@ fn sync_claude_md(deps: &DriftDeps, paths: &DriftPaths) -> Result<SyncReport, St
     }
 
     let template = paths.source.read(deps.fs, TEMPLATE_CLAUDE_MD_REL)?;
-    let backup_path = backup(deps, user_path, &content)?;
+    let stamp = deps.clock.backup_timestamp();
+    let backup_path = back_up(deps.fs, user_path, &content, &stamp)?;
 
     // The template carries both markers itself, so it replaces the marker
     // range inclusively.
@@ -155,14 +151,9 @@ fn sync_user_rules(
     let stamp = deps.clock.backup_timestamp();
     let mut reports = Vec::new();
     for (copy_path, current, source) in jobs {
-        let backup = match current {
-            Some(current) => {
-                let backup_path = format!("{copy_path}.bak-{stamp}");
-                deps.fs.write(&backup_path, &current)?;
-                Some(backup_path)
-            }
-            None => None,
-        };
+        let backup = current
+            .map(|current| back_up(deps.fs, &copy_path, &current, &stamp))
+            .transpose()?;
         deps.fs.write(&copy_path, &source)?;
         reports.push(SyncReport {
             target: SyncTarget::UserRules,

@@ -131,6 +131,12 @@ impl ArtifactFs for MemFs {
         self.insert(path, content);
         Ok(())
     }
+    fn write_backup(&self, backup: &str, _original: &str, content: &str) -> Result<bool, String> {
+        if self.exists(backup) {
+            return Ok(false);
+        }
+        self.write(backup, content).map(|()| true)
+    }
 }
 
 /// Deterministic `BackupClock` — always answers `TS`.

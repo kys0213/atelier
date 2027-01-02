@@ -5,15 +5,16 @@ pub mod restore;
 pub mod uninstall;
 pub mod update;
 
+use crate::code_style::core::obstacle::Obstacle;
 use crate::code_style::core::record::InstallRecord;
 use crate::code_style::core::rule_fs::{DirEntries, RuleTreeFs};
 use crate::code_style::core::rule_source::{has_source_dir, list_source_dir};
 use crate::code_style::core::types::{
-    outside_note, rule_name, AppliedChange, ApplyAction, ApplyReport, CodeStylePaths, Group,
-    InstalledError, KeptRule, RuleFinding, RuleStatus, Selection, APP_SOURCE_DIR, LANG_SOURCE_DIR,
-    RULE_EXT, SOURCE_ROOT_REL,
+    outside_note, rule_name, AppliedChange, ApplyAction, ApplyReport, ChangedRecord,
+    CodeStylePaths, Group, InstalledError, KeptRule, RuleFinding, RuleStatus, Selection,
+    APP_SOURCE_DIR, LANG_SOURCE_DIR, RULE_EXT, SOURCE_ROOT_REL,
 };
-use crate::drift::core::artifact::BackupClock;
+use crate::drift::core::artifact::{back_up, BackupClock};
 use crate::drift::core::types::ArtifactContent;
 use crate::shared::text::escape_unprintable;
 use std::collections::BTreeSet;
@@ -505,8 +506,40 @@ impl<'w> Workspace<'w> {
         Ok(record)
     }
 
+    fn changes_record(&self, record: &InstallRecord) -> bool {
+        self.stored_record.as_ref() != Some(record)
+    }
+
+    /// The file outside the project that saving `record` changes, when the
+    /// path of the record is a link to it.
+    fn record_to_change_outside(&self, record: &InstallRecord) -> Result<Option<Original>, String> {
+        let path = self.paths.record_path();
+        if !self.changes_record(record) || self.link_out(&path)?.is_none() {
+            return Ok(None);
+        }
+        self.original(&path).map(Some)
+    }
+
+    fn back_up_record(
+        &self,
+        record: &InstallRecord,
+        stamp: &str,
+    ) -> Result<Option<ChangedRecord>, String> {
+        let Some(Original {
+            content,
+            outside: Some(real),
+        }) = self.record_to_change_outside(record)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(ChangedRecord {
+            path: self.paths.record_path(),
+            backup: back_up(self.deps.fs, &real, &content, stamp)?,
+        }))
+    }
+
     fn save_record(&self, record: &InstallRecord) -> Result<(), String> {
-        if self.stored_record.as_ref() == Some(record) {
+        if !self.changes_record(record) {
             return Ok(());
         }
         self.deps
@@ -537,9 +570,7 @@ fn sync(ws: &Workspace, groups: BTreeSet<Group>) -> Result<ApplyReport, String> 
         }
     }
 
-    let report = apply(ws, judged)?;
-    ws.save_record(&record)?;
-    Ok(report)
+    apply(ws, judged, Some(&record))
 }
 
 fn with_base(mut groups: BTreeSet<Group>) -> BTreeSet<Group> {
@@ -774,8 +805,13 @@ enum Job {
 }
 
 /// Reads every file it needs before the first write, so a refusal (non-UTF-8
-/// copy) leaves the project untouched.
-fn apply(ws: &Workspace, judged: Vec<JudgedRule>) -> Result<ApplyReport, String> {
+/// copy) leaves the project untouched. Without a `record`, the one in the
+/// project is removed.
+fn apply(
+    ws: &Workspace,
+    judged: Vec<JudgedRule>,
+    record: Option<&InstallRecord>,
+) -> Result<ApplyReport, String> {
     let deps = ws.deps;
     let mut jobs = Vec::new();
     let mut report = ApplyReport::default();
@@ -784,7 +820,7 @@ fn apply(ws: &Workspace, judged: Vec<JudgedRule>) -> Result<ApplyReport, String>
             Fix::Keep if finding.status == RuleStatus::Excluded => report.excluded += 1,
             Fix::Keep => report.unchanged += 1,
             Fix::Install(content) => {
-                let original = if deps.fs.exists(&copy) {
+                let original = if has_file_to_replace(deps, &finding.name, &copy)? {
                     Some(ws.original(&copy)?)
                 } else {
                     None
@@ -819,7 +855,22 @@ fn apply(ws: &Workspace, judged: Vec<JudgedRule>) -> Result<ApplyReport, String>
         }
     }
 
+    let written_under_another_name = |rule: &KeptRule| {
+        jobs.iter().any(|job| match job {
+            Job::Install {
+                copy,
+                original: Some(_),
+                ..
+            } => is_same_name_in_another_case(deps, Path::new(copy), Path::new(&rule.path)),
+            _ => false,
+        })
+    };
+    report.kept.retain(|rule| !written_under_another_name(rule));
+
     let stamp = deps.clock.backup_timestamp();
+    if let Some(record) = record {
+        report.record = ws.back_up_record(record, &stamp)?;
+    }
     for job in &mut jobs {
         if let Job::Sync {
             original:
@@ -831,7 +882,7 @@ fn apply(ws: &Workspace, judged: Vec<JudgedRule>) -> Result<ApplyReport, String>
             ..
         } = job
         {
-            *made = Some(backup(deps, real, content, &stamp)?);
+            *made = Some(back_up(deps.fs, real, content, &stamp)?);
         }
     }
     for job in jobs {
@@ -846,7 +897,12 @@ fn apply(ws: &Workspace, judged: Vec<JudgedRule>) -> Result<ApplyReport, String>
                         content: current,
                         outside,
                     }) => ApplyAction::Synced {
-                        backup: backup(deps, &outside.unwrap_or(copy.clone()), &current, &stamp)?,
+                        backup: back_up(
+                            deps.fs,
+                            &outside.unwrap_or(copy.clone()),
+                            &current,
+                            &stamp,
+                        )?,
                     },
                     None => ApplyAction::Installed,
                 };
@@ -861,7 +917,7 @@ fn apply(ws: &Workspace, judged: Vec<JudgedRule>) -> Result<ApplyReport, String>
             } => {
                 let backup = match made {
                     Some(backup) => backup,
-                    None => backup(deps, &copy, &original.content, &stamp)?,
+                    None => back_up(deps.fs, &copy, &original.content, &stamp)?,
                 };
                 deps.fs.write(&copy, &content)?;
                 AppliedChange {
@@ -870,7 +926,7 @@ fn apply(ws: &Workspace, judged: Vec<JudgedRule>) -> Result<ApplyReport, String>
                 }
             }
             Job::Remove { copy, current } => {
-                let backup = backup(deps, &copy, &current, &stamp)?;
+                let backup = back_up(deps.fs, &copy, &current, &stamp)?;
                 deps.fs.remove_file(&copy)?;
                 AppliedChange {
                     path: copy,
@@ -883,7 +939,7 @@ fn apply(ws: &Workspace, judged: Vec<JudgedRule>) -> Result<ApplyReport, String>
                 current,
             } => {
                 let backup = current
-                    .map(|current| backup(deps, &copy, &current, &stamp))
+                    .map(|current| back_up(deps.fs, &copy, &current, &stamp))
                     .transpose()?;
                 deps.fs.remove_file(&copy)?;
                 AppliedChange {
@@ -894,24 +950,33 @@ fn apply(ws: &Workspace, judged: Vec<JudgedRule>) -> Result<ApplyReport, String>
         };
         report.changes.push(change);
     }
+    match record {
+        Some(record) => ws.save_record(record)?,
+        None => ws.remove_record()?,
+    }
     Ok(report)
 }
 
-const BACKUP_NAMES: usize = 100;
-
-fn backup(deps: &CodeStyleDeps, copy: &str, current: &str, stamp: &str) -> Result<String, String> {
-    let first = format!("{copy}.bak-{stamp}");
-    let others = (2..=BACKUP_NAMES).map(|n| format!("{first}-{n}"));
-    for path in std::iter::once(first.clone()).chain(others) {
-        let is_made = deps.fs.write_new(&path, current);
-        if is_made.map_err(|e| escape_unprintable(&e))? {
-            return Ok(path);
+/// Whether writing the rule to `copy` replaces a file. Anything else there is
+/// an error, except a broken link, which the rule is written through.
+fn has_file_to_replace(deps: &CodeStyleDeps, rule: &str, copy: &str) -> Result<bool, String> {
+    match deps.fs.has_file(copy) {
+        Ok(is_there) => Ok(is_there),
+        Err(Obstacle::BrokenLink { .. }) => Ok(false),
+        Err(obstacle) => {
+            let link = deps.fs.link_target(copy);
+            let once_gone = ": the rule then counts as new, and install brings it in";
+            let problem = obstacle.for_rules(copy, link.as_deref(), once_gone);
+            Err(format!("cannot read the rule {rule}: {problem}"))
         }
     }
-    Err(escape_unprintable(&format!(
-        "no free name for a backup: {first} to {first}-{BACKUP_NAMES} are taken — \
-         move them away, then re-run"
-    )))
+}
+
+/// Whether both paths are one file on a volume that ignores the case of names.
+/// Two names for one file, such as a hard link, are not.
+fn is_same_name_in_another_case(deps: &CodeStyleDeps, a: &Path, b: &Path) -> bool {
+    let name = |path: &Path| Some(path.file_name()?.to_str()?.to_lowercase());
+    name(a) == name(b) && deps.fs.is_same_entry(a, b)
 }
 
 /// Non-UTF-8 bytes cannot go through the `&str` write path, not even into a
