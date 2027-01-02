@@ -1716,16 +1716,58 @@ fn uninstall_changes_nothing_when_it_cannot_write_everything() {
     let record = &format!("{INSTALL_DIR}/installed.json");
     let folder = |group: &str| format!("{INSTALL_DIR}/{group}");
     let mut wrong = Vec::new();
-    for (prepare, denied, named, calls) in [
-        (as_it_is, record.as_str(), record.as_str(), &[ONE, APP][..]),
-        (link_the_record, "outside/record.json", record, &[ONE, APP]),
-        (as_it_is, &folder("go"), &folder("go"), &[ONE, LAST]),
-        (as_it_is, &folder("rust"), &folder("rust"), &[LAST]),
-        (as_it_is, &folder("base"), &folder("base"), &[LAST]),
-        (as_it_is, &folder("cli"), &folder("cli"), &[APP, LAST]),
-        (as_it_is, INSTALL_DIR, INSTALL_DIR, &[LAST]),
-        (kept_out, INSTALL_DIR, INSTALL_DIR, &[ONE, LAST]),
-        (without_record, INSTALL_DIR, INSTALL_DIR, &[ONE, APP]),
+    for (prepare, denied, problem, named, calls) in [
+        (
+            as_it_is,
+            record.as_str(),
+            "write to",
+            record.as_str(),
+            &[ONE, APP][..],
+        ),
+        (
+            link_the_record,
+            "outside/record.json",
+            "write to",
+            record,
+            &[ONE, APP],
+        ),
+        (
+            as_it_is,
+            &folder("go"),
+            "write to",
+            &folder("go"),
+            &[ONE, LAST],
+        ),
+        (
+            as_it_is,
+            &folder("rust"),
+            "write to",
+            &folder("rust"),
+            &[LAST],
+        ),
+        (
+            as_it_is,
+            &folder("base"),
+            "write to",
+            &folder("base"),
+            &[LAST],
+        ),
+        (
+            as_it_is,
+            &folder("cli"),
+            "write to",
+            &folder("cli"),
+            &[APP, LAST],
+        ),
+        (as_it_is, INSTALL_DIR, "remove", record, &[LAST]),
+        (kept_out, INSTALL_DIR, "remove", &folder("go"), &[ONE, LAST]),
+        (
+            without_record,
+            INSTALL_DIR,
+            "write to",
+            INSTALL_DIR,
+            &[ONE, APP],
+        ),
     ] {
         for args in calls {
             let fx = with_two_languages();
@@ -1739,7 +1781,7 @@ fn uninstall_changes_nothing_when_it_cannot_write_everything() {
             let stopped = fx.cmd("uninstall", &[]).args(*args).output().unwrap();
 
             let stderr = String::from_utf8(stopped.stderr.clone()).unwrap();
-            let expected = format!("Error: cannot write to {}", fx.at(named));
+            let expected = format!("Error: cannot {problem} {}", fx.at(named));
             if stopped.status.code() != Some(2)
                 || !stopped.stdout.is_empty()
                 || !stderr.starts_with(&expected)
@@ -1794,6 +1836,100 @@ fn uninstall_needs_no_permission_for_what_it_does_not_write() {
         let output = fx.cmd("uninstall", &[]).args(args).output().unwrap();
         let case = format!("{denied} {args:?}: {output:?}");
         assert_eq!(output.status.code(), Some(0), "{case}");
+    }
+}
+
+/// Gives `path` an access list until it is dropped.
+#[cfg(target_os = "macos")]
+struct AccessList(String);
+
+#[cfg(target_os = "macos")]
+impl AccessList {
+    fn new(path: String, entry: &str) -> Self {
+        let list = AccessList(path);
+        list.chmod(&["+a", entry]);
+        list
+    }
+
+    fn chmod(&self, args: &[&str]) {
+        let status = std::process::Command::new("/bin/chmod")
+            .args(args)
+            .arg(&self.0)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{args:?} {}", self.0);
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for AccessList {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("/bin/chmod")
+            .args(["-N", &self.0])
+            .status();
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_access_list_that_allows_what_uninstall_does_lets_it_run() {
+    for (is_read_only, entry, is_linked) in [
+        (false, "everyone deny add_subdirectory", false),
+        (true, "everyone allow add_file,delete_child", false),
+        (true, "everyone allow delete_child", true),
+    ] {
+        let fx = with_two_languages();
+        let mut denied = go_folder(&fx);
+        if is_linked {
+            swap_for_link(&fx, &go_folder(&fx), &fx.at("outside/go"));
+            put_kept_at(&fx, &fx.at("outside/go"));
+            denied = fx.at(INSTALL_DIR);
+        }
+        let _list = AccessList::new(denied.clone(), entry);
+        let _read_only = is_read_only.then(|| ReadOnly::new(denied));
+
+        let output = fx.cmd("uninstall", &[]).args(ONE).output().unwrap();
+
+        assert_eq!(output.status.code(), Some(0), "{entry}: {output:?}");
+        assert!(std::fs::read_dir(go_folder(&fx)).map_or(true, |left| {
+            left.flatten()
+                .all(|file| file.file_name().to_string_lossy().contains(".bak-"))
+        }));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn uninstall_changes_nothing_when_an_access_list_stops_it() {
+    let rule = format!("{INSTALL_DIR}/go/go-naming.md");
+    let record = format!("{INSTALL_DIR}/installed.json");
+    for (path, entry, args, problem) in [
+        ("go", "everyone deny add_file", ONE, "write to"),
+        ("go", "everyone deny delete_child", ONE, "remove"),
+        (&rule, "everyone deny delete", ONE, "remove"),
+        (&record, "everyone deny delete", LAST, "remove"),
+        (&record, "everyone deny write", ONE, "write to"),
+    ] {
+        let fx = with_two_languages();
+        let path = match path {
+            "go" => go_folder(&fx),
+            other => fx.at(other),
+        };
+        let list = AccessList::new(path, entry);
+        let before = tree(fx.tmp.path());
+
+        let stopped = fx.cmd("uninstall", &[]).args(args).output().unwrap();
+
+        let case = format!("{entry}: {stopped:?}");
+        assert_eq!(stopped.status.code(), Some(2), "{case}");
+        let stderr = String::from_utf8(stopped.stderr.clone()).unwrap();
+        assert!(
+            stderr.starts_with(&format!("Error: cannot {problem} ")),
+            "{case}"
+        );
+        assert_eq!(tree(fx.tmp.path()), before, "{case}");
+        drop(list);
+        fx.cmd("uninstall", &[]).args(args).assert().success();
     }
 }
 

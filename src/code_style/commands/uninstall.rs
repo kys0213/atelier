@@ -1,7 +1,8 @@
-use crate::code_style::commands::{apply, join, outside_project, CodeStyleDeps, Workspace};
+use crate::code_style::commands::{apply, join, outside_project, CodeStyleDeps, Fix, Workspace};
 use crate::code_style::core::types::{
     ApplyReport, CodeStylePaths, Group, Selection, INSTALL_ROOT_REL,
 };
+use crate::shared::access::Change;
 use crate::shared::text::{escape_unprintable, is_unprintable, shell_quote};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -59,18 +60,18 @@ pub fn run(
         record.remove(group);
     }
     let removals = ws.removals(&removed)?;
-    let mut written: BTreeSet<&str> = removals
-        .iter()
-        .filter_map(|removal| Some(removal.copy.rsplit_once('/')?.0))
-        .collect();
-    let (install_root, record_path) = (paths.install_root(), paths.record_path());
+    for removal in &removals {
+        let makes_backup = !matches!(removal.fix, Fix::Unlink { .. });
+        if let Some((folder, _)) = removal.copy.rsplit_once('/').filter(|_| makes_backup) {
+            require_allowed(deps, folder, Change::AddFiles)?;
+        }
+        require_allowed(deps, &removal.copy, Change::Remove)?;
+    }
     match (&ws.record, leaves_no_language) {
-        (Some(_), false) => written.insert(&record_path),
-        (Some(_), true) | (None, false) => written.insert(&install_root),
-        (None, true) => false,
-    };
-    for path in written {
-        require_writable(deps, path)?;
+        (Some(_), false) => require_allowed(deps, &paths.record_path(), Change::Write)?,
+        (Some(_), true) => require_allowed(deps, &paths.record_path(), Change::Remove)?,
+        (None, false) => require_allowed(deps, &paths.install_root(), Change::AddFiles)?,
+        (None, true) => {}
     }
     let report = apply(&ws, removals)?;
     if leaves_no_language {
@@ -81,17 +82,23 @@ pub fn run(
     Ok(report)
 }
 
-fn require_writable(deps: &CodeStyleDeps, path: &str) -> Result<(), String> {
-    let Err(error) = deps.fs.check_writable(path) else {
+fn require_allowed(deps: &CodeStyleDeps, path: &str, change: Change) -> Result<(), String> {
+    let Err(error) = deps.fs.check_change(path, change) else {
         return Ok(());
+    };
+    let (problem, advice) = match change {
+        Change::Write | Change::AddFiles => ("write to", "Make it writable"),
+        Change::Remove => (
+            "remove",
+            "Allow your user to remove it and to write to its folder",
+        ),
     };
     let link = match deps.fs.link_target(path) {
         Some(target) => format!(" (a symbolic link to {})", escape_unprintable(&target)),
         None => String::new(),
     };
     Err(format!(
-        "cannot write to {}{link}, so nothing was changed: {error}. \
-         Make it writable, then re-run.",
+        "cannot {problem} {}{link}, so nothing was changed: {error}. {advice}, then re-run.",
         escape_unprintable(path)
     ))
 }

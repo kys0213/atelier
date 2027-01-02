@@ -13,6 +13,7 @@ use atelier::code_style::core::rule_fs::{DirEntries, RuleTreeFs};
 use atelier::code_style::core::types::{CodeStylePaths, Selection};
 use atelier::drift::core::artifact::{ArtifactFs, BackupClock};
 use atelier::drift::core::types::ArtifactContent;
+use atelier::shared::access::Change;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -331,7 +332,7 @@ impl RuleTreeFs for MemFs {
         !self.hides_same_folders.get() && (a == b || is_listed(a, b) || is_listed(b, a))
     }
 
-    fn check_writable(&self, _path: &str) -> std::io::Result<()> {
+    fn check_change(&self, _path: &str, _change: Change) -> std::io::Result<()> {
         Ok(())
     }
 
