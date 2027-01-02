@@ -584,6 +584,7 @@ claude plugin install atelier --marketplace kys0213/kys-claude-plugin
   - **실측**: 옛 id 가 남은 신뢰한 저장소의 대화형 세션이 새것을 로드하는지. 관리 설정의 차단이 조건 6 에서 드러나는지. 관리 설정은 시스템 경로라 임시 HOME 으로 격리되지 않아서, 버릴 CI runner 에서 해요.
   - **공개 전 확인**: 묶음 1 에서 바꾼 스킬 문장을 실제 모델이 따르는지. 질문, 위임, 저장 전 승인, 보고서 script 의 경로를 봐요. 로그인이 필요해서 시작하기 전에 소유자에게 물어요.
 - **묶음 4**
+  - 시작하기 전에 `shared_rules()` 에 남은 Claude Code 전용 표현을 정리하고, 그것을 막는 시험이 보는 낱말을 넓힘. 지금 남은 것: communicate 출력 스타일, 자율주행 모드, `CLAUDE.md` 와 `.claude/rules/`, 메인이 정한다는 문장.
   - hook 을 끔, `[features] hooks = false`, 관리 hook 만 허용, 다른 `CODEX_HOME`. 경우마다 `status` 의 답.
   - 바이너리가 없거나 1 로 끝날 때 등록 문자열만으로 막음.
 
