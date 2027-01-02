@@ -303,3 +303,90 @@ fn cli_without_required_args_still_exits_zero() {
         .assert()
         .success();
 }
+
+#[cfg(unix)]
+fn ensure_env_process(path: &std::path::Path, home: &std::path::Path) -> std::process::Child {
+    std::process::Command::new(env!("CARGO_BIN_EXE_atelier"))
+        .args(["session", "ensure-env", "--settings"])
+        .arg(path)
+        .args(["--key", KEY, "--value", "1"])
+        .env_clear()
+        .env("HOME", home)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn atelier")
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_cut_by_sigterm_leaves_whole_settings_and_the_next_run_adds_the_key() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::time::{Duration, Instant};
+
+    const RUNS: u32 = 30;
+
+    let padding: serde_json::Map<String, Value> = (0..20_000)
+        .map(|i| (format!("key-{i}"), Value::String("x".repeat(100))))
+        .collect();
+    let large = serde_json::json!({ "model": "opus", "padding": padding }).to_string();
+
+    for before in [Some(large.as_str()), None] {
+        let after = added(ensure_env_key(before, KEY, "1"));
+        let (mut cut, mut finished) = (0, 0);
+        let mut step = Duration::ZERO;
+        // The first launch of a new binary is slow on macOS and would stretch the delays.
+        let warm = tempfile::TempDir::new().unwrap();
+        ensure_env_process(&warm.path().join("settings.json"), warm.path())
+            .wait()
+            .unwrap();
+
+        for run in 0..=RUNS {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let path = tmp.path().join("settings.json");
+            if let Some(before) = before {
+                std::fs::write(&path, before).unwrap();
+            }
+
+            let started = Instant::now();
+            let mut child = ensure_env_process(&path, tmp.path());
+            if run > 0 {
+                std::thread::sleep(step * (run - 1));
+                let pid = libc::pid_t::try_from(child.id()).unwrap();
+                assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+            }
+            let status = child.wait().unwrap();
+            if run == 0 {
+                step = (started.elapsed() / 20).max(Duration::from_millis(1));
+            } else if status.signal() == Some(libc::SIGTERM) {
+                cut += 1;
+            } else {
+                assert!(status.success(), "run {run}: {status}");
+                finished += 1;
+            }
+
+            let left = std::fs::read_to_string(&path).ok();
+            assert!(
+                left.as_deref() == before || left.as_deref() == Some(after.as_str()),
+                "run {run}: settings are neither the old nor the new content ({:?} bytes)",
+                left.map(|content| content.len())
+            );
+
+            assert!(ensure_env_process(&path, tmp.path())
+                .wait()
+                .unwrap()
+                .success());
+            let next = std::fs::read_to_string(&path).unwrap();
+            assert!(next == after, "run {run}: the next run did not add the key");
+        }
+
+        println!(
+            "settings {}: step {step:?}, cut {cut}, finished {finished}",
+            if before.is_some() {
+                "present"
+            } else {
+                "missing"
+            }
+        );
+    }
+}

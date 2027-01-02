@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import {
   chmodSync,
-  copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { afterEach, beforeEach, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { EQUAL_PAIRS, INVALID_VERSIONS, ORDERED_PAIRS } from './version-pairs.mjs'
 
 const PLUGIN_SRC = fileURLToPath(new URL('../..', import.meta.url))
 const PLUGIN_VERSION = JSON.parse(readFileSync(join(PLUGIN_SRC, '.claude-plugin/plugin.json'), 'utf8')).version
@@ -41,10 +42,7 @@ beforeEach(() => {
   script = join(plugin, 'scripts/ensure-binary.sh')
   built = join(plugin, 'cli/target/release/atelier')
 
-  for (const file of ['scripts/ensure-binary.sh', 'scripts/absolute-path.sh', '.claude-plugin/plugin.json']) {
-    mkdirSync(dirname(join(plugin, file)), { recursive: true })
-    copyFileSync(join(PLUGIN_SRC, file), join(plugin, file))
-  }
+  for (const dir of ['scripts', '.claude-plugin']) cpSync(join(PLUGIN_SRC, dir), join(plugin, dir), { recursive: true })
   mkdirSync(join(plugin, 'cli'))
   mkdirSync(home)
   mkdirSync(fakeBin)
@@ -162,6 +160,189 @@ describe('ensure-binary.sh of an older plugin', () => {
         assert.equal(readFileSync(installed, 'utf8'), versionScript(version))
       })
     }
+  }
+})
+
+describe('ensure-binary.sh ordering versions', () => {
+  function pluginIs(version) {
+    writeFileSync(join(root, 'plugin/.claude-plugin/plugin.json'), JSON.stringify({ version }))
+    cargoBuilds(versionScript(version))
+  }
+
+  function assertKept(version) {
+    const r = ensureBinary()
+
+    assert.deepEqual(r, { code: 0, output: `atelier CLI is up to date (v${version}).\n` })
+    assert.equal(existsSync(built), false)
+    assert.equal(readFileSync(installed, 'utf8'), versionScript(version))
+  }
+
+  for (const [lower, higher] of ORDERED_PAIRS) {
+    test(`updates ${lower} to ${higher}`, () => {
+      pluginIs(higher)
+      executable(installed, versionScript(lower))
+
+      const r = ensureBinary()
+
+      assert.equal(r.code, 0, r.output)
+      assert.match(r.output, /updated successfully/)
+      assert.equal(installedVersion(), higher)
+    })
+
+    test(`does not lower ${higher} to ${lower}`, () => {
+      pluginIs(lower)
+      executable(installed, versionScript(higher))
+
+      assertKept(higher)
+    })
+  }
+
+  for (const [left, right] of EQUAL_PAIRS) {
+    for (const [cli, plugin] of [[left, right], [right, left]]) {
+      test(`keeps ${cli} for plugin ${plugin}`, () => {
+        pluginIs(plugin)
+        executable(installed, versionScript(cli))
+
+        assertKept(cli)
+      })
+    }
+  }
+
+  test('rejects a built release candidate when plugin.json has the release', () => {
+    pluginIs('1.0.0')
+    cargoBuilds(versionScript('1.0.0-rc.1'))
+    executable(installed, versionScript(LOWER))
+
+    const r = ensureBinary()
+
+    assert.equal(r.code, 1, r.output)
+    assert.equal(installedVersion(), LOWER)
+  })
+
+  function cannotCompare(cli, plugin, invalid) {
+    const quoted = installed.replaceAll("'", "'\\''")
+    const moveAside = [
+      "The installed CLI's version is not valid. Move it aside:",
+      `  mv -i '${quoted}' '${quoted}.old'`,
+      'If atelier.old already exists, use another name.',
+    ]
+    return [
+      `ERROR: Cannot compare installed v${cli} with plugin v${plugin}. ${installed} was not changed.`,
+      ...(invalid.cli ? moveAside : []),
+      ...(invalid.plugin ? ['The plugin version is not valid. Update the plugin.'] : []),
+      'Then run this again.',
+      '',
+    ].join('\n')
+  }
+
+  function moveAsPrinted(output) {
+    const command = output.match(/^ {2}(mv .*)$/m)
+    assert.ok(command, output)
+    const run = spawnSync('/bin/sh', ['-c', command[1]], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { HOME: home, PATH: SYSTEM_PATH },
+    })
+    assert.equal(run.status, 0, run.stderr)
+  }
+
+  const SHELL_NAMES = ["o'neil", 'a$NAME', 'a$(touch ran)', 'a`touch ran`', 'a"; touch ran; "b', `it's a "$NAME" \\ home`]
+
+  for (const [name, printed, shown, folders = []] of [
+    ['a carriage return', '1.0.0\r', '1.0.0\r'],
+    ['two lines', '1.0.0\n0.68.2', '1.0.0\n0.68.2'],
+    ['a build date', '1.0.0 (abc 2026-12-28)', '2026-12-28)'],
+    ['no version', 'dev', 'dev', SHELL_NAMES],
+  ]) {
+    for (const folder of ['home', 'my home', ...folders]) {
+      test(`installs anew after following the error for output with ${name} in "${folder}"`, () => {
+        home = join(root, folder)
+        installDir = join(home, '.local/bin')
+        installed = join(installDir, 'atelier')
+        pluginIs('1.0.0')
+        executable(installed, versionScript(printed))
+        const neighbour = join(root, 'a/.local/bin/atelier')
+        mkdirSync(dirname(neighbour), { recursive: true })
+        writeFileSync(neighbour, 'neighbour')
+
+        const failed = ensureBinary()
+
+        assert.deepEqual(failed, { code: 1, output: cannotCompare(shown, '1.0.0', { cli: true }) })
+
+        moveAsPrinted(failed.output)
+        assert.equal(readFileSync(neighbour, 'utf8'), 'neighbour')
+        assert.equal(existsSync(join(root, 'ran')), false)
+        const r = ensureBinary()
+
+        assert.equal(r.code, 0, r.output)
+        assert.match(r.output, /installed successfully/)
+        assert.equal(installedVersion(), '1.0.0')
+        assert.equal(readFileSync(`${installed}.old`, 'utf8'), versionScript(printed))
+      })
+    }
+  }
+
+  for (const bad of ['dev', '1.0']) {
+    test(`keeps the CLI after following the error for plugin "${bad}"`, () => {
+      pluginIs(bad)
+      executable(installed, versionScript('1.0.0'))
+
+      const failed = ensureBinary()
+
+      assert.deepEqual(failed, { code: 1, output: cannotCompare('1.0.0', bad, { plugin: true }) })
+
+      pluginIs('1.0.0')
+      assertKept('1.0.0')
+    })
+  }
+
+  test('installs anew after following both instructions when both versions are invalid', () => {
+    pluginIs('1.0')
+    executable(installed, versionScript('dev'))
+
+    const failed = ensureBinary()
+
+    assert.deepEqual(failed, { code: 1, output: cannotCompare('dev', '1.0', { cli: true, plugin: true }) })
+
+    moveAsPrinted(failed.output)
+    pluginIs('1.0.0')
+    const r = ensureBinary()
+
+    assert.equal(r.code, 0, r.output)
+    assert.equal(installedVersion(), '1.0.0')
+  })
+
+  for (const bad of INVALID_VERSIONS) {
+    for (const [cli, plugin] of [[bad, '1.0.0'], ['1.0.0', bad]]) {
+      test(`reports and changes nothing for CLI "${cli}" and plugin "${plugin}"`, () => {
+        pluginIs(plugin)
+        executable(installed, versionScript(cli))
+
+        const r = ensureBinary()
+
+        assert.equal(r.code, 1, r.output)
+        assert.equal(r.output, cannotCompare(cli, plugin, { cli: cli === bad, plugin: plugin === bad }))
+        assert.equal(existsSync(built), false)
+        assert.equal(readFileSync(installed, 'utf8'), versionScript(cli))
+      })
+    }
+  }
+
+  for (const [state, breakLibrary] of [
+    ['missing', file => rmSync(file, { force: true })],
+    ['cut short', file => writeFileSync(file, 'compare_versions() {\n')],
+    ['empty', file => writeFileSync(file, '')],
+  ]) {
+    test(`fails without building when version-order.sh is ${state}`, () => {
+      breakLibrary(join(root, 'plugin/scripts/version-order.sh'))
+      executable(installed, versionScript(LOWER))
+
+      const r = ensureBinary()
+
+      assert.notEqual(r.code, 0, r.output)
+      assert.equal(existsSync(built), false)
+      assert.equal(installedVersion(), LOWER)
+    })
   }
 })
 

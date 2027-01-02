@@ -8,6 +8,9 @@
 #   - PATH 에 절대 경로 항목 없음, atelier CLI 나 bash 미설치 → exit 0 (무음 — atelier 미사용 환경 배려)
 #   - 설치 버전 < 플러그인 버전 → 업데이트 안내 한 줄 출력 후 exit 0
 #   - 최신/상위 버전 → exit 0 (무음)
+#   - SemVer 가 아닌 버전, 비교할 수 없음 → exit 0 (업데이트 안내 없음)
+#   - atelier --version 이 5초 안에 버전 줄을 내지 않음 → 그 프로세스와 자식을 끝내고 exit 0 (무음)
+#   - atelier 를 띄울 셸이 4초 안에 PID 를 내지 않음 → exit 0 (무음, atelier 를 띄우지 않음)
 
 if [ "${1-}" != in-bash ]; then
   # `.` 으로 읽지 못하면 sh 는 0 이 아닌 코드로 바로 끝난다. subshell 에서 먼저 읽어 원인만 stderr 에 남긴다.
@@ -45,36 +48,54 @@ if [[ -z "$PLUGIN_VERSION" ]]; then
 fi
 
 # --- 설치된 CLI 버전 확인 ---
-INSTALLED_VERSION=$(atelier --version 2>/dev/null | awk '{print $NF}' || echo "")
+pid=""
+line=""
+end_cli() {
+  # 1 이하의 값을 kill 에 음수로 주면 다른 프로세스까지 닿는다.
+  [[ "$pid" =~ ^[0-9]+$ ]] && ((pid > 1)) || return 0
+  # pid 를 id 로 하는 process group 은 그 프로세스가 대표일 때만 있다. 없으면 그 프로세스만 끝낸다.
+  if kill -0 -- "-$pid" 2>/dev/null; then
+    kill -9 -- "-$pid" 2>/dev/null || true
+  else
+    kill -9 "$pid" 2>/dev/null || true
+  fi
+}
+# macOS bash 3.2 는 read 가 줄을 읽는 도중에도 trap 을 실행하고, 그때까지 읽은 글자는 trap 에서 보이지 않는다.
+cut=""
+trap 'cut=1' HUP INT TERM
+{
+  read -r -t 4 pid || exit 0
+  trap 'end_cli; exit 0' HUP INT TERM
+  if [[ -n "$cut" ]]; then end_cli; exit 0; fi
+  status=0
+  # macOS bash 3.2 의 read -t 는 정수만 받고 시간 초과에 1 을, bash 4 이상은 128 보다 큰 값을 돌려준다.
+  # bash 4.4 이상은 시간 초과에도 그때까지 읽은 조각을 변수에 남긴다.
+  read -r -t 5 line || status=$?
+  if ((status > 128)); then line=""; fi
+  end_cli
+} < <(
+  exec 2>/dev/null
+  # job control 을 켜면 뒤에 띄운 명령이 자기 process group 의 대표가 된다.
+  set -m
+  /bin/sh -c 'echo $$ && exec atelier --version' < /dev/null &
+)
+trap - HUP INT TERM
+INSTALLED_VERSION=$(printf '%s\n' "$line" | awk '{print $NF}' || echo "")
 
 if [[ -z "$INSTALLED_VERSION" ]]; then
   exit 0
 fi
 
 # --- SemVer 비교 ---
-compare_semver() {
-  local a="${1#v}" b="${2#v}"
-  local a_core="${a%%-*}" b_core="${b%%-*}"
-  IFS='.' read -r a_major a_minor a_patch <<< "$a_core"
-  IFS='.' read -r b_major b_minor b_patch <<< "$b_core"
+VERSION_ORDER="${PLUGIN_ROOT}/scripts/version-order.sh"
+# 읽다가 실패하면 이 셸이 바로 끝날 수 있어 subshell 에서 먼저 읽는다.
+# shellcheck source=SCRIPTDIR/../scripts/version-order.sh
+(. "$VERSION_ORDER") || exit 0
+# shellcheck source=SCRIPTDIR/../scripts/version-order.sh
+. "$VERSION_ORDER"
+ORDER=$(compare_versions "$INSTALLED_VERSION" "$PLUGIN_VERSION") || exit 0
 
-  a_major=${a_major:-0}; a_minor=${a_minor:-0}; a_patch=${a_patch:-0}
-  b_major=${b_major:-0}; b_minor=${b_minor:-0}; b_patch=${b_patch:-0}
-
-  for field in major minor patch; do
-    local va="a_$field" vb="b_$field"
-    if (( ${!va} < ${!vb} )); then return 2; fi
-    if (( ${!va} > ${!vb} )); then return 1; fi
-  done
-  return 0
-}
-
-set +e
-compare_semver "$INSTALLED_VERSION" "$PLUGIN_VERSION"
-CMP=$?
-set -e
-
-if [[ "$CMP" -eq 2 ]]; then
+if [[ "$ORDER" == "-1" ]]; then
   echo "atelier CLI 업데이트 필요: v${INSTALLED_VERSION} → v${PLUGIN_VERSION}. /atelier:update 를 실행하세요."
 fi
 

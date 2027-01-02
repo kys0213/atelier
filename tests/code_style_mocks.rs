@@ -8,6 +8,7 @@
 #![allow(dead_code)]
 
 use atelier::code_style::commands::CodeStyleDeps;
+use atelier::code_style::core::obstacle::Obstacle;
 use atelier::code_style::core::rule_fs::{DirEntries, RuleTreeFs};
 use atelier::code_style::core::types::{CodeStylePaths, Selection};
 use atelier::drift::core::artifact::{ArtifactFs, BackupClock};
@@ -124,6 +125,8 @@ pub fn select(langs: &[&str], apps: &[&str]) -> Selection {
 pub struct MemFs {
     pub files: RefCell<BTreeMap<String, Vec<u8>>>,
     pub empty_dirs: RefCell<BTreeSet<String>>,
+    /// Files that a path finds but `list_dir` does not name.
+    pub unlisted: RefCell<BTreeSet<String>>,
     pub writes: RefCell<Vec<(String, String)>>,
     pub removals: RefCell<Vec<String>>,
 }
@@ -231,6 +234,10 @@ impl ArtifactFs for MemFs {
 }
 
 impl RuleTreeFs for MemFs {
+    fn has_file(&self, path: &str) -> Result<bool, Obstacle> {
+        Ok(self.files.borrow().contains_key(path))
+    }
+
     fn is_dir(&self, path: &str) -> bool {
         let prefix = format!("{path}/");
         self.files.borrow().keys().any(|k| k.starts_with(&prefix))
@@ -250,7 +257,9 @@ impl RuleTreeFs for MemFs {
         let mut dirs = BTreeSet::new();
         let empty_dirs = self.empty_dirs.borrow();
         let keys = self.files.borrow().keys().cloned().collect::<Vec<_>>();
-        for key in keys.iter().chain(empty_dirs.iter()) {
+        let unlisted = self.unlisted.borrow();
+        let listed = keys.iter().filter(|key| !unlisted.contains(*key));
+        for key in listed.chain(empty_dirs.iter()) {
             let Some(rest) = key.strip_prefix(&prefix) else {
                 continue;
             };
@@ -279,6 +288,13 @@ impl RuleTreeFs for MemFs {
         self.write(path, content)
     }
 
+    fn write_new(&self, path: &str, content: &str) -> Result<bool, String> {
+        if self.exists(path) || self.is_dir(path) {
+            return Ok(false);
+        }
+        self.write(path, content).map(|()| true)
+    }
+
     fn remove_file(&self, path: &str) -> Result<(), String> {
         if self.files.borrow_mut().remove(path).is_none() {
             return Err(format!("{path}: No such file or directory"));
@@ -292,6 +308,10 @@ impl RuleTreeFs for MemFs {
     }
 
     fn real_path(&self, path: &str) -> Result<PathBuf, String> {
+        Ok(PathBuf::from(path))
+    }
+
+    fn written_path(&self, path: &str) -> Result<PathBuf, String> {
         Ok(PathBuf::from(path))
     }
 }

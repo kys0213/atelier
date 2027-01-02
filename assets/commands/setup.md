@@ -265,12 +265,12 @@ EOF
 **`CLAUDE_CONFIG_DIR` 이 절대 경로가 아닌 경우** (`--scope user`, `Error: ...` 에 `CLAUDE_CONFIG_DIR` 이 나옴):
 - 아무것도 바꾸지 않고 exit 1 로 끝납니다. 절대 경로로 정하고 다시 실행하도록 안내합니다
 
-**ensure-binary 실패 (cargo 미설치 등):**
-- 이후 Step 을 중단하고 Rust toolchain 설치를 안내합니다 (`rustup`)
+**ensure-binary 실패:**
+- 이후 Step 을 중단하고 stderr 원문을 보여 줍니다. `Rust toolchain not found` 이면 Rust toolchain 설치(`rustup`)를, `Cannot compare` 이면 원문에 적힌 방법을 안내합니다. 파일을 대신 옮기거나 지우지 않습니다
 
 **기본 브랜치 감지 실패 (remote 미설정):**
 - `atelier git setup guard` 가 `--default-branch` 없이 guard 를 등록하고 `"defaultBranch": null` 로 보고합니다. 이미 등록한 값은 그대로 둡니다. 프로젝트 설정에서는 감지하지 못했으므로 그 값이 맞는지 알리지 않습니다. 개인 설정의 값은 감지하지 못해도 언제나 `경고:` 로 알립니다.
-  실패가 아니므로 setup 은 계속 진행합니다 — 비표준 기본 브랜치 repo 에서는 보호가 제한될 수 있음을 안내합니다
+  실패가 아니므로 setup 은 계속 진행합니다 — `--default-branch` 가 없는 guard 는 기본 브랜치를 `origin` 에서만 찾으므로, 원격이 없으면 `main` 도 보호하지 않음을 안내합니다. 보호하려면 그 저장소에서 `--scope project` 로 등록한 뒤, 편집기로 `.claude/settings.json` 의 `atelier git guard write` 와 `atelier git guard commit` 바로 뒤에 ` --default-branch <기본 브랜치 이름>` 을 넣도록 안내합니다
 
 **settings.json 이 깨진 JSON 인 경우:**
 - 덮어쓰기를 거부하고 `Error: <message>` 를 stderr 에 출력하며 exit 1 로 끝납니다 — 사용자에게 파일 상태를 보여주고 수동 복구를 안내합니다

@@ -3,8 +3,11 @@
 //! (no parent creation) and its test doubles stay as they are, while the
 //! verbatim-copy judgement drift already owns is reused unchanged.
 
+use crate::code_style::core::obstacle::Obstacle;
 use crate::drift::core::artifact::{ArtifactFs, RealArtifactFs};
-use std::path::PathBuf;
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DirEntries {
@@ -15,21 +18,46 @@ pub struct DirEntries {
 }
 
 pub trait RuleTreeFs: ArtifactFs {
+    /// `false` only when nothing is at `path`. What is there but cannot be
+    /// read as a file is an error.
+    fn has_file(&self, path: &str) -> Result<bool, Obstacle>;
     fn is_dir(&self, path: &str) -> bool;
     fn list_dir(&self, path: &str) -> Result<DirEntries, String>;
     /// Writes `content`, creating any missing parent directories first.
     fn write_creating_parents(&self, path: &str, content: &str) -> Result<(), String>;
+    /// Writes `content` to a new file, or answers `false` when anything, even
+    /// a broken symbolic link, is already at `path`.
+    fn write_new(&self, path: &str, content: &str) -> Result<bool, String>;
     /// Removes a file, or a symbolic link and not what it leads to.
     fn remove_file(&self, path: &str) -> Result<(), String>;
     /// Where the symbolic link at `path` points, as it is written there.
     fn link_target(&self, path: &str) -> Option<String>;
     /// `path` with every symbolic link on it followed.
     fn real_path(&self, path: &str) -> Result<PathBuf, String>;
+    /// The file that writing to `path` changes or creates.
+    fn written_path(&self, path: &str) -> Result<PathBuf, String>;
 }
 
 impl RuleTreeFs for RealArtifactFs {
+    fn has_file(&self, path: &str) -> Result<bool, Obstacle> {
+        let file = Path::new(path);
+        let opened = std::fs::metadata(file).and_then(|found| {
+            // Opening a pipe waits for its other end.
+            if found.is_file() {
+                std::fs::File::open(file).map(|_| true)
+            } else {
+                Ok(false)
+            }
+        });
+        match opened {
+            Ok(true) => Ok(true),
+            Ok(false) => Err(Obstacle::NotAFile(file.to_path_buf())),
+            Err(error) => Obstacle::find(file, &error).map_or(Ok(false), Err),
+        }
+    }
+
     fn is_dir(&self, path: &str) -> bool {
-        std::path::Path::new(path).is_dir()
+        Path::new(path).is_dir()
     }
 
     fn list_dir(&self, path: &str) -> Result<DirEntries, String> {
@@ -50,10 +78,19 @@ impl RuleTreeFs for RealArtifactFs {
     }
 
     fn write_creating_parents(&self, path: &str, content: &str) -> Result<(), String> {
-        if let Some(parent) = std::path::Path::new(path).parent() {
+        if let Some(parent) = Path::new(path).parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
         self.write(path, content)
+    }
+
+    fn write_new(&self, path: &str, content: &str) -> Result<bool, String> {
+        match OpenOptions::new().write(true).create_new(true).open(path) {
+            Ok(mut file) => file.write_all(content.as_bytes()).map(|()| true),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(e),
+        }
+        .map_err(|e| format!("{path}: {e}"))
     }
 
     fn remove_file(&self, path: &str) -> Result<(), String> {
@@ -68,4 +105,30 @@ impl RuleTreeFs for RealArtifactFs {
     fn real_path(&self, path: &str) -> Result<PathBuf, String> {
         std::fs::canonicalize(path).map_err(|e| format!("{path}: {e}"))
     }
+
+    fn written_path(&self, path: &str) -> Result<PathBuf, String> {
+        written_path(Path::new(path)).map_err(|e| e.to_string())
+    }
+}
+
+const LINKS_TO_FOLLOW: usize = 40;
+
+fn written_path(path: &Path) -> std::io::Result<PathBuf> {
+    if let Ok(real) = path.canonicalize() {
+        return Ok(real);
+    }
+    let mut path = path.to_path_buf();
+    for _ in 0..LINKS_TO_FOLLOW {
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            break;
+        };
+        let folder = folder.canonicalize()?;
+        let entry = folder.join(name);
+        path = match std::fs::symlink_metadata(&entry) {
+            Ok(meta) if meta.is_symlink() => folder.join(std::fs::read_link(&entry)?),
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+            _ => return Ok(entry),
+        };
+    }
+    Err(std::io::Error::other("too many symbolic links"))
 }
