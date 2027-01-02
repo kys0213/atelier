@@ -7,9 +7,10 @@ use crate::plugins::core::folder::PlacedFolder;
 use crate::plugins::core::item::{Item, Items};
 use crate::plugins::core::layout::Layout;
 use crate::plugins::core::record::Written;
-use crate::plugins::core::released::{origin, Origin, BLOCK};
+use crate::plugins::core::released::{digest, origin, Origin, BLOCK};
 use crate::plugins::core::settings::Settings;
 use crate::status::core::old_plugin::PLUGIN_ID;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -164,6 +165,23 @@ impl State {
     pub fn names_old_plugin(&self) -> bool {
         let settings = self.settings.as_ref();
         settings.is_ok_and(|settings| settings.names_plugin(PLUGIN_ID))
+    }
+
+    /// The names of the block and the rules that are as the record tells.
+    pub fn recorded(&self) -> BTreeSet<&'static str> {
+        let is_it = |text: Option<&str>, recorded: &Option<String>| {
+            recorded.is_some() && text.map(digest) == *recorded
+        };
+        let content = self.claude_md.content.as_ref().ok();
+        let content = content.and_then(Option::as_deref).unwrap_or_default();
+        let block = block::find(content).ok().flatten();
+        let has_block = is_it(block.map(|block| block.text), &self.claude_md.recorded);
+        let rules = self.rules.iter().filter(|rule| {
+            let content = rule.content.as_ref().ok().and_then(Option::as_deref);
+            is_it(content, &rule.recorded)
+        });
+        let rules = rules.map(|rule| rule.name);
+        rules.chain(has_block.then_some(BLOCK)).collect()
     }
 
     /// What is installed as a whole and nobody changed.

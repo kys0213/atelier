@@ -110,8 +110,6 @@ pub fn run(
     if options.mode == Mode::Unasked {
         return Ok(ended(tools, &plan.todo, output));
     }
-    let record = record
-        .unwrap_or_else(|| Record::new(tools.layout.config_dir().to_string_lossy().into_owned()));
     let applied = match &migration {
         Some(migration) => migration.carry_out(tools, &plan, &request, record, output),
         None => {
@@ -120,6 +118,7 @@ pub fn run(
                 disk: tools.disk,
             };
             let todo = plan.todo.clone();
+            let record = record.unwrap_or_else(|| tools.new_record());
             let done = applier.install(plan, record).map_err(Stop::Halted);
             done.map(|done| (done, todo))
         }

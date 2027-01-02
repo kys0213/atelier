@@ -35,6 +35,9 @@ pub struct Installed {
     pub is_on: bool,
     /// The folder of a project.
     pub folder: Option<&'static str>,
+    pub version: &'static str,
+    /// Why it is not loaded, although it is on.
+    pub error: Option<&'static str>,
 }
 
 pub const OLD: Installed = Installed {
@@ -42,6 +45,8 @@ pub const OLD: Installed = Installed {
     scope: "user",
     is_on: true,
     folder: None,
+    version: "0.68.3",
+    error: None,
 };
 
 /// What `claude plugin install` and `uninstall` do besides what they say.
@@ -56,6 +61,9 @@ pub enum Fault {
     UninstallEndsTheLists,
     UninstallBreaksClaudeMd,
     InstallDoesNothing,
+    InstallDoesNotLoad,
+    /// As if the command was killed after it.
+    InstallEndsTheLists,
 }
 
 /// Lists what a real one does for the folders that are there.
@@ -110,7 +118,9 @@ impl FakeClaude {
 
     fn is_taken(&self) -> bool {
         let installed = self.installed.borrow();
-        installed.iter().any(|plugin| plugin.scope == "user")
+        installed
+            .iter()
+            .any(|plugin| plugin.scope == "user" && plugin.error.is_none())
     }
 
     fn is_own_loaded(&self) -> bool {
@@ -135,18 +145,21 @@ impl ClaudeCode for FakeClaude {
                     "id": plugin.id,
                     "scope": plugin.scope,
                     "enabled": plugin.is_on,
-                    "version": "0.68.3",
+                    "version": plugin.version,
                     "installPath": "/cache/kys-claude-plugin/atelier/0.68.3",
                 });
                 if let Some(folder) = plugin.folder {
                     listed["projectPath"] = json!(folder);
+                }
+                if let Some(error) = plugin.error {
+                    listed["errors"] = json!([error]);
                 }
                 listed
             })
             .collect();
         let config_dir = config_dir.unwrap_or(&self.usual);
         let manifest = config_dir.join("skills/atelier/.claude-plugin/plugin.json");
-        let is_seen = !self.is_old && !(is_usual && self.is_own_unseen);
+        let is_seen = !(self.is_old || is_usual && self.is_own_unseen);
         if let (Ok(manifest), true) = (fs::read_to_string(manifest), is_seen) {
             let manifest: Value = serde_json::from_str(&manifest).unwrap();
             let mut own = json!({
@@ -187,7 +200,7 @@ impl ClaudeCode for FakeClaude {
         self.installed.borrow_mut().retain(|plugin| !is_it(plugin));
         self.change_settings(|settings| {
             for key in ["enabledPlugins", "pluginConfigs"] {
-                let plugins = settings[key].as_object_mut();
+                let plugins = settings.get_mut(key).and_then(Value::as_object_mut);
                 plugins.map(|plugins| plugins.shift_remove(id));
             }
         });
@@ -207,9 +220,16 @@ impl ClaudeCode for FakeClaude {
     fn install(&self, arguments: &[&str]) -> Result<(), ListError> {
         let call = format!("install {}", arguments.join(" "));
         self.calls.borrow_mut().push(call);
-        if self.fault.get() != Some(Fault::InstallDoesNothing) && !self.has_old() {
-            self.add(OLD);
+        let fault = self.fault.get();
+        if fault != Some(Fault::InstallDoesNothing) && !self.has_old() {
+            let is_broken = fault == Some(Fault::InstallDoesNotLoad);
+            self.add(Installed {
+                error: is_broken.then_some("Hook load failed"),
+                ..OLD
+            });
         }
+        self.are_lists_over
+            .set(fault == Some(Fault::InstallEndsTheLists));
         Ok(())
     }
 }

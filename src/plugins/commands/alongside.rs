@@ -12,12 +12,13 @@ use crate::git::commands::user_folders::is_same_file;
 use crate::plugins::core::block;
 use crate::plugins::core::item::Item;
 use crate::plugins::core::layout::Layout;
-use crate::plugins::core::plan::INSTALL;
+use crate::plugins::core::plan::{INSTALL, UNINSTALL};
 use crate::plugins::core::record::{self, Record};
 use crate::plugins::core::released::{digest, Origin};
 use crate::plugins::core::settings::Settings;
 use crate::plugins::core::state::{State, Text};
 use crate::shared::store::{AtelierHome, Document, Lock};
+use crate::status::core::old_plugin::PLUGIN_ID;
 use std::path::Path;
 
 /// What is installed, and nobody else changes it while this lives.
@@ -119,12 +120,27 @@ impl Installed {
         };
         refused.map(|path| {
             format!(
-                "{} belongs to `atelier plugins`, and --plugin-root holds another version of it, so nothing was changed. \
-                 Restart a Claude Code session that started before the installation. \
-                 To bring the file up to date, run: atelier plugins update. To stop using these rules, run: {INSTALL} --without rules",
-                path.display()
+                "{} belongs to `atelier plugins`, and --plugin-root holds another version of it, so nothing was changed.\n{}",
+                path.display(),
+                self.ways_out()
             )
         })
+    }
+
+    fn ways_out(&self) -> String {
+        let settings = Settings::read(&self.layout.settings());
+        match settings.is_ok_and(|settings| settings.names_plugin(PLUGIN_ID)) {
+            true => format!(
+                "Claude Code has the old plugin {PLUGIN_ID} as well.\n\
+                 To keep the old plugin, run: {UNINSTALL}\n\
+                 To replace it with the skills, run: {INSTALL}"
+            ),
+            false => format!(
+                "Restart a Claude Code session that started before the installation.\n\
+                 To bring the file up to date, run: atelier plugins update\n\
+                 To stop using these rules, run: {INSTALL} --without rules"
+            ),
+        }
     }
 
     /// Call it after rules were written.

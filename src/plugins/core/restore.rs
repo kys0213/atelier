@@ -1,6 +1,7 @@
 //! Bringing back the rules that the old plugin had.
 
 use crate::plugins::core::block;
+use crate::plugins::core::item::Item;
 use crate::plugins::core::plan::{Draft, Edit, Plan, Planner, Wrote};
 use crate::plugins::core::record::{Moved, Record};
 use crate::plugins::core::released::{Origin, BLOCK};
@@ -65,7 +66,7 @@ impl Planner<'_> {
         let path = self.layout.claude_md();
         let origin = match self.state.claude_md.block() {
             Ok(Text::Found(origin)) => origin,
-            Ok(Text::Absent) => return,
+            Ok(Text::Absent) => return self.add_block(backup, draft),
             Err(why) => return draft.refused.push(why),
         };
         let was = match Was::read(backup, &path) {
@@ -103,11 +104,55 @@ impl Planner<'_> {
         });
     }
 
+    /// Chosen rules that are recorded and not there were removed by the user.
+    fn has_rules(&self) -> bool {
+        self.record
+            .is_some_and(|record| record.items().contains(&Item::Rules))
+    }
+
+    /// Where the block was removed.
+    fn add_block(&self, backup: &Option<PathBuf>, draft: &mut Draft) {
+        let path = self.layout.claude_md();
+        if self.has_rules() && self.written().block.is_some() {
+            return draft.leave_removed(&format!("{} 의 규칙 블록", path.display()), backup);
+        }
+        let was = match Was::read(backup, &path) {
+            Ok(Was::Text(text)) => text,
+            Ok(Was::Nothing) => return,
+            Err(why) => return draft.todo.push(why),
+        };
+        let Ok(Some(found)) = block::find(&was) else {
+            return;
+        };
+        let before = self.state.claude_md.content.clone().ok().flatten();
+        let text = before.as_deref().unwrap_or_default();
+        let after = match found.removed() == text {
+            true => Ok(was.clone()),
+            false => block::appended(text, found.text),
+        };
+        match after {
+            Ok(after) => draft.edits.push(Edit {
+                path,
+                before,
+                after: Some(after),
+                told: vec!["옮기기 전의 규칙 블록을 다시 더합니다".to_string()],
+                wrote: Wrote::Block(None),
+            }),
+            Err(why) => draft.refused.push(format!("{}: {why}", path.display())),
+        }
+    }
+
     fn restore_rule(&self, rule: &RuleFile, backup: &Option<PathBuf>, draft: &mut Draft) {
         let path = self.layout.policy_rule(rule.name);
         let origin = match rule.text() {
             Ok(Text::Found(origin)) => origin,
-            Ok(Text::Absent) => return,
+            Ok(Text::Absent)
+                if self.has_rules() && self.written().rules.contains_key(rule.name) =>
+            {
+                return draft.leave_removed(&path.display().to_string(), backup)
+            }
+            // The user did not write what is not there.
+            Ok(Text::Absent) => Origin::Current,
             Err(why) => return draft.refused.push(why),
         };
         let was = match Was::read(backup, &path) {
@@ -162,6 +207,18 @@ impl Planner<'_> {
                 path,
             }),
             Err(why) => draft.refused.push(refuse(why)),
+        }
+    }
+}
+
+impl Draft {
+    /// The user removed what atelier wrote at `place`.
+    fn leave_removed(&mut self, place: &str, backup: &Option<PathBuf>) {
+        if let Some(backup) = backup {
+            self.left.push(format!(
+                "{place} 은 직접 지운 것이라 되돌리지 않습니다. 옮기기 전 내용은 {} 에 있습니다",
+                backup.display()
+            ));
         }
     }
 }

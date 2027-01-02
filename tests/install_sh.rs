@@ -623,6 +623,10 @@ fn record_installed_skills(s: &Sandbox, record: &str) {
     fs::write(folder.join("install.json"), record).unwrap();
 }
 
+/// Something is left of an installation that was removed.
+const WITH_A_REST: &str =
+    "{\n  \"schema\": 1,\n  \"agents\": {\n    \"claude-code\": {\n      \"removed\": true\n    }\n  }\n}\n";
+
 const WITH_SKILLS: &str = "{\n  \"schema\": 1,\n  \"agents\": { \"claude-code\": {} }\n}\n";
 
 #[test]
@@ -633,8 +637,10 @@ fn installed_skills_follow_the_version() {
         s.publish_binary("1.1.0", LINUX_ASSET, &binary);
         s.succeeds(&[]).hides("skills of");
 
-        record_installed_skills(s, "{ \"schema\": 1 }\n");
-        s.succeeds(&[]).hides("skills of");
+        for record in ["{ \"schema\": 1 }\n", WITH_A_REST] {
+            record_installed_skills(s, record);
+            s.succeeds(&[]).hides("맞추는 중");
+        }
 
         record_installed_skills(s, WITH_SKILLS);
         s.install_existing("1.0.0");
@@ -670,9 +676,12 @@ fn a_version_without_skills_is_not_installed_over_them() {
         out.reports("plugins uninstall --agent claude-code");
         assert_eq!(s.installed(), "atelier 1.1.0\n");
 
-        record_installed_skills(s, "{ \"schema\": 1 }\n");
-        s.succeeds(&["1.0.0"]);
-        assert_eq!(s.installed(), "atelier 1.0.0\n");
+        for record in ["{ \"schema\": 1 }\n", WITH_A_REST] {
+            s.install_existing("1.1.0");
+            record_installed_skills(s, record);
+            s.succeeds(&["1.0.0"]);
+            assert_eq!(s.installed(), "atelier 1.0.0\n");
+        }
     });
 }
 

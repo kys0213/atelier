@@ -43,6 +43,9 @@ pub struct Moved {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub is_under_way: bool,
+    /// The record before it, as long as it is under way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Box<Record>>,
     pub version: String,
     /// The option of the old plugin.
     pub agent_teams: bool,
@@ -96,8 +99,28 @@ impl Record {
         self.items.extend(names);
     }
 
+    /// Starts replacing the old plugin. `recorded` names what is still as it was
+    /// written: the backup from before that is the one to go back to.
+    pub fn start_moving(&mut self, before: Option<Record>, recorded: &BTreeSet<&str>) {
+        let mut backups = self.moved.take().unwrap_or_default().backups;
+        backups.retain(|name, _| recorded.contains(name.as_str()));
+        self.moved = Some(Moved {
+            is_under_way: true,
+            before: before.map(Box::new),
+            backups,
+            ..Moved::default()
+        });
+    }
+
     pub fn is_moving(&self) -> bool {
         self.moved.as_ref().is_some_and(|moved| moved.is_under_way)
+    }
+}
+
+impl Moved {
+    /// The plugin folder that was used before it.
+    pub fn folder_before(&self) -> Option<&str> {
+        self.before.as_ref()?.written.folder.as_deref()
     }
 }
 
@@ -109,6 +132,14 @@ impl Written {
             Item::Guard => !self.guard.is_empty(),
             Item::AgentTeams => self.agent_teams,
             Item::Style | Item::PushCheck | Item::ModelCheck => false,
+        }
+    }
+
+    /// Without the plugin folder.
+    pub fn outside(&self) -> Written {
+        Written {
+            folder: None,
+            ..self.clone()
         }
     }
 

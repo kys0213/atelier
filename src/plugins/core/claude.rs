@@ -82,7 +82,10 @@ pub struct Plugins {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OldPlugin {
     pub version: String,
+    /// Also `false` when it is turned on but not loaded.
     pub is_on: bool,
+    /// Why some of it is not loaded.
+    pub error: Option<String>,
     /// The folder with its files.
     pub folder: Option<String>,
 }
@@ -125,20 +128,12 @@ impl Plugins {
             }
             let scope = entry.get("scope")?.as_str()?;
             let is_on = entry.get("enabled")?.as_bool()?;
+            let error = load_error(&entry);
             if id == NEW_ID {
-                let errors = match &entry["errors"] {
-                    Value::Null => &[][..],
-                    Value::Array(errors) => errors,
-                    other => std::slice::from_ref(other),
-                };
-                let errors = errors.iter();
-                let errors: Vec<String> = errors
-                    .map(|error| error.as_str().map_or(error.to_string(), str::to_string))
-                    .collect();
-                plugins.own = Some(match (errors.is_empty(), is_on) {
-                    (false, _) => Own::Broken(errors.join(", ")),
-                    (true, true) => Own::On,
-                    (true, false) => Own::Off,
+                plugins.own = Some(match (error, is_on) {
+                    (Some(why), _) => Own::Broken(why),
+                    (None, true) => Own::On,
+                    (None, false) => Own::Off,
                 });
                 continue;
             }
@@ -157,13 +152,27 @@ impl Plugins {
             if is_old && scope == "user" {
                 plugins.old = Some(OldPlugin {
                     version: text("version").unwrap_or_default(),
-                    is_on,
+                    is_on: is_on && error.is_none(),
+                    error,
                     folder: text("installPath"),
                 });
             }
         }
         Some(plugins)
     }
+}
+
+fn load_error(entry: &Value) -> Option<String> {
+    let errors = match &entry["errors"] {
+        Value::Null => &[][..],
+        Value::Array(errors) => errors,
+        other => std::slice::from_ref(other),
+    };
+    let errors = errors.iter();
+    let errors: Vec<String> = errors
+        .map(|error| error.as_str().map_or(error.to_string(), str::to_string))
+        .collect();
+    (!errors.is_empty()).then(|| errors.join(", "))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

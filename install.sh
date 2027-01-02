@@ -292,7 +292,8 @@ unpack() {
 }
 
 has_installed_skills() {
-  grep -q '"agents"' "$home/.atelier/install.json" 2>/dev/null
+  record=$home/.atelier/install.json
+  grep -q '"agents"' "$record" 2>/dev/null && ! grep -q '"removed": true' "$record"
 }
 
 keep_what_skills_need() {

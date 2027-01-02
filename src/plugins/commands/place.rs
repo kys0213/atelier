@@ -43,6 +43,10 @@ impl Tools<'_> {
         }
     }
 
+    pub fn new_record(&self) -> Record {
+        Record::new(self.layout.config_dir().to_string_lossy().into_owned())
+    }
+
     fn is_for(&self, record: &Record) -> bool {
         let config_dir = self.layout.config_dir().to_string_lossy();
         is_same_file(&config_dir, &record.config_dir)

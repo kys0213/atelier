@@ -67,6 +67,7 @@ fn the_skills_are_offered_to_those_with_the_old_plugin_too() {
     for version in ["0.68.0", "0.68.3"] {
         report(&listing(json!([plugin(version, "user")])))
             .stdout(contains(format!("옛 플러그인에서 옮기려면: {install}")))
+            .stdout(contains("꺼 두었으면 다시 켜세요"))
             .stdout(contains("claude plugin uninstall").not());
     }
 }

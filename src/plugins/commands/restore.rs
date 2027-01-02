@@ -49,13 +49,14 @@ pub fn run(
 
     let old = match old.filter(|old| old.is_on) {
         Some(old) => old,
-        None => {
-            let installed = install(tools, &moved);
-            installed.map_err(|why| {
-                let why = format!("옛 플러그인을 설치하지 못해 새 스킬을 그대로 둡니다: {why}");
-                refuse(&[why], output)
-            })?
-        }
+        None => match install(tools, &moved) {
+            Ok(old) => old,
+            Err(why) => {
+                let why =
+                    format!("옛 플러그인이 켜진 것을 확인하지 못해 새 스킬을 그대로 둡니다: {why}");
+                return Ok(halted(&why, COMMAND, output));
+            }
+        },
     };
     // Claude Code wrote the settings again.
     let plan = match planned(tools, &record, &moved) {

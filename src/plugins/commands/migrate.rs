@@ -8,10 +8,11 @@ use crate::plugins::core::claude::{
 };
 use crate::plugins::core::item::{Item, Items};
 use crate::plugins::core::plan::{Plan, Planner, Request};
-use crate::plugins::core::record::{Moved, Record};
+use crate::plugins::core::record::{Moved, Record, Written};
 use crate::plugins::core::state::{Link, State, Text};
 use crate::shared::output::Output;
 use crate::status::core::old_plugin::PLUGIN_ID;
+use std::path::Path;
 
 const AGENT_TEAMS_OFF: [&str; 2] = ["--config", "agent_teams=false"];
 
@@ -38,12 +39,19 @@ pub fn install_old(
     let installed = claude.install(&arguments);
     match Listed::by(claude, None) {
         Listed::Plugins(Plugins { old: Some(old), .. }) if old.is_on => Ok(old),
-        Listed::Plugins(_) => Err(match installed {
-            Ok(()) => format!("{PLUGIN_ID} 이 켜지지 않았습니다"),
-            Err(error) => error.told(&[&["plugin", "install"], arguments.as_slice()].concat()),
+        Listed::Plugins(plugins) => Err(match (plugins.old.and_then(|old| old.error), installed) {
+            (Some(why), _) => unloaded(&why),
+            (None, Ok(())) => format!("{PLUGIN_ID} 이 켜지지 않았습니다"),
+            (None, Err(error)) => {
+                error.told(&[&["plugin", "install"], arguments.as_slice()].concat())
+            }
         }),
         Listed::NoClaude(why) | Listed::Failed(why) => Err(why),
     }
+}
+
+fn unloaded(why: &str) -> String {
+    format!("Claude Code가 {PLUGIN_ID} 을 온전히 로드하지 못했습니다: {why}")
 }
 
 /// Why it ended in the middle.
@@ -124,11 +132,16 @@ impl Migration {
                 false => Err(wrong),
             };
         };
-        if !old.is_on {
-            wrong.push(format!(
-                "{PLUGIN_ID} 이 꺼져 있습니다. 설정을 이어받으려면 Claude Code의 /plugin에서 켠 뒤 다시 실행하세요. 이어받지 않고 새로 설치하려면 먼저 지우세요: claude plugin uninstall {PLUGIN_ID} --scope user"
-            ));
-        }
+        let problem = match &old.error {
+            Some(why) => Some(format!("{}. 설정을 이어받으려면 고친", unloaded(why))),
+            None if !old.is_on => Some(format!(
+                "{PLUGIN_ID} 이 꺼져 있습니다. 설정을 이어받으려면 Claude Code의 /plugin에서 켠"
+            )),
+            None => None,
+        };
+        wrong.extend(problem.map(|problem| {
+            format!("{problem} 뒤 다시 실행하세요. 이어받지 않고 새로 설치하려면 먼저 지우세요: claude plugin uninstall {PLUGIN_ID} --scope user")
+        }));
         let market = old_marketplace(tools.claude).unwrap_or_else(|why| {
             wrong.push(why);
             String::new()
@@ -180,22 +193,25 @@ impl Migration {
         tools: &Tools,
         plan: &Plan,
         request: &Request,
-        mut record: Record,
+        before: Option<Record>,
         output: &mut Output,
     ) -> Result<(Done, Vec<String>), Stop> {
         let applier = Applier {
             layout: tools.layout,
             disk: tools.disk,
         };
+        let mut record = before.clone().unwrap_or_else(|| tools.new_record());
         let mut backups = Vec::new();
         if let Some(old) = &self.old {
             let settings = tools.layout.settings();
             let state = State::read(tools.layout, &record.written);
+            if !record.is_moving() {
+                record.start_moving(before, &state.recorded());
+            }
             if let Some(text) = state.settings?.text() {
                 backups.push(tools.disk.back_up(&settings, text)?);
             }
             let moved = record.moved.get_or_insert_with(Moved::default);
-            moved.is_under_way = true;
             moved.version = old.version.clone();
             moved.agent_teams = self.has_agent_teams;
         }
@@ -233,7 +249,7 @@ impl Migration {
                 Listed::NoClaude(why) | Listed::Failed(why) => return Err(why.into()),
             }
             output.line(&format!(
-                "옛 플러그인을 지웁니다. 도중에 끊겨 스킬이 없으면 이 명령으로 되살릴 수 있습니다: {}",
+                "옛 플러그인을 지웁니다. 도중에 끊겨 스킬이 없으면 이 명령으로 되살릴 수 있습니다\n  {}",
                 reinstall_command(self.has_agent_teams)
             ));
             removed = tools.claude.uninstall(PLUGIN_ID);
@@ -268,17 +284,23 @@ impl Migration {
     }
 }
 
-/// As before the migration, apart from folders that nobody loads.
+/// As before the migration, apart from folders that nobody loads. After a change
+/// of the rules or the settings it stays under way, so that they can be restored.
 fn take_back(tools: &Tools, record: &Record) -> Result<(), String> {
-    let has_written = Item::ALL.iter().any(|item| record.written.has(*item));
-    if has_written {
-        let mut record = record.clone();
-        if let Some(moved) = &mut record.moved {
-            moved.is_under_way = false;
-        }
-        return tools.disk.save(Some(&record));
+    let moved = record.moved.as_ref();
+    let before = moved.and_then(|moved| moved.before.as_deref());
+    let nothing = Written::default();
+    let before_outside = before.map_or(&nothing, |before| &before.written).outside();
+    if record.written.outside() != before_outside {
+        return Ok(());
     }
-    tools.disk.remove_link(&tools.layout.link())?;
-    tools.disk.remove_link(&tools.layout.current())?;
-    tools.disk.save(None)
+    let current = tools.layout.current();
+    match moved.and_then(Moved::folder_before) {
+        Some(folder) => tools.disk.point(&current, Path::new(folder))?,
+        None => {
+            tools.disk.remove_link(&tools.layout.link())?;
+            tools.disk.remove_link(&current)?;
+        }
+    }
+    tools.disk.save(before)
 }

@@ -61,7 +61,9 @@ pub fn summary(tools: &Tools, has_old_plugin: Option<bool>) -> String {
     if is_unused {
         let more = match has_old_plugin {
             Some(false) => format!(". 놓으려면: {INSTALL}"),
-            Some(true) => format!(". 옛 플러그인에서 옮기려면: {INSTALL}"),
+            Some(true) => format!(
+                ". 옛 플러그인을 꺼 두었으면 다시 켜세요. 옛 플러그인에서 옮기려면: {INSTALL}"
+            ),
             None => String::new(),
         };
         return format!("{TITLE}\n  claude-code: 놓지 않았습니다{more}\n");

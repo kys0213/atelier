@@ -17,7 +17,7 @@ pub fn run(
     output: &mut Output,
 ) -> Result<i32, Ending> {
     let refuse = |why: &[String], output: &mut Output| refused(why, UNINSTALL, output);
-    let mut record = tools.record().map_err(|why| refuse(&[why], output))?;
+    let record = tools.record().map_err(|why| refuse(&[why], output))?;
     let written = record.as_ref().map(|record| record.written.clone());
     let state = State::read(tools.layout, &written.unwrap_or_default());
     let has_old_plugin = match Listed::by(tools.claude, None) {
@@ -38,7 +38,7 @@ pub fn run(
     let has_changes = plan.changes_something() || is_installed;
     approve(tools, &plan, has_changes, mode, ask, output)?;
 
-    let moved = record.as_mut().and_then(|record| record.moved.take());
+    let moved = record.as_ref().and_then(|record| record.moved.clone());
     let has_todo = !plan.todo.is_empty();
     if mode != Mode::Unasked {
         let applier = Applier {
@@ -55,7 +55,7 @@ pub fn run(
     }
     if let Some(moved) = moved.filter(|_| !has_old_plugin) {
         output.line(&format!(
-            "옛 플러그인을 다시 쓰려면: {}. 플러그인만 설치되고 규칙과 guard는 돌아오지 않습니다",
+            "옛 플러그인을 다시 쓰려면 아래 명령을 실행하세요. 플러그인만 설치되고 규칙과 guard는 돌아오지 않습니다\n  {}",
             reinstall_command(moved.agent_teams)
         ));
     }

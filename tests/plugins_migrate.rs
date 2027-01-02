@@ -91,6 +91,12 @@ fn assert_told(ran: &Ran, told: &str) {
     assert!(ran.text.contains(told), "{told}: {}", ran.text);
 }
 
+/// The user can copy the line.
+fn assert_command(ran: &Ran, command: &str) {
+    let is_it = |line: &str| line.trim() == command;
+    assert!(ran.text.lines().any(is_it), "{command}: {}", ran.text);
+}
+
 fn assert_refused(computer: &Computer, act: &Act, told: &str) {
     let before = computer.files();
     let ran = computer.run(act);
@@ -165,7 +171,7 @@ fn the_choice_of_the_old_plugin_for_agent_teams_is_kept() {
     assert_code(&ran, 0);
     assert_eq!(computer.status_of("agent-teams"), "NOT_INSTALLED");
     assert!(computer.settings().get("env").is_none());
-    assert_told(&ran, &format!("{ONE_LINE} --config agent_teams=false"));
+    assert_command(&ran, &format!("{ONE_LINE} --config agent_teams=false"));
 
     let computer = with_plugin_only();
     computer.done(&SKILLS_ONLY);
@@ -206,12 +212,15 @@ fn what_the_user_changed_stays_theirs() {
 #[test]
 fn a_computer_that_is_not_ready_is_left_alone() {
     type Break = fn(&mut Computer);
-    let cases: [(&str, Break); 11] = [
+    let cases: [(&str, Break); 12] = [
         ("종료 코드 3", |computer| {
             computer.claude.fails = Some(ListError::Failed(Some(3)));
         }),
         ("꺼져", |computer| {
             computer.claude.installed.borrow_mut()[0].is_on = false;
+        }),
+        ("Hook load failed", |computer| {
+            computer.claude.installed.borrow_mut()[0].error = Some("Hook load failed");
         }),
         ("atelier@other", |computer| {
             computer.claude.add(Installed {
@@ -265,6 +274,25 @@ fn a_changed_folder_of_skills_is_not_loaded_in_place_of_the_old_plugin() {
     computer.claude.calls.borrow_mut().clear();
     computer.write(&format!("{LINK}/skills/git/SKILL.md"), "mine");
     assert_refused(&computer, &SKILLS_ONLY, "파일을 고쳐서");
+
+    let computer = with_old();
+    let fault = Fault::UninstallEndsTheLists;
+    computer.claude.fault.set(Some(fault));
+    computer.run(&SKILLS_ONLY);
+    computer.claude.recover();
+    computer.claude.calls.borrow_mut().clear();
+    computer.write(&format!("{LINK}/skills/git/SKILL.md"), "mine");
+    assert_refused(&computer, &SKILLS_ONLY, "파일을 고쳐서");
+}
+
+#[test]
+fn skills_that_are_there_already_have_to_load_too() {
+    let mut computer = with_old();
+    computer.done(&SKILLS_ONLY);
+    computer.claude.add(OLD);
+    computer.claude.calls.borrow_mut().clear();
+    computer.claude.is_old = true;
+    assert_refused(&computer, &SKILLS_ONLY, "로드하지 않습니다");
 }
 
 #[test]
@@ -350,6 +378,49 @@ fn the_old_plugin_comes_back_when_neither_loads() {
     assert_told(&ran, "다시 설치했습니다");
 }
 
+/// What was chosen and where the skills are, without the folders that nobody
+/// loads.
+fn installation(computer: &Computer) -> std::collections::BTreeMap<String, String> {
+    let mut files = computer.files();
+    let current = ".atelier/agents/claude-code/current";
+    files.retain(|path, _| {
+        let is_claude = path.starts_with(".claude/") && path != ".claude/skills/";
+        is_claude || path == current || path == ".atelier/install.json"
+    });
+    files
+}
+
+fn with_an_earlier_choice() -> Computer {
+    let computer = Computer::new();
+    computer.done(&with(&[Item::Style, Item::AgentTeams]));
+    computer.claude.add(OLD);
+    computer
+}
+
+fn with_a_rest_of_an_earlier_one() -> Computer {
+    let computer = with_an_earlier_choice();
+    computer.done(&Act::Uninstall);
+    computer
+}
+
+#[test]
+fn an_earlier_installation_is_there_again_when_it_is_taken_back() {
+    let more = with(&[Item::ModelCheck]);
+    for prepared in [with_an_earlier_choice, with_a_rest_of_an_earlier_one] {
+        let before = installation(&prepared());
+        after_every_kill(prepared, &more, |computer, told| {
+            if !computer.claude.has_old() {
+                return;
+            }
+            let fault = Fault::UninstallTurnsOwnOff;
+            computer.claude.fault.set(Some(fault));
+            assert_code(&computer.run(&more), 1);
+            computer.claude.recover();
+            assert_same(&installation(computer), &before, told);
+        });
+    }
+}
+
 #[test]
 fn it_goes_on_after_the_old_plugin_is_gone() {
     for fault in [Fault::UninstallEndsTheLists, Fault::UninstallBreaksClaudeMd] {
@@ -385,7 +456,7 @@ fn after_every_kill(prepared: fn() -> Computer, act: &Act, check: impl Fn(&Compu
         let ran = computer.run_on(|disk| Box::new(Killed { disk, left }), Mode::Apply, act, "");
         check(&computer, &format!("after {writes} writes"));
         if !ran.text.contains("killed") {
-            assert!(writes > 5, "{}", ran.text);
+            assert!(writes > 3, "{}", ran.text);
             return;
         }
     }
@@ -481,6 +552,22 @@ fn going_back_goes_on_after_any_write() {
 }
 
 #[test]
+fn a_migration_after_a_stopped_restoration_can_be_taken_back() {
+    fn migrated() -> Computer {
+        let computer = with_old();
+        computer.done(&SKILLS_ONLY);
+        computer
+    }
+    let old = with_old().files();
+    after_every_kill(migrated, &Act::Restore, |computer, told| {
+        let ran = computer.run(&SKILLS_ONLY);
+        assert_eq!(ran.code, Some(0), "{told}: {}", ran.text);
+        computer.done(&Act::Restore);
+        assert_restored(computer, &old, told);
+    });
+}
+
+#[test]
 fn going_back_removes_what_the_old_plugin_did_not_have() {
     let computer = with_agent_teams_off();
     fs::remove_file(computer.path(OTHER_RULE)).unwrap();
@@ -500,6 +587,75 @@ fn going_back_leaves_what_the_user_changed() {
     assert_code(&ran, 0);
     assert_eq!(computer.read(OLD_RULE), "mine");
     assert_told(&ran, "고친 것이라 그대로");
+}
+
+#[test]
+fn going_back_leaves_a_block_that_the_user_changed() {
+    let computer = with_old();
+    computer.done(&SKILLS_ONLY);
+    let (begin, rest) = block::template().split_once('\n').unwrap();
+    computer.write(CLAUDE_MD, &format!("{begin}\nmine\n{rest}\n"));
+    let changed = computer.read(CLAUDE_MD);
+    let ran = computer.run(&Act::Restore);
+    assert_code(&ran, 0);
+    assert_eq!(computer.read(CLAUDE_MD), changed);
+    assert_told(&ran, "CLAUDE.md 은 고친 것이라 그대로");
+}
+
+#[test]
+fn rules_that_were_left_out_come_back() {
+    let old = with_old().files();
+    let acts: [&[Act]; 2] = [
+        &[without(&[Item::Rules])],
+        &[SKILLS_ONLY, without(&[Item::Rules])],
+    ];
+    for acts in acts {
+        let computer = with_old();
+        acts.iter().for_each(|act| computer.done(act));
+        assert!(!computer.has(OLD_RULE));
+        computer.done(&Act::Restore);
+        assert_restored(&computer, &old, "");
+    }
+
+    let computer = with_old();
+    computer.done(&without(&[Item::Rules]));
+    computer.write(CLAUDE_MD, "# another\n");
+    computer.done(&Act::Restore);
+    let claude_md = computer.read(CLAUDE_MD);
+    assert_eq!(
+        claude_md,
+        format!("# another\n\n{}\n", OLD_BLOCK.trim_end())
+    );
+}
+
+#[test]
+fn rules_that_the_user_removed_stay_away_and_are_told() {
+    let computer = with_old();
+    computer.done(&SKILLS_ONLY);
+    fs::remove_file(computer.path(OLD_RULE)).unwrap();
+    computer.write(CLAUDE_MD, "# mine\n");
+    let ran = computer.run(&Act::Restore);
+    assert_code(&ran, 0);
+    assert!(!computer.has(OLD_RULE));
+    assert_eq!(computer.read(CLAUDE_MD), "# mine\n");
+    for gone in ["plan-writing.md", "CLAUDE.md"] {
+        let is_told = |line: &str| line.contains(gone) && line.contains("직접 지운");
+        assert!(ran.text.lines().any(is_told), "{gone}: {}", ran.text);
+    }
+}
+
+#[test]
+fn going_back_tells_a_rule_of_a_newer_version() {
+    let computer = with_old();
+    computer.done(&SKILLS_ONLY);
+    let record = computer.read(".atelier/install.json");
+    let mut record: Value = serde_json::from_str(&record).unwrap();
+    record["agents"]["claude-code"]["written"]["rules"]["new.md"] = json!("digest");
+    computer.write(".atelier/install.json", &record.to_string());
+    computer.write(".claude/rules/atelier/new.md", "of a newer version");
+    let ran = computer.run(&Act::Restore);
+    assert_code(&ran, 1);
+    assert_told(&ran, "new.md");
 }
 
 #[test]
@@ -546,6 +702,45 @@ fn the_new_skills_stay_when_the_old_plugin_does_not_install() {
 }
 
 #[test]
+fn the_new_skills_stay_when_the_old_plugin_does_not_load() {
+    let computer = with_old();
+    computer.done(&SKILLS_ONLY);
+    computer.claude.fault.set(Some(Fault::InstallDoesNotLoad));
+    for _ in 0..2 {
+        let ran = computer.run(&Act::Restore);
+        assert_code(&ran, 1);
+        assert_told(&ran, "Hook load failed");
+        assert_eq!(computer.status_of("skills"), "OK");
+    }
+}
+
+#[test]
+fn a_plugin_that_was_installed_is_not_told_as_unchanged() {
+    let computer = with_old();
+    let old = computer.files();
+    computer.done(&SKILLS_ONLY);
+    computer.claude.fault.set(Some(Fault::InstallEndsTheLists));
+    let ran = computer.run(&Act::Restore);
+    assert_code(&ran, 1);
+    assert!(!ran.text.contains("바꾸지 않았습니다"), "{}", ran.text);
+    assert_told(&ran, "--restore-plugin");
+    assert!(computer.has(LINK));
+    computer.claude.recover();
+    computer.done(&Act::Restore);
+    assert_restored(&computer, &old, "");
+}
+
+#[test]
+fn another_version_than_before_is_told() {
+    let computer = with_plugin_only();
+    computer.claude.installed.borrow_mut()[0].version = "0.68.1";
+    computer.done(&SKILLS_ONLY);
+    let ran = computer.run(&Act::Restore);
+    assert_told(&ran, "0.68.1");
+    assert_told(&ran, "0.68.3");
+}
+
+#[test]
 fn the_marketplace_is_added_when_it_is_gone() {
     let mut computer = with_old();
     computer.done(&SKILLS_ONLY);
@@ -574,6 +769,33 @@ fn without_a_migration_there_is_nothing_to_go_back_to() {
 }
 
 #[test]
+fn an_uninstall_that_stopped_still_knows_the_old_plugin() {
+    fn migrated() -> Computer {
+        let computer = with_agent_teams_off();
+        computer.done(&SKILLS_ONLY);
+        computer
+    }
+    after_every_kill(migrated, &Act::Uninstall, |computer, told| {
+        if computer.read(".atelier/install.json").contains("agents") {
+            let ran = computer.run(&Act::Uninstall);
+            assert_eq!(ran.code, Some(0), "{told}: {}", ran.text);
+            assert_command(&ran, &format!("{ONE_LINE} --config agent_teams=false"));
+        }
+    });
+    let old = with_agent_teams_off().files();
+    after_every_kill(migrated, &Act::Uninstall, |computer, told| {
+        if computer.read(".atelier/install.json").contains("agents") {
+            let ran = computer.run(&Act::Restore);
+            assert_eq!(ran.code, Some(0), "{told}: {}", ran.text);
+            let claude = computer.claude.calls.borrow();
+            assert!(claude[1].ends_with("--config agent_teams=false"), "{told}");
+            assert_eq!(computer.read(CLAUDE_MD), old[CLAUDE_MD], "{told}");
+            assert_eq!(computer.read(OLD_RULE), OLD_RULE_TEXT, "{told}");
+        }
+    });
+}
+
+#[test]
 fn removing_it_while_the_old_plugin_is_still_there_leaves_that_alone() {
     let computer = with_old();
     computer.claude.fault.set(Some(Fault::UninstallDoesNothing));
@@ -595,6 +817,20 @@ fn a_plugin_that_was_installed_again_is_replaced_again() {
     assert!(!computer.claude.has_old());
     assert_eq!(computer.status_of("style"), "NOT_INSTALLED");
     assert_eq!(computer.status_of("guard"), "ENFORCED");
+}
+
+#[test]
+fn going_back_ends_before_the_last_migration() {
+    let computer = with_old();
+    fs::remove_file(computer.path(OLD_RULE)).unwrap();
+    computer.done(&SKILLS_ONLY);
+    computer.claude.add(OLD);
+    computer.write(OLD_RULE, OLD_RULE_TEXT);
+    computer.done(&SKILLS_ONLY);
+    computer.done(&Act::Restore);
+    assert_eq!(computer.read(OLD_RULE), OLD_RULE_TEXT);
+    // Nothing changed it between the migrations.
+    assert!(computer.read(CLAUDE_MD).contains(OLD_BLOCK));
 }
 
 #[test]

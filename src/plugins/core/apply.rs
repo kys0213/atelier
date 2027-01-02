@@ -6,7 +6,7 @@ use crate::plugins::core::claude::write_folder;
 use crate::plugins::core::folder::{other_folders, PlacedFolder, PluginFiles};
 use crate::plugins::core::layout::Layout;
 use crate::plugins::core::plan::{Edit, FolderChange, Plan};
-use crate::plugins::core::record::{self, Record};
+use crate::plugins::core::record::{self, Moved, Record};
 use crate::plugins::core::state::{made_by_others, Link};
 use crate::shared::backup::{back_up, write_as_private_as};
 use crate::shared::replace::{replace_file, sibling};
@@ -155,7 +155,7 @@ impl Applier<'_> {
         self.disk.save(Some(record))?;
         match &plan.folder {
             FolderChange::Use(files) => {
-                self.use_folder(files)?;
+                self.use_folder(files, record)?;
                 record.written.folder = Some(files.folder_name());
                 self.disk.save(Some(record))?;
             }
@@ -172,6 +172,7 @@ impl Applier<'_> {
         self.edit(plan.edits, &mut record, &mut done, true)?;
         if let Some(moved) = &mut record.moved {
             moved.is_under_way = false;
+            moved.before = None;
         }
         self.disk.save(Some(&record))?;
         Ok(done)
@@ -205,6 +206,7 @@ impl Applier<'_> {
             self.disk.remove_empty_folder(folder);
         }
         if is_recorded {
+            record.moved = None;
             record.written.folder = None;
             record.written.forget_what_is_known_without();
             self.disk.save(plan.keeps_record.then_some(&record))?;
@@ -276,7 +278,7 @@ impl Applier<'_> {
         }
     }
 
-    fn use_folder(&self, files: &PluginFiles) -> Result<(), String> {
+    fn use_folder(&self, files: &PluginFiles, record: &Record) -> Result<(), String> {
         let name = files.folder_name();
         let folder = self.layout.folder(&name);
         let previous = fs::read_link(self.layout.current()).ok();
@@ -296,7 +298,12 @@ impl Applier<'_> {
             self.disk.point(&link, &self.layout.current())?;
         }
         let previous = previous.unwrap_or_default();
-        self.remove_folders(&[&name, &previous.to_string_lossy()])?;
+        let before = record.moved.as_ref().and_then(Moved::folder_before);
+        self.remove_folders(&[
+            &name,
+            &previous.to_string_lossy(),
+            before.unwrap_or_default(),
+        ])?;
         Ok(())
     }
 

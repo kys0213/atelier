@@ -122,6 +122,26 @@ fn other_rules_are_refused_where_they_were_installed() {
 }
 
 #[test]
+fn the_commands_told_beside_the_old_plugin_work() {
+    for (told, is_old_kept) in [("uninstall", true), ("install", false)] {
+        let home = with_rules();
+        home.write("old", "");
+        let settings = json!({ "enabledPlugins": { "atelier@kys-claude-plugin": true } });
+        home.write(".claude/settings.json", &settings.to_string());
+        let sync = format!("{SYNC_BLOCK} --plugin-root other");
+        let ran = home.run(&sync);
+        assert_eq!(ran.code, 2, "{}", ran.stdout);
+        let command = format!("plugins {told} --agent claude-code");
+        let is_told = |line: &str| line.ends_with(&format!("atelier {command}"));
+        assert!(ran.stderr.lines().any(is_told), "{told}: {}", ran.stderr);
+
+        home.done(&format!("{command} --yes"));
+        assert_eq!(home.path("old").exists(), is_old_kept);
+        assert_eq!(home.run(&sync).code, if is_old_kept { 0 } else { 2 });
+    }
+}
+
+#[test]
 fn other_files_are_written_as_before() {
     let home = with_rules();
     home.write("mine/CLAUDE.md", &home.read(".claude/CLAUDE.md"));

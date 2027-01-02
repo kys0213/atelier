@@ -159,7 +159,7 @@ impl Inspection<'_> {
             Listed::NoClaude(why) | Listed::Failed(why) => return (Status::Unknown, why.clone()),
         };
         let version = folder.version().to_string();
-        if !plugins.from_marketplaces.is_empty() {
+        if plugins.own != Some(Own::On) && !plugins.from_marketplaces.is_empty() {
             let ids = plugins.from_marketplaces.join(", ");
             let mut detail = format!("{ids} 플러그인이 설치되어 있어 이 스킬은 로드되지 않습니다");
             if plugins.others().is_empty() {
