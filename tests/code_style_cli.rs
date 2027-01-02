@@ -173,6 +173,36 @@ fn uninstall_drops_the_language_and_keeps_the_rest() {
 }
 
 #[test]
+fn uninstall_points_to_app_for_an_installed_app_given_as_a_language() {
+    let fx = Fixture::new();
+    fx.cmd("install", &["go"])
+        .args(["--app", "cli"])
+        .assert()
+        .success();
+    let before = project_files(Path::new(&fx.project_dir()));
+
+    for (name, hint) in [
+        ("cli", ". cli is an app, so use --app cli"),
+        ("library", ""),
+        ("nope", ""),
+    ] {
+        fx.cmd("uninstall", &[name])
+            .assert()
+            .code(2)
+            .stdout(predicate::str::is_empty())
+            .stderr(format!(
+                "Error: language not installed: {name} (installed: go){hint}\n"
+            ));
+    }
+    assert_eq!(project_files(Path::new(&fx.project_dir())), before);
+
+    fx.cmd("uninstall", &[])
+        .args(["--app", "cli"])
+        .assert()
+        .success();
+}
+
+#[test]
 fn project_dir_defaults_to_cwd() {
     let fx = Fixture::new();
     atelier()

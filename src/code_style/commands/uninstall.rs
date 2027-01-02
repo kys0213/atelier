@@ -25,8 +25,13 @@ pub fn run(
     let installed_apps = ws.installed_apps();
     for lang in &selection.langs {
         if !installed_langs.contains(lang) {
+            let hint = if installed_apps.contains(lang) {
+                format!(". {lang} is an app, so use --app {lang}")
+            } else {
+                String::new()
+            };
             return Err(format!(
-                "language not installed: {lang} (installed: {})",
+                "language not installed: {lang} (installed: {}){hint}",
                 join(&installed_langs)
             ));
         }
