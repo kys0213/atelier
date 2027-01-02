@@ -51,7 +51,7 @@ pub fn install_old(
 }
 
 fn unloaded(why: &str) -> String {
-    format!("Claude Code가 {PLUGIN_ID} 을 온전히 로드하지 못했습니다: {why}")
+    format!("Claude Code가 {PLUGIN_ID} 을 온전히 로드하지 못했습니다 ({why})")
 }
 
 /// Why it ended in the middle.
