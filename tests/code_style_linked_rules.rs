@@ -10,8 +10,8 @@ use code_style_mocks::{FixedClock, TS};
 use predicates::prelude::*;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Output;
-use std::time::SystemTime;
+use std::process::{Output, Stdio};
+use std::time::{Duration, Instant, SystemTime};
 
 const INSTALL_DIR: &str = ".claude/rules/atelier/code-style";
 const PARENTS: [&str; 4] = [
@@ -2506,5 +2506,115 @@ fn a_rule_that_was_just_written_is_not_offered_for_deletion() {
         assert_eq!(kept.len(), 1, "{stdout}");
         assert!(kept[0].contains("go/old.md"), "{stdout}");
         assert!(stdout.contains(", 1 kept"), "{stdout}");
+    }
+}
+
+/// The code and the errors, or `None` when it has not ended in five seconds.
+fn run_for_a_while(sb: &Sandbox, args: &str) -> Option<(Option<i32>, String)> {
+    let errors = sb.at("errors");
+    let mut started = std::process::Command::new(env!("CARGO_BIN_EXE_atelier"))
+        .env("HOME", sb.at("home"))
+        .arg("code-style")
+        .args(args.split(' '))
+        .arg("--plugin-root")
+        .arg(sb.at("plugin"))
+        .arg("--project-dir")
+        .arg(sb.at("project"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(&errors).unwrap())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if let Some(status) = started.try_wait().unwrap() {
+            return Some((status.code(), std::fs::read_to_string(errors).unwrap()));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    started.kill().unwrap();
+    started.wait().unwrap();
+    None
+}
+
+/// What is in `dir`, without opening what is not a file.
+fn names_and_rules(dir: &Path) -> Vec<(PathBuf, String)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        if meta.is_dir() {
+            found.extend(names_and_rules(&path));
+        }
+        let content = if meta.is_file() {
+            std::fs::read_to_string(&path).unwrap()
+        } else {
+            format!("{:?}", meta.file_type())
+        };
+        found.push((path, content));
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn a_new_rule_whose_place_is_taken_in_another_case_stops_before_any_change() {
+    if !ignores_case() {
+        return;
+    }
+    for args in SYNCING {
+        for kind in ["a pipe", "a link to a pipe", "a folder"] {
+            for is_outside in [true, false] {
+                let sb = with_work_to_do();
+                let taken = sb.installed("go/New.md");
+                let pipe = sb.at("project/pipe");
+                let made = match kind {
+                    "a pipe" => mkfifo(&taken),
+                    "a link to a pipe" => {
+                        link(&pipe, &taken);
+                        mkfifo(&pipe)
+                    }
+                    _ => std::fs::create_dir(&taken).is_ok(),
+                };
+                assert!(made);
+                if is_outside {
+                    sb.swap_for_link(&sb.installed("go"), &sb.at("outside/go"));
+                }
+                let before = names_and_rules(&sb.at("project"));
+                let outside = names_and_rules(&sb.at("outside"));
+
+                let ended = run_for_a_while(&sb, args);
+
+                let case = format!("{args}, {kind}, outside: {is_outside}");
+                let (code, stderr) = ended.unwrap_or_else(|| panic!("{case}: does not end"));
+                assert_eq!(code, Some(2), "{case}: {stderr}");
+                assert!(stderr.contains("go/new.md"), "{case}: {stderr}");
+                assert!(stderr.contains("then re-run"), "{case}: {stderr}");
+                assert_eq!(names_and_rules(&sb.at("project")), before, "{case}");
+                assert_eq!(names_and_rules(&sb.at("outside")), outside, "{case}");
+            }
+        }
+    }
+}
+
+fn mkfifo(path: &Path) -> bool {
+    let made = std::process::Command::new("mkfifo").arg(path).status();
+    made.unwrap().success()
+}
+
+#[test]
+fn a_new_rule_is_still_written_through_a_broken_link_named_in_another_case() {
+    if !ignores_case() {
+        return;
+    }
+    for args in SYNCING {
+        let sb = with_work_to_do();
+        link(&sb.at("project/made.md"), &sb.installed("go/New.md"));
+
+        let output = sb.run(args);
+
+        assert_eq!(output.status.code(), Some(0), "{args}: {output:?}");
+        let made = std::fs::read_to_string(sb.at("project/made.md")).unwrap();
+        assert_eq!(made, "# new\n");
     }
 }

@@ -5,6 +5,7 @@ pub mod restore;
 pub mod uninstall;
 pub mod update;
 
+use crate::code_style::core::obstacle::Obstacle;
 use crate::code_style::core::record::InstallRecord;
 use crate::code_style::core::rule_fs::RuleTreeFs;
 use crate::code_style::core::types::{
@@ -797,7 +798,7 @@ fn apply(
             Fix::Keep if finding.status == RuleStatus::Excluded => report.excluded += 1,
             Fix::Keep => report.unchanged += 1,
             Fix::Install(content) => {
-                let original = if deps.fs.exists(&copy) {
+                let original = if has_file_to_replace(deps, &finding.name, &copy)? {
                     Some(ws.original(&copy)?)
                 } else {
                     None
@@ -932,6 +933,21 @@ fn apply(
         None => ws.remove_record()?,
     }
     Ok(report)
+}
+
+/// Whether writing the rule to `copy` replaces a file. Anything else there is
+/// an error, except a broken link, which the rule is written through.
+fn has_file_to_replace(deps: &CodeStyleDeps, rule: &str, copy: &str) -> Result<bool, String> {
+    match deps.fs.has_file(copy) {
+        Ok(is_there) => Ok(is_there),
+        Err(Obstacle::BrokenLink { .. }) => Ok(false),
+        Err(obstacle) => {
+            let link = deps.fs.link_target(copy);
+            let once_gone = ": the rule then counts as new, and install brings it in";
+            let problem = obstacle.for_rules(copy, link.as_deref(), once_gone);
+            Err(format!("cannot read the rule {rule}: {problem}"))
+        }
+    }
 }
 
 /// Whether both paths are one file on a volume that ignores the case of names.
