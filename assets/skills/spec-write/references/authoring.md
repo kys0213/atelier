@@ -4,7 +4,7 @@
 
 ## 진입 전 맥락 파악 (write-detail)
 
-`write-detail` 은 Big Picture 를 전제하므로 `spec/DESIGN.md`(또는 `**/DESIGN*.md`)를 Glob 으로 찾아 Read 한다. 없으면 AskUserQuestion 으로 `write` 를 먼저 만들거나 기존 경로를 확인하고, 기존 `spec/concerns/`·`spec/flows/` 및 관련 코드도 파악한다.
+`write-detail` 은 Big Picture 를 전제하므로 `spec/DESIGN.md`(또는 `**/DESIGN*.md`)를 찾아 읽는다. 없으면 사용자에게 물어 `write` 를 먼저 만들거나 기존 경로를 확인하고, 기존 `spec/concerns/`·`spec/flows/` 및 관련 코드도 파악한다.
 
 ## 깊이 기준
 
@@ -13,9 +13,9 @@
 
 ## 작성 원칙
 
-- 저장 경로는 AskUserQuestion 으로 확인한다 (기본값은 아래 각 출력 구조 참조).
-- **최종 승인 전까지 파일을 저장하지 않는다.** 내용을 제시하고 동의받은 뒤 Write 한다. `grill` 에서 승인한 설계를 그대로 옮길 때는 그 승인으로 충분하고, 설계가 달라지면 다시 승인받는다. Write 는 `orchestrator` 의 작은 작업 기준을 넘으면 `orchestrator` 로 위임하고, 넘지 않으면 직접 해도 된다.
-- 기존 코드를 참조하되, 스펙이 기존 구조에 종속되지 않도록 한다. **리트머스**: 동작·계약이 그대로인 리팩토링에 스펙 본문을 고쳐야 한다면 구현 세부에 결합된 것이다 — 동작·계약·정책 수준으로 끌어올려 적고, 구현 구조·경계의 지속 원칙은 스펙이 아니라 rules(`.claude/rules/`)로 보낸다.
+- 저장 경로는 사용자에게 물어 확인한다. 이 문서에서 사용자에게 묻는 것은 모두 질문 도구가 있으면 그 도구로 한다 (기본값은 아래 각 출력 구조 참조).
+- **최종 승인 전까지 파일을 저장하지 않는다.** 내용을 제시하고 동의받은 뒤 저장한다. `grill` 에서 승인한 설계를 그대로 옮길 때는 그 승인으로 충분하고, 설계가 달라지면 다시 승인받는다. 저장은 `orchestrator` 의 작은 작업 기준을 넘으면 `orchestrator` 로 위임하고, 넘지 않거나 `orchestrator` 가 없으면 직접 해도 된다.
+- 기존 코드를 참조하되, 스펙이 기존 구조에 종속되지 않도록 한다. **리트머스**: 동작·계약이 그대로인 리팩토링에 스펙 본문을 고쳐야 한다면 구현 세부에 결합된 것이다 — 동작·계약·정책 수준으로 끌어올려 적고, 구현 구조·경계의 지속 원칙은 스펙이 아니라 rules(`CLAUDE.md`·`AGENTS.md`·`.claude/rules/`)로 보낸다.
 - 코드 경로·파일명·식별자·라인과 plan 문서는 적지 않는다. 스펙은 정책만 적고, 코드 위치는 코드에서 찾는다 — 그래야 코드를 바꿀 때 스펙을 따라 고치지 않는다.
 
 ### 다이어그램 형식
@@ -39,7 +39,7 @@
 
 ### write → DESIGN.md
 
-저장 경로 기본: `spec/DESIGN.md` (AskUserQuestion 확인 후 Write).
+저장 경로 기본: `spec/DESIGN.md` (사용자에게 확인한 뒤 저장).
 
 ```markdown
 # DESIGN
@@ -78,7 +78,7 @@
 
 ### write-detail → concerns/{name}.md (컴포넌트)
 
-저장 경로 기본: `spec/concerns/{component-name}.md` (AskUserQuestion 확인 후 Write). 저장 후 DESIGN.md 에 상세 문서 링크 추가를 제안한다.
+저장 경로 기본: `spec/concerns/{component-name}.md` (사용자에게 확인한 뒤 저장). 저장 후 DESIGN.md 에 상세 문서 링크 추가를 제안한다.
 
 ```markdown
 # {컴포넌트 이름}
