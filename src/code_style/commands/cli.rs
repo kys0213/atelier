@@ -1,3 +1,4 @@
+use crate::assets::source::PluginSource;
 use crate::code_style::commands;
 use crate::code_style::commands::CodeStyleDeps;
 use crate::code_style::core::types::{CodeStylePaths, Selection};
@@ -56,8 +57,9 @@ pub enum Commands {
 #[derive(Args)]
 pub struct Location {
     /// Plugin root holding rules/code-style/{base,lang/<lang>,app/<app>}/
+    /// (default: the originals built into this binary)
     #[arg(long = "plugin-root")]
-    plugin_root: String,
+    plugin_root: Option<String>,
     /// Project whose .claude/rules/atelier/code-style is managed (default: cwd)
     #[arg(long = "project-dir")]
     project_dir: Option<String>,
@@ -66,7 +68,7 @@ pub struct Location {
 impl Location {
     fn paths(self) -> CodeStylePaths {
         CodeStylePaths {
-            plugin_root: self.plugin_root,
+            source: PluginSource::from_flag(self.plugin_root),
             project_dir: default_project_dir(self.project_dir),
         }
     }

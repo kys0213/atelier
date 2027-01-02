@@ -183,6 +183,26 @@ class ToolchainComponents(unittest.TestCase):
             self.assertEqual(list(licenses.toolchain_components(version, copy)), expected)
 
 
+class BuiltInWorks(unittest.TestCase):
+    def works(self, notice, **files):
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "NOTICE.md").write_text(notice, encoding="utf-8")
+            for name, text in files.items():
+                Path(folder, f"LICENSE-{name}.txt").write_text(text, encoding="utf-8")
+            return list(licenses.built_in_works(Path(folder)))
+
+    def test_reads_each_work_with_its_license(self):
+        notice = "# Notices\n\n## Crates\n\nSee `THIRD-PARTY-LICENSES.md`.\n\n## a/b\n\n- License: MIT (`LICENSE-b.txt`)\n"
+        self.assertEqual(
+            self.works(notice, b="MIT text\n"),
+            [("a/b", "- License: MIT (`LICENSE-b.txt`)", [("LICENSE-b.txt", "MIT text")])],
+        )
+
+    def test_rejects_a_work_without_a_license_file(self):
+        with self.assertRaisesRegex(SystemExit, "NOTICE.md names no license file for a/b"):
+            self.works("# Notices\n\n## a/b\n\n- License: MIT\n")
+
+
 class Check(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -205,6 +225,8 @@ class Check(unittest.TestCase):
             r"Rust standard library \S+ \(`COPYRIGHT-library.html`\)",
             r"gimli \S+ \(`LICENSE-MIT`\)",
             r"musl \S+ \(`COPYRIGHT`\)",
+            r"Google Style Guides \(`LICENSES/CC-BY-3.0.txt`\)",
+            r"obra/superpowers \(`assets/skills/grill/LICENSE-superpowers.txt`\)",
         ):
             with self.subTest(label), self.assertRaises(SystemExit):
                 self.check(without_section(self.committed, label))

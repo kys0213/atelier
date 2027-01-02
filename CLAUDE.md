@@ -28,7 +28,7 @@
 
 ## 코드 품질 게이트
 
-lint, format, test 가 실패하면 변경한 부분이 아니더라도 고친 뒤 push 합니다. 실행할 명령은 README 의 검사 절에 있습니다. `Cargo.lock` 이 바뀌면 `python3 scripts/third-party-licenses.py` 로 고지를 다시 만듭니다. `rust-toolchain.toml` 의 버전이 바뀌면 `LICENSES/rust-<버전>/` 도 새 버전의 원문으로 다시 모읍니다: Rust 저장소의 그 태그에서 musl 버전은 `src/ci/docker/scripts/musl-toolchain.sh`, LLVM 은 `src/llvm-project`, crate 는 `library/Cargo.lock` 에 있고, `COPYRIGHT-library.html` 에 없는 것만 넣습니다. 원문은 공식 출처에서 받고, 파일마다 출처와 sha256 을 `components.json` 에 적습니다.
+lint, format, test 가 실패하면 변경한 부분이 아니더라도 고친 뒤 push 합니다. 실행할 명령은 README 의 검사 절에 있습니다. `Cargo.lock` 이나 `NOTICE.md` 가 바뀌면 `python3 scripts/third-party-licenses.py` 로 고지를 다시 만듭니다. `rust-toolchain.toml` 의 버전이 바뀌면 `LICENSES/rust-<버전>/` 도 새 버전의 원문으로 다시 모읍니다: Rust 저장소의 그 태그에서 musl 버전은 `src/ci/docker/scripts/musl-toolchain.sh`, LLVM 은 `src/llvm-project`, crate 는 `library/Cargo.lock` 에 있고, `COPYRIGHT-library.html` 에 없는 것만 넣습니다. 원문은 공식 출처에서 받고, 파일마다 출처와 sha256 을 `components.json` 에 적습니다.
 
 musl 과 표준 라이브러리의 소스 파일 안에만 있는 고지는 이 검사가 찾지 못합니다. toolchain 을 올릴 때는 새 원문을 모은 뒤 저장소 루트의 한 셸에서 아래 순서로 확인합니다.
 

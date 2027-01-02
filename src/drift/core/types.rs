@@ -1,3 +1,4 @@
+use crate::assets::source::PluginSource;
 use crate::shared::text::escape_unprintable;
 
 pub const BEGIN_MARKER: &str = "<!-- [coding-style:begin] DO NOT REMOVE THIS LINE -->";
@@ -66,23 +67,18 @@ pub enum SyncTarget {
     UserRules,
 }
 
+pub fn template_policy_rule_rel(name: &str) -> String {
+    format!("{TEMPLATE_POLICY_RULES_DIR_REL}/{name}")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriftPaths {
-    pub plugin_root: String,
+    pub source: PluginSource,
     pub claude_md: String,
     pub user_rules_dir: String,
 }
 
 impl DriftPaths {
-    pub fn template_claude_md(&self) -> String {
-        format!("{}/{}", self.plugin_root, TEMPLATE_CLAUDE_MD_REL)
-    }
-    pub fn template_policy_rule(&self, name: &str) -> String {
-        format!(
-            "{}/{}/{}",
-            self.plugin_root, TEMPLATE_POLICY_RULES_DIR_REL, name
-        )
-    }
     pub fn user_rule_copy(&self, name: &str) -> String {
         format!("{}/{}", self.user_rules_dir, name)
     }

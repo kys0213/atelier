@@ -1,3 +1,4 @@
+use crate::assets::source::PluginSource;
 use crate::shared::text::escape_unprintable;
 
 pub const SOURCE_ROOT_REL: &str = "rules/code-style";
@@ -29,6 +30,15 @@ impl Group {
             Group::Lang(name) | Group::App(name) => name,
         }
     }
+
+    /// Relative to the plugin root.
+    pub fn source_dir_rel(&self) -> String {
+        match self {
+            Group::Base => format!("{SOURCE_ROOT_REL}/{}", self.name()),
+            Group::Lang(name) => format!("{SOURCE_ROOT_REL}/{LANG_SOURCE_DIR}/{name}"),
+            Group::App(name) => format!("{SOURCE_ROOT_REL}/{APP_SOURCE_DIR}/{name}"),
+        }
+    }
 }
 
 /// The languages and apps a command was asked to work on.
@@ -46,29 +56,13 @@ impl Selection {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeStylePaths {
-    pub plugin_root: String,
+    pub source: PluginSource,
     pub project_dir: String,
 }
 
 impl CodeStylePaths {
-    pub fn source_root(&self) -> String {
-        format!("{}/{SOURCE_ROOT_REL}", self.plugin_root)
-    }
     pub fn install_root(&self) -> String {
         format!("{}/{INSTALL_ROOT_REL}", self.project_dir)
-    }
-    pub fn lang_source_root(&self) -> String {
-        format!("{}/{LANG_SOURCE_DIR}", self.source_root())
-    }
-    pub fn app_source_root(&self) -> String {
-        format!("{}/{APP_SOURCE_DIR}", self.source_root())
-    }
-    pub fn source_dir(&self, group: &Group) -> String {
-        match group {
-            Group::Base => format!("{}/{}", self.source_root(), group.name()),
-            Group::Lang(name) => format!("{}/{name}", self.lang_source_root()),
-            Group::App(name) => format!("{}/{name}", self.app_source_root()),
-        }
     }
     /// Installed groups sit side by side, whatever their kind.
     pub fn install_dir(&self, group: &Group) -> String {

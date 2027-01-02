@@ -1,63 +1,36 @@
-use crate::drift::commands::{read_source, scope_installed, DriftDeps};
+use crate::drift::commands::{require_source, scope_installed, DriftDeps};
 use crate::drift::core::types::{
-    scan_markers, ArtifactContent, ArtifactStatus, CheckFinding, CheckReport, DriftPaths,
-    CLAUDE_MD_CHECK, POLICY_RULES,
+    scan_markers, template_policy_rule_rel, ArtifactContent, ArtifactStatus, CheckFinding,
+    CheckReport, DriftPaths, CLAUDE_MD_CHECK, POLICY_RULES, TEMPLATE_CLAUDE_MD_REL,
 };
 
 pub fn run(deps: &DriftDeps, paths: &DriftPaths) -> Result<CheckReport, String> {
-    let template_claude_md = paths.template_claude_md();
-    let scoped_templates: Vec<String> = POLICY_RULES
-        .iter()
-        .map(|name| paths.template_policy_rule(name))
-        .collect();
-    for template in std::iter::once(&template_claude_md).chain(&scoped_templates) {
-        if !deps.fs.exists(template) {
-            return Err(format!("plugin source file not found: {template}"));
-        }
+    require_source(deps, paths, TEMPLATE_CLAUDE_MD_REL)?;
+    for name in POLICY_RULES {
+        require_source(deps, paths, &template_policy_rule_rel(name))?;
     }
 
-    let mut findings = vec![check_claude_md(
-        deps,
-        &paths.claude_md,
-        &template_claude_md,
-    )?];
-    findings.extend(check_scope(
-        deps,
-        "user-rules",
-        POLICY_RULES,
-        |name| paths.user_rule_copy(name),
-        |name| paths.template_policy_rule(name),
-    )?);
+    let mut findings = vec![check_claude_md(deps, paths)?];
+    findings.extend(check_user_rules(deps, paths)?);
     Ok(CheckReport { findings })
 }
 
 /// A set of copies installed together: once any is there, a missing one is a
 /// file a newer plugin version added.
-fn check_scope(
-    deps: &DriftDeps,
-    label: &str,
-    names: &[&str],
-    copy_of: impl Fn(&str) -> String,
-    template_of: impl Fn(&str) -> String,
-) -> Result<Vec<CheckFinding>, String> {
-    let copies: Vec<String> = names.iter().map(|name| copy_of(name)).collect();
+fn check_user_rules(deps: &DriftDeps, paths: &DriftPaths) -> Result<Vec<CheckFinding>, String> {
+    let copies: Vec<String> = POLICY_RULES
+        .iter()
+        .map(|name| paths.user_rule_copy(name))
+        .collect();
     let absent = if scope_installed(deps, &copies) {
         ArtifactStatus::New
     } else {
         ArtifactStatus::NotInstalled
     };
-    names
+    POLICY_RULES
         .iter()
         .zip(&copies)
-        .map(|(name, copy)| {
-            check_verbatim_copy(
-                deps,
-                &format!("{label}/{name}"),
-                copy,
-                &template_of(name),
-                absent,
-            )
-        })
+        .map(|(name, copy)| check_user_rule(deps, paths, name, copy, absent))
         .collect()
 }
 
@@ -69,11 +42,8 @@ fn finding(name: &str, status: ArtifactStatus, detail: Option<&str>) -> CheckFin
     }
 }
 
-fn check_claude_md(
-    deps: &DriftDeps,
-    user_path: &str,
-    template_path: &str,
-) -> Result<CheckFinding, String> {
+fn check_claude_md(deps: &DriftDeps, paths: &DriftPaths) -> Result<CheckFinding, String> {
+    let user_path = paths.claude_md.as_str();
     if !deps.fs.exists(user_path) {
         return Ok(finding(
             CLAUDE_MD_CHECK,
@@ -114,7 +84,7 @@ fn check_claude_md(
             // compares against the whole template. `lines()` strips `\r`, so a
             // CRLF block with the template's content is OK here even though
             // sync refuses to rewrite it.
-            let template = read_source(deps, template_path)?;
+            let template = paths.source.read(deps.fs, TEMPLATE_CLAUDE_MD_REL)?;
             let intact = scan.begin_count == 1
                 && scan.end_count == 1
                 && begin < end
@@ -132,13 +102,14 @@ fn check_claude_md(
     }
 }
 
-pub(crate) fn check_verbatim_copy(
+fn check_user_rule(
     deps: &DriftDeps,
-    name: &str,
+    paths: &DriftPaths,
+    rule: &str,
     copy_path: &str,
-    template_path: &str,
     absent: ArtifactStatus,
 ) -> Result<CheckFinding, String> {
+    let name = &format!("user-rules/{rule}");
     if !deps.fs.exists(copy_path) {
         return Ok(finding(name, absent, Some(copy_path)));
     }
@@ -152,7 +123,10 @@ pub(crate) fn check_verbatim_copy(
         }
         ArtifactContent::Utf8(copy) => copy,
     };
-    if copy == read_source(deps, template_path)? {
+    let original = paths
+        .source
+        .read(deps.fs, &template_policy_rule_rel(rule))?;
+    if copy == original {
         Ok(finding(name, ArtifactStatus::Ok, None))
     } else {
         Ok(finding(name, ArtifactStatus::Drifted, Some(copy_path)))

@@ -148,6 +148,12 @@ JSON 이 아니지만 형식을 고정한 표준 출력이에요. 표준 오류�
 | 종류를 주지 않았고 설정 파일이나 `hooks` 가 없음 | `{}` | 0 |
 | 설정 파일이 깨졌거나 읽을 수 없음. `hooks` 가 `null` 이나 `[]` 처럼 객체가 아닌 것도 같아요 | 아무것도 없음 | 1 |
 
+## `drift` 와 `code-style` 의 원본
+
+- `--plugin-root <폴더>` 를 주면 그 폴더의 원본을 써요.
+- 생략하면 `atelier` 에 든 원본을 써요. 그 버전은 `atelier --version` 과 같아요. `--plugin-root` 는 1.0.x 에서 필수 인자라서, 1.0.x 에서도 돌아야 하는 script 는 생략하지 마세요.
+- 빈 값(`--plugin-root ""`)은 생략한 것이 아니에요. 원본을 찾지 못해 2 로 끝나요.
+
 ## `code-style` 과 symlink
 
 설치 폴더는 `<project-dir>/.claude/rules/atelier/code-style` 이에요. 여러 프로젝트가 룰 한 벌을 나눠 쓰려고 이 경로에 symlink 를 둘 수 있어요. 안과 바깥은 링크를 모두 따라간 실제 경로로 견줘요. macOS 에서 `/System/Volumes/Data/…` 로 적은 경로는 같은 곳의 보통 경로로 보고 견줘요. 같은 곳인지 확인할 수 없으면 바깥이에요. `--project-dir` 자체나 그 앞의 경로가 링크인 것은 바깥이 아니에요.

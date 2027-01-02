@@ -1,5 +1,6 @@
 mod code_style_mocks;
 
+use atelier::assets::source::PluginSource;
 use atelier::code_style::commands::{check, install, restore, update, CodeStyleDeps};
 use atelier::code_style::core::types::{ApplyReport, CodeStylePaths};
 use atelier::drift::core::artifact::create_artifact_fs;
@@ -259,7 +260,7 @@ impl OnDisk {
             clock: &FixedClock,
         };
         let paths = CodeStylePaths {
-            plugin_root: self.at("plugin").to_str().unwrap().to_string(),
+            source: PluginSource::Folder(self.at("plugin").to_str().unwrap().to_string()),
             project_dir: self.at("project").to_str().unwrap().to_string(),
         };
         update::run(&deps, &paths, &select(&[], &[]))

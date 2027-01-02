@@ -1,0 +1,101 @@
+$ drift check
+claude-md-coding-style-block=DRIFTED (~/.claude/CLAUDE.md)
+user-rules/spec-writing.md=NEW (~/.claude/rules/atelier/spec-writing.md)
+user-rules/rules-writing.md=NEW (~/.claude/rules/atelier/rules-writing.md)
+user-rules/plan-writing.md=DRIFTED (~/.claude/rules/atelier/plan-writing.md)
+user-rules/doc-dependency.md=NEW (~/.claude/rules/atelier/doc-dependency.md)
+→ 5 checked, 2 drifted, 3 new, 0 missing
+exit 1
+$ drift sync --target claude-md
+synced: coding-style block in ~/.claude/CLAUDE.md (backup: ~/.claude/CLAUDE.md.bak-TIME)
+exit 0
+$ cat .claude/CLAUDE.md
+# mine
+<!-- [coding-style:begin] DO NOT REMOVE THIS LINE -->
+## Flow
+
+with `orchestrator`
+
+### Rules by path
+
+for Claude Code
+<!-- [coding-style:end] DO NOT REMOVE THIS LINE -->
+tail
+
+$ drift sync --target user-rules --name plan-writing.md
+synced: ~/.claude/rules/atelier/plan-writing.md (backup: ~/.claude/rules/atelier/plan-writing.md.bak-TIME)
+exit 0
+$ drift check
+claude-md-coding-style-block=OK
+user-rules/spec-writing.md=NEW (~/.claude/rules/atelier/spec-writing.md)
+user-rules/rules-writing.md=NEW (~/.claude/rules/atelier/rules-writing.md)
+user-rules/plan-writing.md=OK
+user-rules/doc-dependency.md=NEW (~/.claude/rules/atelier/doc-dependency.md)
+→ 5 checked, 0 drifted, 3 new, 0 missing
+exit 1
+$ drift sync --target user-rules
+installed: ~/.claude/rules/atelier/spec-writing.md
+installed: ~/.claude/rules/atelier/rules-writing.md
+synced: ~/.claude/rules/atelier/plan-writing.md (backup: ~/.claude/rules/atelier/plan-writing.md.bak-TIME)
+installed: ~/.claude/rules/atelier/doc-dependency.md
+exit 0
+$ drift check
+claude-md-coding-style-block=OK
+user-rules/spec-writing.md=OK
+user-rules/rules-writing.md=OK
+user-rules/plan-writing.md=OK
+user-rules/doc-dependency.md=OK
+→ 5 checked, 0 drifted, 0 new, 0 missing
+exit 0
+$ code-style check
+code-style=NOT_INSTALLED (~/project/.claude/rules/atelier/code-style)
+Error: no code-style language installed in ~/project/.claude/rules/atelier/code-style — pass --lang or run install
+exit 2
+$ code-style install --lang go --app cli
+installed: ~/project/.claude/rules/atelier/code-style/base/errors.md
+installed: ~/project/.claude/rules/atelier/code-style/base/naming.md
+installed: ~/project/.claude/rules/atelier/code-style/go/go-naming.md
+installed: ~/project/.claude/rules/atelier/code-style/cli/cli-output.md
+→ 4 installed, 0 synced, 0 removed, 0 unchanged, 0 excluded
+exit 0
+$ code-style install --lang cobol
+Error: unknown language: cobol — expected one of: go, rust
+exit 2
+$ code-style check
+code-style/base/added.md=NEW (~/project/.claude/rules/atelier/code-style/base/added.md)
+code-style/base/errors.md=EXCLUDED
+code-style/base/naming.md=OK
+code-style/go/go-naming.md=DRIFTED (~/project/.claude/rules/atelier/code-style/go/go-naming.md)
+code-style/cli/cli-output.md=ORPHANED (~/project/.claude/rules/atelier/code-style/cli/cli-output.md)
+→ 5 checked, 1 drifted, 1 new, 1 orphaned, 1 excluded
+exit 1
+$ code-style update
+installed: ~/project/.claude/rules/atelier/code-style/base/added.md
+synced: ~/project/.claude/rules/atelier/code-style/go/go-naming.md (backup: ~/project/.claude/rules/atelier/code-style/go/go-naming.md.bak-TIME)
+removed: ~/project/.claude/rules/atelier/code-style/cli/cli-output.md (backup: ~/project/.claude/rules/atelier/code-style/cli/cli-output.md.bak-TIME)
+→ 1 installed, 1 synced, 1 removed, 1 unchanged, 1 excluded
+exit 0
+$ code-style restore --rule base/errors.md
+installed: ~/project/.claude/rules/atelier/code-style/base/errors.md
+→ 1 installed, 0 synced, 0 removed, 0 unchanged, 0 excluded
+exit 0
+$ code-style check
+code-style/base/added.md=OK
+code-style/base/errors.md=OK
+code-style/base/naming.md=OK
+code-style/go/go-naming.md=OK
+→ 4 checked, 0 drifted, 0 new, 0 orphaned, 0 excluded
+exit 0
+$ code-style uninstall --lang go
+removed: ~/project/.claude/rules/atelier/code-style/base/added.md (backup: ~/project/.claude/rules/atelier/code-style/base/added.md.bak-TIME)
+removed: ~/project/.claude/rules/atelier/code-style/base/errors.md (backup: ~/project/.claude/rules/atelier/code-style/base/errors.md.bak-TIME)
+removed: ~/project/.claude/rules/atelier/code-style/base/naming.md (backup: ~/project/.claude/rules/atelier/code-style/base/naming.md.bak-TIME)
+removed: ~/project/.claude/rules/atelier/code-style/go/go-naming.md (backup: ~/project/.claude/rules/atelier/code-style/go/go-naming.md.bak-TIME)
+→ 0 installed, 0 synced, 4 removed, 0 unchanged, 0 excluded
+exit 0
+$ drift check
+Error: plugin source file not found: ~/plugin/templates/claude-md/CLAUDE.md
+exit 2
+$ drift sync --target claude-md
+Error: plugin source file not found: ~/plugin/templates/claude-md/CLAUDE.md
+exit 2

@@ -6,10 +6,12 @@ pub mod uninstall;
 pub mod update;
 
 use crate::code_style::core::record::InstallRecord;
-use crate::code_style::core::rule_fs::RuleTreeFs;
+use crate::code_style::core::rule_fs::{DirEntries, RuleTreeFs};
+use crate::code_style::core::rule_source::{has_source_dir, list_source_dir};
 use crate::code_style::core::types::{
     outside_note, rule_name, AppliedChange, ApplyAction, ApplyReport, CodeStylePaths, Group,
-    InstalledError, KeptRule, RuleFinding, RuleStatus, Selection, RULE_EXT,
+    InstalledError, KeptRule, RuleFinding, RuleStatus, Selection, APP_SOURCE_DIR, LANG_SOURCE_DIR,
+    RULE_EXT, SOURCE_ROOT_REL,
 };
 use crate::drift::core::artifact::BackupClock;
 use crate::drift::core::types::ArtifactContent;
@@ -69,13 +71,16 @@ struct Workspace<'w> {
 
 impl<'w> Workspace<'w> {
     fn load(deps: &'w CodeStyleDeps<'w>, paths: &'w CodeStylePaths) -> Result<Self, String> {
-        for dir in [paths.source_root(), paths.source_dir(&Group::Base)] {
-            if !deps.fs.is_dir(&dir) {
-                return Err(format!("plugin source directory not found: {dir}"));
+        for dir in [SOURCE_ROOT_REL.to_string(), Group::Base.source_dir_rel()] {
+            if !has_source_dir(&paths.source, deps.fs, &dir) {
+                return Err(format!(
+                    "plugin source directory not found: {}",
+                    paths.source.locate(&dir)
+                ));
             }
         }
-        let langs = subdirs(deps, &paths.lang_source_root())?;
-        let apps = subdirs(deps, &paths.app_source_root())?;
+        let langs = shipped_names(deps, paths, LANG_SOURCE_DIR)?;
+        let apps = shipped_names(deps, paths, APP_SOURCE_DIR)?;
         if let Some(name) = langs.intersection(&apps).next() {
             return Err(format!(
                 "{name} is both a language and an app in the plugin sources"
@@ -177,7 +182,7 @@ impl<'w> Workspace<'w> {
         if !self.ships(group) {
             return Ok(BTreeSet::new());
         }
-        rule_files(self.deps, &self.paths.source_dir(group))
+        shipped_rules(self.deps, self.paths, group)
     }
 
     /// The copies present, to judge against the plugin.
@@ -333,10 +338,9 @@ impl<'w> Workspace<'w> {
     }
 
     fn source_content(&self, group: &Group, file: &str) -> Result<String, String> {
-        read_source(
-            self.deps,
-            &format!("{}/{file}", self.paths.source_dir(group)),
-        )
+        self.paths
+            .source
+            .read(self.deps.fs, &format!("{}/{file}", group.source_dir_rel()))
     }
 
     fn judge(&self, groups: &BTreeSet<Group>) -> Result<Vec<JudgedRule>, String> {
@@ -645,7 +649,7 @@ fn finds_a_shipped_rule(
     paths: &CodeStylePaths,
     group: &Group,
 ) -> Result<Option<bool>, String> {
-    let sources = rule_files(deps, &paths.source_dir(group))?;
+    let sources = shipped_rules(deps, paths, group)?;
     let entries = entries_when_readable(deps, &paths.install_dir(group))?;
     Ok(entries.map(|entries| !entries.is_disjoint(&sources)))
 }
@@ -699,6 +703,25 @@ fn has_no_link(deps: &CodeStyleDeps, path: &Path) -> bool {
         .is_some_and(|text| deps.fs.real_path(text).is_ok_and(|real| real == path))
 }
 
+/// The languages or the apps the plugin has rules for, by the folder that
+/// holds one folder for each.
+fn shipped_names(
+    deps: &CodeStyleDeps,
+    paths: &CodeStylePaths,
+    kind: &str,
+) -> Result<BTreeSet<String>, String> {
+    let entries = list_source_dir(&paths.source, deps.fs, &format!("{SOURCE_ROOT_REL}/{kind}"))?;
+    Ok(entries.dirs.into_iter().collect())
+}
+
+fn shipped_rules(
+    deps: &CodeStyleDeps,
+    paths: &CodeStylePaths,
+    group: &Group,
+) -> Result<BTreeSet<String>, String> {
+    list_source_dir(&paths.source, deps.fs, &group.source_dir_rel()).map(rules_among)
+}
+
 fn subdirs(deps: &CodeStyleDeps, dir: &str) -> Result<BTreeSet<String>, String> {
     if !deps.fs.is_dir(dir) {
         return Ok(BTreeSet::new());
@@ -710,13 +733,12 @@ fn rule_files(deps: &CodeStyleDeps, dir: &str) -> Result<BTreeSet<String>, Strin
     if !deps.fs.is_dir(dir) {
         return Ok(BTreeSet::new());
     }
-    Ok(deps
-        .fs
-        .list_dir(dir)?
-        .files
-        .into_iter()
-        .filter(|file| file.ends_with(RULE_EXT))
-        .collect())
+    deps.fs.list_dir(dir).map(rules_among)
+}
+
+fn rules_among(entries: DirEntries) -> BTreeSet<String> {
+    let files = entries.files.into_iter();
+    files.filter(|file| file.ends_with(RULE_EXT)).collect()
 }
 
 fn entry_names(deps: &CodeStyleDeps, dir: &str) -> Result<BTreeSet<String>, String> {
@@ -890,13 +912,6 @@ fn backup(deps: &CodeStyleDeps, copy: &str, current: &str, stamp: &str) -> Resul
         "no free name for a backup: {first} to {first}-{BACKUP_NAMES} are taken — \
          move them away, then re-run"
     )))
-}
-
-fn read_source(deps: &CodeStyleDeps, path: &str) -> Result<String, String> {
-    match deps.fs.read(path)? {
-        ArtifactContent::Utf8(content) => Ok(content),
-        ArtifactContent::NonUtf8 => Err(format!("plugin source file is not valid UTF-8: {path}")),
-    }
 }
 
 /// Non-UTF-8 bytes cannot go through the `&str` write path, not even into a

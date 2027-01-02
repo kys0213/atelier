@@ -3,6 +3,7 @@
 mod code_style_mocks;
 
 use assert_cmd::Command;
+use atelier::assets::source::PluginSource;
 use atelier::code_style::commands::{update, CodeStyleDeps};
 use atelier::code_style::core::types::{CodeStylePaths, Selection};
 use atelier::drift::core::artifact::create_artifact_fs;
@@ -1836,7 +1837,7 @@ fn only_the_backups_outside_are_left_when_a_later_one_cannot_be_made() {
             clock: &FixedClock,
         },
         &CodeStylePaths {
-            plugin_root: sb.at("plugin").to_str().unwrap().to_string(),
+            source: PluginSource::Folder(sb.at("plugin").to_str().unwrap().to_string()),
             project_dir: sb.at("project").to_str().unwrap().to_string(),
         },
         &Selection::default(),
