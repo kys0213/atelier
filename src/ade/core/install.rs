@@ -14,6 +14,7 @@ use crate::config::core::checks::Rule;
 use crate::config::core::draft::Draft;
 use crate::config::core::key::{Job, Key};
 use crate::config::core::settings::{Problem, Refusal, Settings};
+use crate::shared::dialog::Answer;
 use crate::shared::store::{StoreError, LOCK_WAIT};
 use crate::sources::orca::{
     Automation, Bot, ContentChange, NewAutomation, OrcaError, Precheck, PRECHECK_TIMEOUT_SECONDS,
@@ -338,12 +339,6 @@ impl<'a> JobPlan<'a> {
             events,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Answer {
-    Yes,
-    No,
 }
 
 /// Something the user agreed to.

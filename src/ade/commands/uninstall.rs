@@ -1,11 +1,11 @@
-use super::dialog::{
-    again, code_of, confirm, only_shown, stopped, unconfirmed, Declined, Mode, FAILED, OK,
-};
-use super::output::{Ask, Output};
 use super::render;
 use super::render_uninstall;
-use crate::ade::core::install::{Answer, Approved};
+use crate::ade::core::install::Approved;
 use crate::ade::core::uninstall::{Left, UninstallPlan, Uninstaller};
+use crate::shared::dialog::{
+    again, code_of, confirm, only_shown, stopped, unconfirmed, Answer, Declined, Mode, FAILED, OK,
+};
+use crate::shared::output::{Ask, Output};
 
 pub const COMMAND: &str = "atelier ade plugin uninstall --orca";
 

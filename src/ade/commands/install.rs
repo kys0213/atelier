@@ -1,15 +1,15 @@
-pub use super::dialog::Mode;
-use super::dialog::{
-    again, code_of, confirm, only_shown, stopped, unconfirmed, Declined, FAILED, OK, UNCHANGED,
-    USAGE,
-};
-use super::output::{Ask, Output};
 use super::render;
 use crate::ade::core::bots::Bots;
 use crate::ade::core::facts::Facts;
-use crate::ade::core::install::{Answer, Approved, Choices, Installer, Plan};
+use crate::ade::core::install::{Approved, Choices, Installer, Plan};
 use crate::ade::core::report::JobReport;
 use crate::config::core::key::Key;
+pub use crate::shared::dialog::Mode;
+use crate::shared::dialog::{
+    again, code_of, confirm, only_shown, stopped, unconfirmed, Answer, Declined, FAILED, OK,
+    UNCHANGED, USAGE,
+};
+use crate::shared::output::{Ask, Output};
 use crate::shared::text::{is_unprintable, shell_quote};
 use crate::sources::orca::Bot;
 use std::path::PathBuf;

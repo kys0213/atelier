@@ -1,7 +1,6 @@
-//! What the commands that change Orca have in common.
+//! What the commands that show a plan and ask before they apply it have in common.
 
 use super::output::{Ask, Output};
-use crate::ade::core::install::Answer;
 
 pub const OK: i32 = 0;
 pub const FAILED: i32 = 1;
@@ -17,6 +16,12 @@ pub enum Mode {
     /// Ask in a terminal.
     Ask,
     Apply,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Yes,
+    No,
 }
 
 /// The answers will not come.
