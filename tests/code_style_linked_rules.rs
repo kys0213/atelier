@@ -928,6 +928,32 @@ fn install_and_update_write_through_links() {
     }
 }
 
+#[test]
+fn update_backs_up_rules_of_one_name_apart() {
+    let sb = Sandbox::new();
+    let groups = ["go", "rust"];
+    for group in groups {
+        let real = sb.at("outside").join(group).join("naming.md");
+        sb.swap_for_link(&sb.installed(group).join("naming.md"), &real);
+        write(&real, &format!("{group} mine\n"));
+    }
+
+    let output = sb.run("update");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    for group in groups {
+        let folder = sb.at("outside").join(group);
+        let left = backups(&folder);
+        let contents: Vec<&str> = left.iter().map(|(_, content)| content.as_str()).collect();
+        assert_eq!(contents, [format!("{group} mine\n")], "{group}: {left:?}");
+        assert_eq!(
+            std::fs::read_to_string(folder.join("naming.md")).unwrap(),
+            format!("# lang/{group}/naming.md\n"),
+        );
+        assert!(backups(&sb.installed(group)).is_empty(), "{group}");
+    }
+}
+
 const LINKED: [&str; 7] = [
     ".claude",
     ".claude/rules",
