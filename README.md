@@ -154,7 +154,17 @@ macOS arm64 와 Linux x86_64 에서 `~/.local/bin/atelier` 에 설치해요. 브
    - **`settings.json` 의 빈 `PreToolUse` 배열**: 3번에서 지운 guard 가 마지막 항목이었으면 남아요. 지워도 돼요.
    - **빈 `CLAUDE.md` 와 `{}` 만 든 `settings.json`**: 2번이 내용만 지우고 파일은 남겨요. 지워도 돼요.
 
-5. 0.68.x 로 돌아가려면 옛 플러그인에서 `/atelier:setup` 을 실행해요. CLI 를 다시 빌드하고, guard 를 고르면 옛 방식으로 등록해요.
+5. 0.68.x 로 돌아가려면 옛 저장소의 릴리즈에서 CLI 를 받아요. Linux x86_64 에서는 파일 이름을 `atelier-linux-x86_64.tar.gz` 로 바꿔요.
+
+   ```bash
+   mkdir -p ~/.local/bin && curl -fsSL https://github.com/kys0213/kys-claude-plugin/releases/download/atelier/v0.68.3/atelier-darwin-aarch64.tar.gz | tar -xz -C ~/.local/bin atelier
+   ```
+
+   guard 를 쓰려면 저장소에서 아래 명령을 실행해요. 모든 저장소에 적용되고, `~/.local/bin` 이 `PATH` 에 있어야 동작해요.
+
+   ```bash
+   ~/.local/bin/atelier git setup guard --project-dir . --scope user
+   ```
 
 ## 점검 (`atelier check`)
 

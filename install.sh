@@ -295,12 +295,24 @@ has_installed_skills() {
   grep -q '"folder":' "$home/.atelier/install.json" 2>/dev/null
 }
 
+moved_from_old_plugin() {
+  grep -q '"moved":' "$home/.atelier/install.json"
+}
+
 keep_what_skills_need() {
-  if has_installed_skills && ! run "$work/$binary" plugins --help >/dev/null 2>&1; then
-    die "atelier $target 에는 \`plugins\` 명령이 없어서, 놓은 스킬과 hook 을 갱신하거나 지울 수 없습니다. 바꾸지 않았습니다.
-먼저 지운 뒤 다시 실행하세요:
+  has_installed_skills || return 0
+  if run "$work/$binary" plugins --help >/dev/null 2>&1; then
+    return
+  fi
+  if moved_from_old_plugin; then
+    advice="먼저 옛 플러그인으로 되돌린 뒤 다시 실행하세요. \`--restore-plugin\` 없이 지우면 규칙과 guard 도 지워지고, 나중에 되돌릴 수 없습니다:
+  atelier plugins uninstall --agent claude-code --restore-plugin"
+  else
+    advice="먼저 지운 뒤 다시 실행하세요:
   atelier plugins uninstall --agent claude-code"
   fi
+  die "atelier $target 에는 \`plugins\` 명령이 없어서, 놓은 스킬과 hook 을 갱신하거나 지울 수 없습니다. 바꾸지 않았습니다.
+$advice"
 }
 
 replace() {
