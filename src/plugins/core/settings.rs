@@ -140,6 +140,10 @@ impl Settings {
         self.value["enabledPlugins"].get(id).is_some()
     }
 
+    pub fn turns_on(&self, id: &str) -> bool {
+        self.value["enabledPlugins"][id] == json!(true)
+    }
+
     /// Whether the user turned agent teams off in the options of the plugin.
     pub fn has_agent_teams_off_in(&self, plugin: &str) -> bool {
         let options = &self.value["pluginConfigs"][plugin]["options"];

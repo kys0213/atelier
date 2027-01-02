@@ -180,6 +180,9 @@ impl Disk for Meddled<'_> {
     fn replace(&self, file: &Path, before: Option<&str>, after: &str) -> Result<(), String> {
         self.disk.replace(file, before, after)
     }
+    fn create(&self, file: &Path, like: &Path, content: &str) -> Result<(), String> {
+        self.disk.create(file, like, content)
+    }
     fn remove_file(&self, file: &Path, before: &str) -> Result<(), String> {
         if file == self.file {
             (self.meanwhile)(file);

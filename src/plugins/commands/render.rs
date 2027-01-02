@@ -1,12 +1,12 @@
 use crate::plugins::core::apply::Done;
-use crate::plugins::core::claude::InFolder;
+use crate::plugins::core::claude::{Effect, InFolder, OldNamed};
 use crate::plugins::core::item::{names, Items};
 use crate::plugins::core::layout::Layout;
 use crate::plugins::core::plan::{FolderChange, Plan};
+use crate::plugins::core::record::Moved;
 use crate::plugins::core::status::Line;
 use crate::shared::text::{escape_unprintable, is_unprintable, shell_quote};
 use crate::status::core::old_plugin::PLUGIN_ID;
-use std::path::PathBuf;
 
 fn listed(title: &str, lines: impl IntoIterator<Item = String>) -> String {
     let lines = lines.into_iter().map(|line| escape_unprintable(&line));
@@ -60,7 +60,14 @@ pub fn done(done: &Done) -> String {
     listed("백업", backups) + &listed("남긴 폴더", kept)
 }
 
-/// How to remove the old plugin from repositories, where it still runs.
+/// Where the rules are that the old plugin had.
+pub fn rules_before(moved: &Moved) -> String {
+    let backups = moved.backups.values().flatten();
+    let backups = backups.map(|path| path.display().to_string());
+    listed("옮기기 전의 규칙", backups)
+}
+
+/// How to remove the old plugin from repositories.
 pub fn old_in_folders(plugins: &[InFolder]) -> String {
     let commands = plugins.iter().map(|plugin| {
         let command = format!(
@@ -75,24 +82,28 @@ pub fn old_in_folders(plugins: &[InFolder]) -> String {
         }
     });
     listed(
-        "저장소의 설정에 설치된 옛 플러그인. 그 저장소에서는 옛 플러그인이 동작합니다. 지우려면:",
+        "저장소에 설치된 옛 플러그인. 켜 둔 저장소에서는 이 스킬이 로드되지 않습니다. 지우려면:",
         commands,
     )
 }
 
-/// Settings of this repository that keep the skills from loading in it.
-pub fn old_named(named: &[(PathBuf, bool)]) -> String {
-    let lines = named.iter().map(|(path, is_on)| {
-        let result = match is_on {
-            true => "켜서, 이 저장소에서는 이 스킬 대신 옛 플러그인이 동작합니다",
-            false => "꺼서, 이 저장소에서는 이 스킬도 로드되지 않습니다",
-        };
+pub fn old_named(named: &OldNamed) -> String {
+    let lines = named.files.iter().map(|path| {
         format!(
-            "{} 이 옛 플러그인을 {result}. `enabledPlugins`에서 {PLUGIN_ID} 줄을 지우면 이 스킬이 로드됩니다",
+            "{}: `enabledPlugins`에서 {PLUGIN_ID} 줄을 지우세요",
             path.display()
         )
     });
-    listed("이 저장소의 설정에 남은 옛 플러그인", lines)
+    listed(effect(named.effect), lines)
+}
+
+/// What the settings of this repository do.
+pub fn effect(effect: Effect) -> &'static str {
+    match effect {
+        Effect::OldRuns => "이 저장소의 설정이 옛 플러그인을 켜서, 여기서는 이 스킬 대신 옛 플러그인이 동작합니다",
+        Effect::NothingLoads => "이 저장소의 설정이 옛 플러그인을 꺼서, 여기서는 이 스킬도 로드되지 않습니다",
+        Effect::NotInstalled => "이 저장소의 설정에 남은 옛 플러그인은 설치되어 있지 않습니다. 이 스킬도 로드되지 않을 수 있습니다",
+    }
 }
 
 pub fn status(lines: &[Line]) -> String {

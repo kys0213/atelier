@@ -2,13 +2,12 @@ use super::change::{approve, halted, refused, Ending};
 use super::migrate::{Migration, Stop};
 use super::place::Tools;
 use super::render;
-use super::restore;
 use super::status;
-use crate::plugins::core::apply::Applier;
-use crate::plugins::core::claude::{check_loads, Listed, Plugins};
+use crate::plugins::core::apply::{denied, Applier};
+use crate::plugins::core::claude::{check_loads, old_marketplace, Listed, Plugins};
 use crate::plugins::core::folder::PluginFiles;
 use crate::plugins::core::item::{names, Item, Items};
-use crate::plugins::core::plan::{FolderChange, Planner, Request, INSTALL};
+use crate::plugins::core::plan::{FolderChange, Planner, Request, INSTALL, RESTORE};
 use crate::plugins::core::record::Record;
 use crate::plugins::core::state::State;
 use crate::shared::dialog::{again, Declined, Mode, FAILED};
@@ -88,6 +87,10 @@ pub fn run(
         has_old_plugin: false,
     };
     let plan = planner.plan(&request).map_err(|why| refuse(&why, output))?;
+    let wrong = denied(&plan.edits);
+    if !wrong.is_empty() {
+        return Err(refuse(&wrong, output));
+    }
     if migration.is_some() || matches!(plan.folder, FolderChange::Use(_)) {
         let files = PluginFiles::new(&plan.items);
         check_loads(tools.claude, &files).map_err(|why| refuse(&[why], output))?;
@@ -137,7 +140,7 @@ pub fn run(
         output.line("\n적용했습니다. 열려 있는 Claude Code 세션은 다시 시작하세요");
     }
     if migration.is_some() {
-        output.line(&format!("옛 플러그인으로 되돌리려면: {}", restore::COMMAND));
+        output.line(&format!("옛 플러그인으로 되돌리려면: {}", RESTORE));
     }
     Ok(ended(tools, &todo, output))
 }
@@ -162,6 +165,11 @@ fn unready(tools: &Tools, state: &State, plugins: &Plugins) -> Vec<String> {
             others.join(", "),
         ));
     }
+    let settings = tools.layout.settings();
+    let left_over = state.old_left_over(&settings);
+    let left_over = left_over.filter(|_| !plugins.has_old());
+    // Without the marketplace, Claude Code loads the skills all the same.
+    wrong.extend(left_over.filter(|_| old_marketplace(tools.claude).is_ok()));
     if let Err(why) = tools.cli.check() {
         wrong.push(format!(
             "~/.local/bin/atelier를 실행할 수 없습니다: {why}. hook은 이 파일만 실행합니다. 여기에 설치하거나 링크를 두세요"

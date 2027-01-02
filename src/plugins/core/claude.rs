@@ -218,27 +218,63 @@ impl Listed {
     }
 }
 
-/// The settings of the repository around `folder` that turn the old plugin on
-/// or off, and whether it is on. Claude Code then does not load the skills.
-pub fn old_named_around(folder: &Path, config_dir: &Path) -> Vec<(PathBuf, bool)> {
-    let root = folder.ancestors().find(|it| it.join(".git").exists());
-    let root = root.unwrap_or(folder);
-    let inside = folder.ancestors().take_while(|it| it.starts_with(root));
-    let folders = inside.map(|it| it.join(".claude"));
-    let folders = folders.filter(|it| it != config_dir);
-    let names = ["settings.json", "settings.local.json"];
-    let files = folders.flat_map(|it| names.map(|name| it.join(name)));
-    files
-        .filter_map(|file| {
-            let text = fs::read_to_string(&file).ok()?;
-            let settings: Value = serde_json::from_str(&text).ok()?;
-            let is_on = settings["enabledPlugins"].get(PLUGIN_ID)?.as_bool()?;
-            Some((file, is_on))
-        })
-        .collect()
+/// The settings of a repository that turn the old plugin on or off.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OldNamed {
+    pub files: Vec<PathBuf>,
+    pub effect: Effect,
 }
 
-/// The folder of the old marketplace. An error tells why it is not there.
+/// What a session in the repository does with them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    OldRuns,
+    NothingLoads,
+    /// The old plugin is not installed there. `claude plugin list` has the
+    /// skills as not loaded, and a session can load them.
+    NotInstalled,
+}
+
+impl Plugins {
+    /// `None` when the repository around `folder` does not name the old plugin.
+    pub fn old_named_around(&self, folder: &Path, config_dir: &Path) -> Option<OldNamed> {
+        let root = folder.ancestors().find(|it| it.join(".git").exists());
+        let root = root.unwrap_or(folder);
+        let folders = || folder.ancestors().take_while(|it| it.starts_with(root));
+        let inside = folders().map(|it| it.join(".claude"));
+        let inside = inside.filter(|it| it != config_dir);
+        // The first one wins in Claude Code.
+        let names = ["settings.local.json", "settings.json"];
+        let files = inside.flat_map(|it| names.map(|name| it.join(name)));
+        let named: Vec<(PathBuf, bool)> = files
+            .filter_map(|file| {
+                let text = fs::read_to_string(&file).ok()?;
+                let settings: Value = serde_json::from_str(&text).ok()?;
+                let is_on = settings["enabledPlugins"].get(PLUGIN_ID)?.as_bool()?;
+                Some((file, is_on))
+            })
+            .collect();
+        let (_, is_on) = named.first()?;
+        let is_here = |plugin: &InFolder| {
+            let installed = plugin.folder.as_deref().map(fs::canonicalize);
+            installed.is_some_and(|installed| {
+                installed.is_ok_and(|installed| {
+                    folders().any(|it| fs::canonicalize(it).is_ok_and(|it| it == installed))
+                })
+            })
+        };
+        let is_installed = self.has_old() || self.old_in_folders.iter().any(is_here);
+        let effect = match (is_installed, is_on) {
+            (false, _) => Effect::NotInstalled,
+            (true, true) => Effect::OldRuns,
+            (true, false) => Effect::NothingLoads,
+        };
+        let files = named.into_iter().map(|(file, _)| file).collect();
+        Some(OldNamed { files, effect })
+    }
+}
+
+/// The folder of the old marketplace. An error tells how to get it.
 pub fn old_marketplace(claude: &dyn ClaudeCode) -> Result<String, String> {
     let output = claude.marketplaces();
     let output = output.map_err(|error| error.told(&MARKETPLACES))?;
@@ -247,12 +283,20 @@ pub fn old_marketplace(claude: &dyn ClaudeCode) -> Result<String, String> {
     let (_, name) = PLUGIN_ID.split_once('@').unwrap_or_default();
     let found = listed.iter().find(|market| market["name"] == name);
     let folder = found.and_then(|market| market["installLocation"].as_str());
-    match folder {
-        Some(folder) if Path::new(folder).is_dir() => Ok(folder.to_string()),
-        _ => Err(format!(
-            "마켓플레이스 {name} 가 없거나 그 폴더가 없어서, 옮기다 실패하면 옛 플러그인을 다시 설치할 수 없습니다. 먼저 더하세요: claude plugin marketplace add {OLD_REPOSITORY}"
-        )),
-    }
+    let (gone, way_out) = match (folder, found) {
+        (Some(folder), _) if Path::new(folder).is_dir() => return Ok(folder.to_string()),
+        (_, Some(_)) => (
+            "의 폴더가",
+            format!("받으세요: claude plugin marketplace update {name}"),
+        ),
+        (_, None) => (
+            "가",
+            format!("더하세요: claude plugin marketplace add {OLD_REPOSITORY}"),
+        ),
+    };
+    Err(format!(
+        "마켓플레이스 {name} {gone} 없어서, 옮기다 실패하면 옛 플러그인을 다시 설치할 수 없습니다. 먼저 {way_out}"
+    ))
 }
 
 /// Lets Claude Code load `files` with settings that are thrown away.

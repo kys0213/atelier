@@ -8,8 +8,9 @@ use crate::plugins::core::layout::Layout;
 use crate::plugins::core::plan::{Edit, FolderChange, Plan};
 use crate::plugins::core::record::{self, Moved, Record};
 use crate::plugins::core::state::{made_by_others, Link};
+use crate::shared::access::{check_change, Change};
 use crate::shared::backup::{back_up, write_as_private_as};
-use crate::shared::replace::{replace_file, sibling};
+use crate::shared::replace::{create_file, replace_file, sibling};
 use crate::shared::store::Document;
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind};
@@ -26,6 +27,8 @@ pub trait Disk {
     fn back_up(&self, file: &Path, content: &str) -> Result<PathBuf, String>;
     /// Fails without writing when the file no longer holds `before`.
     fn replace(&self, file: &Path, before: Option<&str>, after: &str) -> Result<(), String>;
+    /// Makes the file with the permissions of `like`. Fails when it is there.
+    fn create(&self, file: &Path, like: &Path, content: &str) -> Result<(), String>;
     /// Fails without removing when the file no longer holds `before`.
     fn remove_file(&self, file: &Path, before: &str) -> Result<(), String>;
     /// Nothing is at `folder` until it has every file.
@@ -66,6 +69,10 @@ impl Disk for RealDisk<'_> {
 
     fn replace(&self, file: &Path, before: Option<&str>, after: &str) -> Result<(), String> {
         replace_file(file, before, after).map_err(|error| error.to_string())
+    }
+
+    fn create(&self, file: &Path, like: &Path, content: &str) -> Result<(), String> {
+        create_file(file, like, content).map_err(|error| error.to_string())
     }
 
     fn remove_file(&self, file: &Path, before: &str) -> Result<(), String> {
@@ -127,6 +134,30 @@ impl Disk for RealDisk<'_> {
     fn save(&self, record: Option<&Record>) -> Result<(), String> {
         record::save(self.document, record).map_err(|error| error.to_string())
     }
+}
+
+/// The files that permissions keep from being changed, and why.
+pub fn denied(edits: &[Edit]) -> Vec<String> {
+    let changed = edits.iter().filter(|edit| edit.is_change());
+    changed
+        .filter_map(|edit| {
+            let why = check_writable(&edit.path).err()?;
+            Some(format!("{}: 바꿀 수 없습니다 ({why})", edit.path.display()))
+        })
+        .collect()
+}
+
+/// A backup and a new version are made beside the real file.
+fn check_writable(path: &Path) -> io::Result<()> {
+    let real = match fs::canonicalize(path) {
+        Ok(real) => {
+            check_change(&real, Change::Write)?;
+            real
+        }
+        Err(_) => path.to_path_buf(),
+    };
+    let folder = real.ancestors().skip(1).find(|folder| folder.is_dir());
+    folder.map_or(Ok(()), |folder| check_change(folder, Change::AddFiles))
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -236,17 +267,19 @@ impl Applier<'_> {
 
     fn write(&self, edit: &Edit, record: &mut Record, done: &mut Done) -> Result<(), String> {
         let before = edit.before.as_deref();
+        let name = edit.wrote.rule_name();
         let moved = record.moved.as_ref();
-        let first = edit.wrote.rule_name();
-        let first = first.filter(|name| moved.is_some_and(|m| !m.backups.contains_key(*name)));
+        let lacking = name.filter(|name| moved.is_some_and(|moved| moved.needs_backup(name)));
         let backup = match before {
-            Some(before) if edit.after.is_some() || first.is_some() => {
+            Some(before) if edit.after.is_some() || lacking.is_some() => {
                 Some(self.disk.back_up(&edit.path, before)?)
             }
             _ => None,
         };
         done.backups.extend(backup.clone());
-        if let (Some(moved), Some(name)) = (&mut record.moved, first) {
+        if let (Some(moved), Some(name)) = (&mut record.moved, lacking) {
+            let holds_it = before.is_some_and(|before| edit.wrote.is_in(before));
+            let backup = backup.filter(|_| holds_it);
             moved.backups.insert(name.to_string(), backup);
             self.disk.save(Some(record))?;
         }
@@ -261,7 +294,12 @@ impl Applier<'_> {
             record.written.agent_teams = true;
             self.disk.save(Some(record))?;
         }
-        let written = self.disk.replace(&edit.path, before, after);
+        let moved = record.moved.as_ref().zip(name);
+        let like = moved.and_then(|(moved, name)| moved.backup_of(name));
+        let written = match (before, like) {
+            (None, Some(like)) => self.disk.create(&edit.path, like, after),
+            _ => self.disk.replace(&edit.path, before, after),
+        };
         if written.is_err() && claims_value {
             record.written.agent_teams = false;
             self.disk.save(Some(record))?;

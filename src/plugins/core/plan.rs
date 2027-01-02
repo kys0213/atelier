@@ -95,6 +95,14 @@ impl Wrote {
         }
     }
 
+    /// Whether the block or the rule is in what was read from the file.
+    pub fn is_in(&self, content: &str) -> bool {
+        match self {
+            Wrote::Block(_) => matches!(block::find(content), Ok(Some(_))),
+            Wrote::Rule(..) | Wrote::Settings { .. } => true,
+        }
+    }
+
     pub fn put_in(self, written: &mut Written) {
         match self {
             Wrote::Block(digest) => written.block = digest,
@@ -620,3 +628,4 @@ fn not_chosen(place: &str, what: &str, item: Item) -> String {
 
 pub const INSTALL: &str = "atelier plugins install --agent claude-code";
 pub const UNINSTALL: &str = "atelier plugins uninstall --agent claude-code";
+pub const RESTORE: &str = "atelier plugins uninstall --agent claude-code --restore-plugin";

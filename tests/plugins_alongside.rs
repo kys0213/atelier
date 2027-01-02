@@ -142,6 +142,23 @@ fn the_commands_told_beside_the_old_plugin_work() {
 }
 
 #[test]
+fn a_restoration_that_stopped_is_told_how_to_finish() {
+    let home = with_rules();
+    let mut record = home.record();
+    let moved = json!({ "version": "0.68.3", "agent_teams": true });
+    record["agents"]["claude-code"]["moved"] = moved;
+    home.write(".atelier/install.json", &record.to_string());
+    home.write("old", "");
+    let settings = json!({ "enabledPlugins": { "atelier@kys-claude-plugin": true } });
+    home.write(".claude/settings.json", &settings.to_string());
+    let ran = home.run(&format!("{SYNC_BLOCK} --plugin-root other"));
+    assert_eq!(ran.code, 2, "{}", ran.stdout);
+    let command = "plugins uninstall --agent claude-code --restore-plugin";
+    let is_told = |line: &str| line.ends_with(&format!("atelier {command}"));
+    assert!(ran.stderr.lines().any(is_told), "{}", ran.stderr);
+}
+
+#[test]
 fn a_migration_that_stopped_is_told_to_go_on() {
     let home = with_rules();
     let path = ".atelier/install.json";

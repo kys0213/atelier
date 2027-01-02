@@ -10,6 +10,7 @@ use crate::plugins::core::claude::{
 use crate::plugins::core::item::{Item, Items};
 use crate::plugins::core::plan::{Plan, Planner, Request};
 use crate::plugins::core::record::{Moved, Record, Written};
+use crate::plugins::core::settings::Settings;
 use crate::plugins::core::state::{Link, State, Text};
 use crate::shared::output::Output;
 use crate::status::core::old_plugin::PLUGIN_ID;
@@ -51,6 +52,18 @@ pub fn install_old(
         ),
         Listed::NoClaude(why) | Listed::Failed(why) => Err(why),
     }
+}
+
+/// Claude Code can install the plugin and leave out an option.
+pub fn lost_option(tools: &Tools, has_agent_teams: bool) -> Option<String> {
+    let settings = Settings::read(&tools.layout.settings());
+    let is_off = settings.is_ok_and(|settings| settings.has_agent_teams_off_in(PLUGIN_ID));
+    (!has_agent_teams && !is_off).then(|| {
+        format!(
+            "옛 플러그인의 agent_teams 옵션을 끄지 못해 agent team이 켜집니다. 끄려면: claude plugin install {PLUGIN_ID} {}",
+            AGENT_TEAMS_OFF.join(" ")
+        )
+    })
 }
 
 /// Why it ended in the middle.
@@ -201,7 +214,7 @@ impl Migration {
             let settings = tools.layout.settings();
             let state = State::read(tools.layout, &record.written);
             if !record.is_moving() {
-                record.start_moving(before, &state.as_left());
+                record.start_moving(before, &state);
             }
             if let Some(text) = state.settings?.text() {
                 backups.push(tools.disk.back_up(&settings, text)?);
@@ -270,10 +283,12 @@ impl Migration {
                 reinstall_command(self.has_agent_teams)
             ));
         }
+        let lost = lost_option(tools, self.has_agent_teams);
+        let lost = lost.map(|lost| format!(". {lost}")).unwrap_or_default();
         match take_back(tools, record) {
-            Ok(()) => Stop::TakenBack(
-                "새 스킬이 로드되지 않아 옛 플러그인을 다시 설치했습니다".to_string(),
-            ),
+            Ok(()) => Stop::TakenBack(format!(
+                "새 스킬이 로드되지 않아 옛 플러그인을 다시 설치했습니다{lost}"
+            )),
             Err(why) => Stop::Halted(why),
         }
     }

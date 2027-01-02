@@ -1,7 +1,7 @@
 //! Going back to the old plugin.
 
 use super::change::{approve, halted, refused, Ending};
-use super::migrate::{install_old, reinstall_command};
+use super::migrate::{install_old, lost_option, reinstall_command};
 use super::place::Tools;
 use super::render;
 use crate::git::core::guard_registration::UserGuards;
@@ -9,7 +9,7 @@ use crate::plugins::core::apply::Applier;
 use crate::plugins::core::claude::{
     old_marketplace, old_removal_command, Listed, OldPlugin, Own, OLD_REPOSITORY,
 };
-use crate::plugins::core::plan::{Plan, Planner};
+use crate::plugins::core::plan::{Plan, Planner, RESTORE};
 use crate::plugins::core::record::{Moved, Record};
 use crate::plugins::core::settings::Settings;
 use crate::plugins::core::state::State;
@@ -17,15 +17,13 @@ use crate::shared::dialog::{Mode, FAILED, OK, UNCHANGED};
 use crate::shared::output::{Ask, Output};
 use crate::status::core::old_plugin::PLUGIN_ID;
 
-pub const COMMAND: &str = "atelier plugins uninstall --agent claude-code --restore-plugin";
-
 pub fn run(
     tools: &Tools,
     mode: Mode,
     ask: &mut dyn Ask,
     output: &mut Output,
 ) -> Result<i32, Ending> {
-    let refuse = |why: &[String], output: &mut Output| refused(why, COMMAND, output);
+    let refuse = |why: &[String], output: &mut Output| refused(why, RESTORE, output);
     let record = tools.record().map_err(|why| refuse(&[why], output))?;
     let Some((record, moved)) = record.and_then(|record| {
         let moved = record.moved.clone()?;
@@ -56,27 +54,29 @@ pub fn run(
         Some(old) => old,
         None => match install(tools, &moved) {
             Ok(old) => old,
-            Err(why) => return Ok(halted(&keep_skills(tools, had_old, &why), COMMAND, output)),
+            Err(why) => return Ok(halted(&keep_skills(tools, had_old, &why), RESTORE, output)),
         },
     };
     // Claude Code wrote the settings again.
     let plan = match planned(tools, &record, &moved) {
         Ok(plan) => plan,
-        Err(why) => return Ok(halted(&why.join(", "), COMMAND, output)),
+        Err(why) => return Ok(halted(&why.join(", "), RESTORE, output)),
     };
-    let has_todo = !plan.todo.is_empty();
-    let todo = render::todo(&plan.todo);
+    let mut todo = plan.todo.clone();
     let applier = Applier {
         layout: tools.layout,
         disk: tools.disk,
     };
     match applier.uninstall(plan, Some(record)) {
         Ok(done) => output.print(&render::done(&done)),
-        Err(why) => return Ok(halted(&why, COMMAND, output)),
+        Err(why) => return Ok(halted(&why, RESTORE, output)),
     }
-    output.print(&todo);
-    tell(tools, &moved, &old, output);
-    Ok(if has_todo { FAILED } else { OK })
+    let lost = lost_option(tools, moved.agent_teams);
+    let is_whole = lost.is_none();
+    todo.extend(lost);
+    output.print(&render::todo(&todo));
+    tell(tools, &moved, &old, is_whole, output);
+    Ok(if todo.is_empty() { OK } else { FAILED })
 }
 
 fn planned(tools: &Tools, record: &Record, moved: &Moved) -> Result<Plan, Vec<String>> {
@@ -121,9 +121,13 @@ fn keep_skills(tools: &Tools, had_old: bool, why: &str) -> String {
     }
 }
 
-fn tell(tools: &Tools, moved: &Moved, old: &OldPlugin, output: &mut Output) {
+fn tell(tools: &Tools, moved: &Moved, old: &OldPlugin, is_whole: bool, output: &mut Output) {
+    let done = match is_whole {
+        true => "으로 되돌렸습니다",
+        false => "을 다시 설치했습니다. 할 일이 남았습니다",
+    };
     output.line(&format!(
-        "\n옛 플러그인 {PLUGIN_ID} {} 으로 되돌렸습니다. 열려 있는 Claude Code 세션은 다시 시작하세요",
+        "\n옛 플러그인 {PLUGIN_ID} {} {done}. 열려 있는 Claude Code 세션은 다시 시작하세요",
         old.version
     ));
     if moved.version != old.version {

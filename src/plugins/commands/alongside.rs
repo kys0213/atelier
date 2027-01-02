@@ -12,7 +12,7 @@ use crate::git::commands::user_folders::is_same_file;
 use crate::plugins::core::block;
 use crate::plugins::core::item::Item;
 use crate::plugins::core::layout::Layout;
-use crate::plugins::core::plan::{INSTALL, UNINSTALL};
+use crate::plugins::core::plan::{INSTALL, RESTORE, UNINSTALL};
 use crate::plugins::core::record::{self, Record};
 use crate::plugins::core::released::{digest, Origin};
 use crate::plugins::core::settings::Settings;
@@ -131,11 +131,15 @@ impl Installed {
         if self.record.is_moving() {
             return format!("To finish replacing the old plugin with the skills, run: {INSTALL}");
         }
+        let keep = match self.record.moved {
+            Some(_) => RESTORE,
+            None => UNINSTALL,
+        };
         let settings = Settings::read(&self.layout.settings());
         match settings.is_ok_and(|settings| settings.names_plugin(PLUGIN_ID)) {
             true => format!(
                 "Claude Code has the old plugin {PLUGIN_ID} as well.\n\
-                 To keep the old plugin, run: {UNINSTALL}\n\
+                 To keep the old plugin, run: {keep}\n\
                  To replace it with the skills, run: {INSTALL}"
             ),
             false => format!(

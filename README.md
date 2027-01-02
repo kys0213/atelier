@@ -8,7 +8,13 @@ atelier는 코딩 에이전트가 설계 합의부터 구현, 리뷰, PR 병합�
 
 - 이 저장소는 `kys-claude-plugin` 에서 atelier 만 분리한 것이에요. 이력과 `atelier/v*` 태그를 유지했어요.
 - 릴리즈는 [Releases](https://github.com/kys0213/atelier/releases) 에 있어요.
-- 1.1.0 부터 Claude Code 의 스킬은 CLI 에 들어 있고, [`atelier plugins`](#claude-code-에-스킬-놓기-atelier-plugins) 로 놓아요. 1.0.x 를 쓰면 옛 저장소의 플러그인을 쓰세요.
+- 1.1.0 부터 Claude Code 의 스킬은 CLI 에 들어 있고, [`atelier plugins`](#claude-code-에-스킬-놓기-atelier-plugins) 로 놓아요. 1.0.x 를 쓰면 옛 저장소의 플러그인을 쓰세요. Claude Code 에서 아래 두 명령을 실행해요.
+
+  ```
+  /plugin marketplace add kys0213/kys-claude-plugin
+  /plugin install atelier@kys-claude-plugin
+  ```
+
 - `assets/` 를 플러그인으로 바로 설치하지 마세요. CLI 를 설치하는 스크립트(`assets/scripts/ensure-binary.sh`)가 옛 배치를 전제로 해서 여기서는 동작하지 않아요.
 
 ## 설치
@@ -105,14 +111,14 @@ macOS arm64 와 Linux x86_64 에서 `~/.local/bin/atelier` 에 설치해요. 브
 
 - **이어받는 것**: 말투, push-check, 모델 확인을 켜고, agent team 은 옛 플러그인에서 고른 값을 따라요. 규칙과 guard 는 쓰고 있을 때만 이어받아요. `--yes` 여도 같아요. 빼려면 `--without` 을 함께 적어요.
 - **도중에 멈췄을 때**: 같은 명령을 다시 실행하면 이어서 해요.
-- **옮기지 않고 1 로 끝났을 때**: 아무것도 바뀌지 않았어요. 옛 플러그인을 꺼 두었으면 Claude Code 의 `/plugin` 에서 다시 켠 뒤 실행해요. 다른 까닭은 화면에 나와요.
-- **되돌리기**: 옛 플러그인과 옮기기 전의 규칙으로 돌아가요. 고치거나 직접 지운 규칙과 guard 는 그대로 둬요. 옛 플러그인은 지금 마켓플레이스에 있는 버전으로 설치돼요.
+- **옮기지 않고 1 로 끝났을 때**: 아무것도 바뀌지 않았어요. 옛 플러그인을 꺼 두었으면 Claude Code 의 `/plugin` 에서 다시 켠 뒤 실행해요. 옛 플러그인을 이미 지웠는데 개인 `settings.json` 에 줄이 남았으면 그 줄을 지워요. 다른 까닭은 화면에 나와요.
+- **되돌리기**: 옛 플러그인과 옮기기 전의 규칙으로 돌아가요. 고치거나 직접 지운 규칙과 guard 는 그대로 둬요. 옮긴 뒤에 지우고 다시 놓은 규칙은 백업이 없어 그대로 두고 알려요. 옛 플러그인은 지금 마켓플레이스에 있는 버전으로 설치돼요.
 
   ```bash
   atelier plugins uninstall --agent claude-code --restore-plugin
   ```
 
-- **옛 플러그인을 켜거나 끈 저장소**: 저장소의 `.claude/settings.json` 이나 `.claude/settings.local.json` 의 `enabledPlugins` 에 `atelier@kys-claude-plugin` 이 있으면, 그 저장소에서는 새 스킬이 로드되지 않아요. `true` 면 옛 플러그인이 동작하고 `false` 면 둘 다 동작하지 않아요. 그 줄을 지우세요. 그 저장소에서 `atelier plugins status` 를 실행하면 어느 파일인지 알려 줘요.
+- **옛 플러그인을 켜거나 끈 저장소**: 저장소의 `.claude/settings.json` 이나 `.claude/settings.local.json` 의 `enabledPlugins` 에 `atelier@kys-claude-plugin` 이 있으면 그 줄을 지우세요. 옛 플러그인이 그 저장소나 개인 설정에 설치되어 있으면 새 스킬이 로드되지 않아요. `true` 면 옛 플러그인이 동작하고 `false` 면 둘 다 동작하지 않아요. 설치되어 있지 않으면 옛 플러그인은 동작하지 않고, 새 스킬도 로드되지 않을 수 있어요. 그 저장소에서 `atelier plugins status` 를 실행하면 어느 파일인지 알려 줘요.
 - **지우지 않는 것**: 옛 마켓플레이스와 거기서 설치한 다른 플러그인은 그대로 둬요.
 
 ### 제거와 0.68.x 로 돌아가기

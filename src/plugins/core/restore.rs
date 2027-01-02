@@ -37,11 +37,23 @@ impl Planner<'_> {
     pub fn restore(&self, moved: &Moved) -> Result<Plan, Vec<String>> {
         let mut draft = Draft::default();
         let folder = self.unlink(&mut draft);
-        if let Some(backup) = moved.backups.get(BLOCK) {
+        let there = self.state.there();
+        let rules = self.state.rules.iter();
+        let rules = rules.map(|rule| (rule.name, self.layout.policy_rule(rule.name)));
+        for (name, path) in rules.chain([(BLOCK, self.layout.claude_md())]) {
+            if moved.has_lost(name) && there.contains(name) {
+                draft.left.push(format!(
+                    "{} 의 규칙은 옮기기 전에도 있었지만 백업이 없어 그대로 둡니다",
+                    path.display()
+                ));
+            }
+        }
+        let backup = |name: &str| moved.backups.get(name).filter(|_| !moved.has_lost(name));
+        if let Some(backup) = backup(BLOCK) {
             self.restore_block(backup, &mut draft);
         }
         for rule in &self.state.rules {
-            if let Some(backup) = moved.backups.get(rule.name) {
+            if let Some(backup) = backup(rule.name) {
                 self.restore_rule(rule, backup, &mut draft);
             }
         }

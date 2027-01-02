@@ -167,6 +167,31 @@ impl State {
         settings.is_ok_and(|settings| settings.names_plugin(PLUGIN_ID))
     }
 
+    /// How to get rid of an old plugin that is named in the settings at `path`.
+    /// Call it when the plugin is not installed.
+    pub fn old_left_over(&self, path: &Path) -> Option<String> {
+        let settings = self.settings.as_ref().ok()?;
+        if !settings.names_plugin(PLUGIN_ID) {
+            return None;
+        }
+        let comes_back = match settings.turns_on(PLUGIN_ID) {
+            true => ". 그대로 두면 Claude Code가 옛 플러그인을 다시 설치할 수 있습니다",
+            false => "",
+        };
+        Some(format!(
+            "옛 플러그인은 개인 설정에 설치되어 있지 않은데 {} 에 남아 있습니다. `enabledPlugins`에서 {PLUGIN_ID} 줄을 지우세요{comes_back}",
+            path.display()
+        ))
+    }
+
+    /// The names of the block and the rules that are there.
+    pub fn there(&self) -> BTreeSet<&'static str> {
+        let is_there = |text| matches!(text, Ok(Text::Found(_)));
+        let rules = self.rules.iter().filter(|rule| is_there(rule.text()));
+        let block = is_there(self.claude_md.block()).then_some(BLOCK);
+        rules.map(|rule| rule.name).chain(block).collect()
+    }
+
     /// The names of the block and the rules that are as atelier left them, also
     /// where it removed them.
     pub fn as_left(&self) -> BTreeSet<&'static str> {

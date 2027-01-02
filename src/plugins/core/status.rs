@@ -5,7 +5,7 @@ use crate::plugins::core::claude::{old_removal_command, Listed, OldPlugin, Own};
 use crate::plugins::core::folder::{PlacedFolder, PluginFiles};
 use crate::plugins::core::item::{Item, Items};
 use crate::plugins::core::layout::Layout;
-use crate::plugins::core::plan::INSTALL;
+use crate::plugins::core::plan::{INSTALL, RESTORE};
 use crate::plugins::core::record::Record;
 use crate::plugins::core::released::Origin;
 use crate::plugins::core::settings::Settings;
@@ -165,10 +165,11 @@ impl Inspection<'_> {
             if plugins.others().is_empty() {
                 let problem = plugins.old.as_ref().and_then(OldPlugin::problem);
                 detail += &match problem {
-                    None => format!(". 옛 플러그인을 바꾸려면: {INSTALL}"),
+                    None => format!(". 옛 플러그인을 바꾸려면: {INSTALL}{}", self.way_back()),
                     Some(problem) => format!(
-                        ". {problem}. 이 스킬을 쓰려면 옛 플러그인을 지우세요: {}",
-                        old_removal_command()
+                        ". {problem}. 이 스킬을 쓰려면 옛 플러그인을 지우세요: {}{}",
+                        old_removal_command(),
+                        self.way_back()
                     ),
                 };
             }
@@ -177,6 +178,9 @@ impl Inspection<'_> {
         match &plugins.own {
             Some(Own::On) => {}
             Some(Own::Broken(why)) => {
+                if let Some(left_over) = self.state.old_left_over(&self.layout.settings()) {
+                    return (Status::Unknown, format!("{version}, {left_over}"));
+                }
                 let detail = format!("{version}, Claude Code가 온전히 로드하지 못했습니다: {why}");
                 return (Status::Unknown, detail);
             }
@@ -208,6 +212,14 @@ impl Inspection<'_> {
             );
         }
         (Status::Ok, version)
+    }
+
+    /// A restoration can have stopped after the old plugin was installed.
+    fn way_back(&self) -> String {
+        match self.record.is_some_and(|record| record.moved.is_some()) {
+            true => format!(". 옛 플러그인과 그 규칙으로 되돌리려면: {RESTORE}"),
+            false => String::new(),
+        }
     }
 
     fn plugin_hook(&self, plugin: &Judged) -> Judged {

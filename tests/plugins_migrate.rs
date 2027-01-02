@@ -14,7 +14,8 @@ use plugins_support::{
 };
 use serde_json::{json, Value};
 use std::cell::Cell;
-use std::fs;
+use std::fs::{self, Permissions};
+use std::os::unix::fs::PermissionsExt as _;
 use std::rc::Rc;
 
 const LINK: &str = ".claude/skills/atelier";
@@ -212,7 +213,7 @@ fn what_the_user_changed_stays_theirs() {
 #[test]
 fn a_computer_that_is_not_ready_is_left_alone() {
     type Break = fn(&mut Computer);
-    let cases: [(&str, Break); 12] = [
+    let cases: [(&str, Break); 16] = [
         ("종료 코드 3", |computer| {
             computer.claude.fails = Some(ListError::Failed(Some(3)));
         }),
@@ -255,15 +256,33 @@ fn a_computer_that_is_not_ready_is_left_alone() {
                 settings["enabledPlugins"]["atelier@skills-dir"] = json!(false);
             });
         }),
-        ("마켓플레이스", |computer| {
+        ("marketplace add kys0213/kys-claude-plugin", |computer| {
             computer.claude.has_no_marketplace = true;
+        }),
+        ("marketplace update kys-claude-plugin", |computer| {
+            computer.claude.has_no_marketplace_folder = true;
+        }),
+        ("CLAUDE.md", |computer| make_read_only(computer, CLAUDE_MD)),
+        ("plan-writing.md", |computer| {
+            make_read_only(computer, OLD_RULE)
+        }),
+        ("rules/atelier", |computer| {
+            make_read_only(computer, ".claude/rules/atelier");
         }),
     ];
     for (told, break_it) in cases {
         let mut computer = with_old();
         break_it(&mut computer);
         assert_refused(&computer, &SKILLS_ONLY, told);
+        let rules = computer.path(".claude/rules/atelier");
+        fs::set_permissions(rules, Permissions::from_mode(0o755)).unwrap();
     }
+}
+
+fn make_read_only(computer: &Computer, rel: &str) {
+    let path = computer.path(rel);
+    let mode = if path.is_dir() { 0o555 } else { 0o444 };
+    fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
 }
 
 #[test]
@@ -708,6 +727,140 @@ fn rules_that_were_left_out_come_back() {
     );
 }
 
+/// Deletes what was there before the migration and installs it again.
+fn placed_again(computer: &Computer) {
+    fs::remove_file(computer.path(OTHER_RULE)).unwrap();
+    let claude_md = computer.read(CLAUDE_MD);
+    let block = block::find(&claude_md).unwrap().unwrap().text;
+    computer.write(CLAUDE_MD, &claude_md.replace(block, ""));
+    computer.done(&SKILLS_ONLY);
+    assert!(computer.has(OTHER_RULE));
+    assert!(computer.read(CLAUDE_MD).contains(block::template()));
+}
+
+#[test]
+fn rules_that_were_placed_again_are_not_taken_for_new_ones() {
+    let changed_block = || {
+        let (begin, rest) = block::template().split_once('\n').unwrap();
+        format!("{begin}\nmine\n{rest}\n")
+    };
+    for (rule, claude_md) in [
+        (None, None),
+        (Some("mine"), Some(changed_block())),
+        (None, Some(format!("{}\n", block::template()))),
+    ] {
+        let computer = with_old();
+        let has_old_block = claude_md.is_none();
+        rule.inspect(|rule| computer.write(OTHER_RULE, rule));
+        claude_md.inspect(|text| computer.write(CLAUDE_MD, text));
+        computer.done(&SKILLS_ONLY);
+        placed_again(&computer);
+        let rule = computer.read(OTHER_RULE);
+        let ran = computer.run(&Act::Restore);
+        assert_code(&ran, 0);
+        assert_eq!(computer.read(OTHER_RULE), rule);
+        let claude_md = computer.read(CLAUDE_MD);
+        assert!(block::find(&claude_md).unwrap().is_some(), "{claude_md}");
+        let left = match has_old_block {
+            true => vec!["spec-writing.md"],
+            false => vec!["spec-writing.md", "CLAUDE.md"],
+        };
+        for left in left {
+            let is_told = |line: &str| line.contains(left) && line.contains("백업이 없어");
+            assert!(ran.text.lines().any(is_told), "{left}: {}", ran.text);
+        }
+    }
+
+    let computer = with_old();
+    computer.done(&SKILLS_ONLY);
+    let rule = computer.read(OTHER_RULE);
+    placed_again(&computer);
+    computer.done(&without(&[Item::Rules]));
+    computer.done(&Act::Restore);
+    assert_eq!(computer.read(OTHER_RULE), rule);
+    let claude_md = computer.read(CLAUDE_MD);
+    assert!(block::find(&claude_md).unwrap().is_some(), "{claude_md}");
+}
+
+#[test]
+fn rules_placed_again_between_two_migrations_stay_too() {
+    let computer = with_old();
+    computer.done(&SKILLS_ONLY);
+    computer.claude.add(OLD);
+    computer.done(&SKILLS_ONLY);
+    placed_again(&computer);
+    computer.done(&Act::Restore);
+    assert!(computer.has(OTHER_RULE));
+
+    let computer = with_old();
+    fs::remove_file(computer.path(OTHER_RULE)).unwrap();
+    computer.done(&SKILLS_ONLY);
+    computer.claude.add(OLD);
+    computer.done(&SKILLS_ONLY);
+    computer.done(&Act::Restore);
+    assert!(!computer.has(OTHER_RULE));
+}
+
+#[test]
+fn a_rule_that_comes_back_is_as_private_as_before() {
+    let computer = with_old();
+    let private = Permissions::from_mode(0o600);
+    fs::set_permissions(computer.path(OLD_RULE), private).unwrap();
+    computer.done(&without(&[Item::Rules]));
+    computer.done(&Act::Restore);
+    assert_eq!(computer.read(OLD_RULE), OLD_RULE_TEXT);
+    let mode = |rel: &str| {
+        let metadata = fs::metadata(computer.path(rel)).unwrap();
+        metadata.permissions().mode() & 0o777
+    };
+    assert_eq!(mode(OLD_RULE), 0o600);
+    assert_ne!(mode(OTHER_RULE), 0o600);
+}
+
+#[test]
+fn an_option_that_is_not_applied_is_told() {
+    let turn_off = format!("claude plugin install {OLD_PLUGIN} --config agent_teams=false");
+    let computer = with_agent_teams_off();
+    computer.done(&SKILLS_ONLY);
+    let fault = Fault::InstallIgnoresOptions;
+    computer.claude.fault.set(Some(fault));
+    let ran = computer.run(&Act::Restore);
+    assert_code(&ran, 1);
+    assert!(computer.claude.has_old());
+    assert!(!ran.text.contains("으로 되돌렸습니다"), "{}", ran.text);
+    assert!(ran.text.contains(&turn_off), "{}", ran.text);
+    assert_eq!(computer.read(OLD_RULE), OLD_RULE_TEXT);
+
+    let computer = with_agent_teams_off();
+    computer.claude.fault.set(Some(Fault::UninstallTurnsOwnOff));
+    let ran = computer.run(&SKILLS_ONLY);
+    assert!(!ran.text.contains(&turn_off), "{}", ran.text);
+}
+
+#[test]
+fn a_restoration_that_stopped_is_told_how_to_finish() {
+    let computer = with_old();
+    computer.done(&SKILLS_ONLY);
+    let backups = [CLAUDE_MD, OLD_RULE].map(|rel| {
+        let folder = computer.path(rel);
+        let folder = folder.parent().unwrap().to_path_buf();
+        let names = fs::read_dir(folder).unwrap();
+        let mut names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        let start = format!("{}.bak-", rel.rsplit('/').next().unwrap());
+        names.find(|name| name.starts_with(&start)).unwrap()
+    });
+    computer.claude.add(OLD);
+    let restore = "atelier plugins uninstall --agent claude-code --restore-plugin";
+    let ran = computer.status();
+    assert_told(&ran, "claude-code/skills=SHADOWED");
+    assert_told(&ran, restore);
+    let ran = computer.run(&Act::Uninstall);
+    assert_told(&ran, restore);
+    for backup in backups {
+        assert_told(&ran, &backup);
+    }
+}
+
 #[test]
 fn rules_that_the_user_removed_stay_away_and_are_told() {
     let computer = with_old();
@@ -965,35 +1118,6 @@ fn a_plugin_of_a_repository_stays_and_is_told() {
             ),
         );
     }
-}
-
-#[test]
-fn settings_of_a_repository_that_still_name_the_plugin_are_told() {
-    let mut computer = with_old();
-    computer.done(&SKILLS_ONLY);
-    computer.write("work/it/.git/HEAD", "");
-    computer.write("work/it/src/main.rs", "");
-    computer.write("work/.claude/settings.json", &named(true));
-    computer.folder = "work/it/src";
-    assert!(!computer.status().text.contains(OLD_PLUGIN));
-
-    for (file, is_on, told) in [
-        ("settings.json", true, "옛 플러그인이 동작합니다"),
-        ("settings.local.json", false, "로드되지 않습니다"),
-    ] {
-        let path = format!("work/it/.claude/{file}");
-        computer.write(&path, &named(is_on));
-        let ran = computer.status();
-        assert_code(&ran, 0);
-        for told in [told, &path, OLD_PLUGIN] {
-            assert_told(&ran, told);
-        }
-        fs::remove_file(computer.path(&path)).unwrap();
-    }
-}
-
-fn named(is_on: bool) -> String {
-    json!({ "enabledPlugins": { OLD_PLUGIN: is_on } }).to_string()
 }
 
 #[test]

@@ -66,6 +66,8 @@ pub enum Fault {
     InstallDoesNothing,
     InstallDoesNotLoad,
     InstallFindsNoFolder,
+    /// It installs, and leaves the options out without failing.
+    InstallIgnoresOptions,
     /// As if the command was killed after it.
     InstallEndsTheLists,
 }
@@ -84,6 +86,8 @@ pub struct FakeClaude {
     /// Does not see the folder in the settings of the user.
     pub is_own_unseen: bool,
     pub has_no_marketplace: bool,
+    /// It is known and its folder is gone.
+    pub has_no_marketplace_folder: bool,
     pub fault: Cell<Option<Fault>>,
     /// The commands that change something.
     pub calls: RefCell<Vec<String>>,
@@ -94,9 +98,11 @@ pub struct FakeClaude {
 
 impl FakeClaude {
     pub fn add(&self, plugin: Installed) {
-        self.change_settings(|settings| {
-            settings["enabledPlugins"][plugin.id] = json!(plugin.is_on);
-        });
+        if plugin.scope == "user" {
+            self.change_settings(|settings| {
+                settings["enabledPlugins"][plugin.id] = json!(plugin.is_on);
+            });
+        }
         self.installed.borrow_mut().push(plugin);
     }
 
@@ -121,10 +127,17 @@ impl FakeClaude {
     }
 
     fn is_taken(&self) -> bool {
+        let text = fs::read_to_string(self.usual.join("settings.json"));
+        let settings = serde_json::from_str::<Value>(&text.unwrap_or("{}".to_string()));
+        let is_named = |id: &str| match &settings {
+            Ok(settings) => settings["enabledPlugins"].get(id).is_some(),
+            Err(_) => true,
+        };
         let installed = self.installed.borrow();
-        installed
-            .iter()
-            .any(|plugin| plugin.scope == "user" && plugin.error != Some(NO_FOLDER))
+        let mut named = installed.iter().filter(|plugin| is_named(plugin.id));
+        let has_marketplace = !self.has_no_marketplace && !self.has_no_marketplace_folder;
+        named.any(|plugin| plugin.error != Some(NO_FOLDER))
+            || installed.is_empty() && is_named(OLD_PLUGIN) && has_marketplace
     }
 
     fn is_own_loaded(&self) -> bool {
@@ -186,7 +199,10 @@ impl ClaudeCode for FakeClaude {
     fn marketplaces(&self) -> Result<Vec<u8>, ListError> {
         let marketplace = json!({
             "name": "kys-claude-plugin",
-            "installLocation": self.usual,
+            "installLocation": match self.has_no_marketplace_folder {
+                true => self.usual.join("gone"),
+                false => self.usual.clone(),
+            },
         });
         let marketplaces = match self.has_no_marketplace {
             true => vec![],
@@ -232,6 +248,12 @@ impl ClaudeCode for FakeClaude {
                 _ => None,
             };
             self.add(Installed { error, ..OLD });
+        }
+        let has_options = arguments.contains(&"agent_teams=false");
+        if has_options && fault != Some(Fault::InstallIgnoresOptions) {
+            self.change_settings(|settings| {
+                settings["pluginConfigs"][OLD_PLUGIN]["options"]["agent_teams"] = json!(false);
+            });
         }
         self.are_lists_over
             .set(fault == Some(Fault::InstallEndsTheLists));
@@ -415,6 +437,19 @@ impl Computer {
     }
 
     pub fn status(&self) -> Ran {
+        self.reading(|tools, output| Some(status::run(tools, output)))
+    }
+
+    /// The part of `atelier status`.
+    pub fn summary(&self) -> String {
+        let told = self.reading(|tools, output| {
+            output.print(&status::summary(tools, Some(self.claude.has_old())));
+            None
+        });
+        told.text
+    }
+
+    fn reading(&self, act: impl FnOnce(&Tools, &mut Output) -> Option<i32>) -> Ran {
         let (document, clock, layout) = (self.document(), create_backup_clock(), self.layout());
         let tools = Tools {
             layout: &layout,
@@ -427,7 +462,7 @@ impl Computer {
             },
             folder: &self.path(self.folder),
         };
-        self.captured(|output| Some(status::run(&tools, output)))
+        self.captured(|output| act(&tools, output))
     }
 
     fn captured(&self, act: impl FnOnce(&mut Output) -> Option<i32>) -> Ran {
@@ -551,6 +586,9 @@ impl Disk for Killed<'_> {
     }
     fn replace(&self, file: &Path, before: Option<&str>, after: &str) -> Result<(), String> {
         self.next(|disk| disk.replace(file, before, after))
+    }
+    fn create(&self, file: &Path, like: &Path, content: &str) -> Result<(), String> {
+        self.next(|disk| disk.create(file, like, content))
     }
     fn remove_file(&self, file: &Path, before: &str) -> Result<(), String> {
         self.next(|disk| disk.remove_file(file, before))
