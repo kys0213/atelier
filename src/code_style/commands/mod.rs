@@ -592,7 +592,7 @@ fn with_apps_out_of_the_langs(
     let misplaced: Vec<String> = record.langs().intersection(apps).cloned().collect();
     for name in misplaced {
         let app = Group::App(name.clone());
-        if record.has_rules(&app) || has_a_shipped_rule(deps, paths, &app)? {
+        if record.has_rules(&app) || may_have_a_shipped_rule(deps, paths, &app)? {
             record.add(&app);
         }
         record.drop_lang(&name);
@@ -618,9 +618,9 @@ fn installed_by_its_rules(
             Group::Lang(name)
         };
         let is_installed = if is_shipped {
-            has_a_shipped_rule(deps, paths, &group)?
+            may_have_a_shipped_rule(deps, paths, &group)?
         } else {
-            !rule_files(deps, &paths.install_dir(&group))?.is_empty()
+            may_have_an_entry(deps, paths, &group, |name| name.ends_with(RULE_EXT))?
         };
         if is_installed {
             installed.insert(group);
@@ -629,17 +629,29 @@ fn installed_by_its_rules(
     Ok(installed)
 }
 
-fn has_a_shipped_rule(
+fn may_have_a_shipped_rule(
     deps: &CodeStyleDeps,
     paths: &CodeStylePaths,
     group: &Group,
 ) -> Result<bool, String> {
-    let dir = paths.install_dir(group);
-    if !deps.fs.is_dir(&dir) {
-        return Ok(false);
-    }
     let sources = rule_files(deps, &paths.source_dir(group))?;
-    Ok(!sources.is_disjoint(&entry_names(deps, &dir)?))
+    may_have_an_entry(deps, paths, group, |name| sources.contains(name))
+}
+
+/// Whether the install of `group` has an entry that `is_wanted`, readable or
+/// not. `true` also for a folder that cannot be looked into.
+fn may_have_an_entry(
+    deps: &CodeStyleDeps,
+    paths: &CodeStylePaths,
+    group: &Group,
+    is_wanted: impl Fn(&str) -> bool,
+) -> Result<bool, String> {
+    let dir = paths.install_dir(group);
+    match deps.fs.has_dir(&dir) {
+        Ok(true) => Ok(entry_names(deps, &dir)?.iter().any(|name| is_wanted(name))),
+        Ok(false) => Ok(false),
+        Err(_) => Ok(true),
+    }
 }
 
 /// Where `path` really is, unless that is in the project.

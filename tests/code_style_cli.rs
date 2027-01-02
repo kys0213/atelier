@@ -2576,6 +2576,72 @@ fn a_language_without_rules_is_not_the_last_one_to_take_out() {
 }
 
 #[test]
+fn taking_out_a_language_keeps_what_an_unreadable_rule_of_an_unknown_one_needs() {
+    for state in ["a broken link", "a folder"] {
+        let fx = Fixture::new();
+        fx.cmd("install", &["go"])
+            .args(["--app", "cli"])
+            .assert()
+            .success();
+        std::fs::remove_file(record_of(&fx)).unwrap();
+        let unreadable = fx.copy("common", "old.md");
+        if state == "a folder" {
+            std::fs::create_dir_all(&unreadable).unwrap();
+        } else {
+            link("gone.md", &unreadable);
+        }
+
+        fx.cmd("uninstall", &["go"]).assert().success();
+
+        assert!(!Path::new(&fx.copy("go", "go-errors.md")).exists());
+        for (group, file) in [("cli", "cli-output.md"), ("base", "comments.md")] {
+            assert!(
+                Path::new(&fx.copy(group, file)).is_file(),
+                "{state}: {file}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_folder_that_permissions_hide_counts_without_a_record() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for group in ["go", "cli", "common"] {
+        for mode in [0o000, 0o300, 0o400] {
+            let fx = Fixture::new();
+            fx.cmd("install", &["go", "rust"])
+                .args(["--app", "cli"])
+                .assert()
+                .success();
+            std::fs::remove_file(record_of(&fx)).unwrap();
+            write(&fx.copy("common", "old.md"), "old\n");
+            let folder = fx.at(&format!("{INSTALL_DIR}/{group}"));
+            let usual = std::fs::metadata(&folder).unwrap().permissions();
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+            let is_root = std::fs::read_dir(&folder).is_ok()
+                && std::fs::metadata(folder.clone() + "/.").is_ok();
+
+            let all = fx.cmd("check", &[]).output().unwrap();
+            let rust = fx.cmd("check", &["rust"]).output().unwrap();
+
+            std::fs::set_permissions(&folder, usual).unwrap();
+            if is_root {
+                eprintln!("skipped: permissions do not stop root");
+                return;
+            }
+            let case = format!("{group} {mode:o}");
+            let stderr = String::from_utf8(all.stderr).unwrap();
+            assert_eq!(all.status.code(), Some(2), "{case}: {stderr}");
+            assert!(
+                stderr.contains(&format!("cannot read the rules of {group}: ")),
+                "{case}: {stderr}"
+            );
+            assert_eq!(rust.status.code(), Some(0), "{case}: {rust:?}");
+        }
+    }
+}
+
+#[test]
 fn rules_of_your_own_in_a_folder_without_shipped_rules_are_left_alone() {
     for group in ["go", "cli"] {
         let fx = Fixture::new();
