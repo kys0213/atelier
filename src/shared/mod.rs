@@ -3,8 +3,10 @@
 pub mod access;
 pub mod backup;
 pub mod clock;
+pub mod dialog;
 pub mod exec;
 pub mod executable;
+pub mod output;
 pub mod panic;
 pub mod path;
 pub mod process;

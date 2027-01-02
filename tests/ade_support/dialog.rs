@@ -1,6 +1,6 @@
 //! A command and the user who answers it.
 
-use atelier::ade::commands::output::{Ask, Output};
+use atelier::shared::output::{Ask, Output};
 
 /// Gives the answers in turn, and acts on the world before each.
 pub struct Answers<'a> {

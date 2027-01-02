@@ -1,31 +1,21 @@
 //! `setup guard` command — installs the guard hooks and rewrites the ones an
 //! earlier version registered.
 
-use crate::git::commands::hook::{
-    add_hook, drop_empty_groups, groups_mut, settings_path, HookCommand,
-};
+use crate::git::commands::hook::{settings_path, HookCommand};
 use crate::git::commands::user_folders::{is_same_file, UserFolders};
 use crate::git::core::git::{GitService, OriginHeadWarmer};
 use crate::git::core::github::RepoDefaultBranch;
-use crate::git::core::guard_command::{mentions_guard, plain_guard, Form, GuardCommand};
+use crate::git::core::guard_command::GuardCommand;
+use crate::git::core::guard_registration::{
+    command_of, guards_to_tell, invalid_timeouts_in, rewrite,
+};
 use crate::git::core::installed_cli::InstalledCli;
 use crate::git::core::repo_layout::repository_above;
 use crate::git::types::{
-    CmdResult, DetectedBranch, GuardChange, GuardSetupOutput, GuardTargetKind, HookScope,
-    InvalidTimeout, OnFailure, OtherSettings,
+    CmdResult, DetectedBranch, GuardSetupOutput, HookScope, InvalidTimeout, OtherSettings,
 };
-use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
-
-const HOOK_TYPE: &str = "PreToolUse";
-
-/// The guards every setup installs.
-const INSTALLED_GUARDS: [GuardTargetKind; 2] = [GuardTargetKind::Write, GuardTargetKind::Commit];
-
-/// Hook fields that do not narrow when the hook runs or what its failure does.
-/// How long it may run is compared apart.
-const HARMLESS_FIELDS: [&str; 5] = ["type", "command", "timeout", "onFailure", "statusMessage"];
 
 pub struct GuardSetupDeps<'a> {
     pub warmer: &'a dyn OriginHeadWarmer,
@@ -77,7 +67,7 @@ fn set_up(deps: &GuardSetupDeps, input: &GuardSetupInput) -> Result<GuardSetupOu
 
     let mut invalid_timeouts = Vec::new();
     let outcome = deps.hook.edit(&settings_path, input.dry_run, |settings| {
-        let outcome = rewrite(settings, input, for_new.as_ref())?;
+        let outcome = rewrite(settings, input.scope, input.existing_only, for_new.as_ref())?;
         invalid_timeouts = invalid_timeouts_in(&settings_path, settings);
         Ok(outcome)
     })?;
@@ -187,266 +177,6 @@ fn fixed_branch_warnings(
         .collect()
 }
 
-struct Outcome {
-    commands: Vec<String>,
-    changes: Vec<GuardChange>,
-    left_as_is: Vec<String>,
-    /// The guards that were there and stay with a fixed default branch.
-    fixed_branches: Vec<(String, GuardCommand)>,
-}
-
-/// Claude Code gives a command hook this many seconds unless it has a `timeout`.
-const DEFAULT_TIMEOUT: f64 = 600.0;
-
-/// A hook that runs a guard, and the tools it runs for.
-struct GuardHook {
-    matcher: Option<String>,
-    hook: Value,
-    command: GuardCommand,
-}
-
-impl GuardHook {
-    fn own(
-        target: GuardTargetKind,
-        scope: HookScope,
-        default_branch: Option<&DetectedBranch>,
-    ) -> Self {
-        let command = GuardCommand::new(target, default_branch);
-        GuardHook {
-            matcher: Some(own_matcher(target).to_string()),
-            hook: json!({
-                "type": "command",
-                "command": command.render(scope),
-                "onFailure": OnFailure::Block,
-            }),
-            command,
-        }
-    }
-
-    /// Whether every call that `other` blocks is blocked by this one too.
-    fn covers(&self, other: &GuardHook) -> bool {
-        let runs_always = self.hook.as_object().is_some_and(|hook| {
-            hook.keys()
-                .all(|field| HARMLESS_FIELDS.contains(&field.as_str()))
-        });
-        let waits_as_long = match (self.timeout(), other.timeout()) {
-            (Some(mine), Some(others)) => mine >= others,
-            _ => false,
-        };
-        runs_always
-            && waits_as_long
-            && self.command.protects_as_much_as(&other.command)
-            && matches_every_tool_of(self.matcher.as_deref(), other.matcher.as_deref())
-    }
-
-    /// `None` when it is not a number.
-    fn timeout(&self) -> Option<f64> {
-        match self.hook.get("timeout") {
-            Some(timeout) => timeout.as_f64(),
-            None => Some(DEFAULT_TIMEOUT),
-        }
-    }
-}
-
-/// A guard atelier registered, and where it stands in the settings.
-struct Registered {
-    group: usize,
-    index: usize,
-    guard: GuardHook,
-    after: Value,
-    dropped: bool,
-}
-
-/// A command that runs a guard and that atelier did not write.
-struct Foreign {
-    command: String,
-    /// `None` when it does more than run the guard.
-    guard: Option<GuardHook>,
-}
-
-/// `for_new` is the default branch that added registrations get.
-fn rewrite(
-    settings: &mut Value,
-    input: &GuardSetupInput,
-    for_new: Option<&DetectedBranch>,
-) -> Result<Outcome, String> {
-    let (mut found, foreign) = find_guards(settings);
-    for entry in &mut found {
-        entry.after["command"] = json!(entry.guard.command.render(input.scope));
-        entry.after["onFailure"] = json!(OnFailure::Block);
-    }
-    drop_redundant(&mut found);
-
-    let kept = found.iter().filter(|entry| !entry.dropped);
-    let fixed_branches = kept
-        .map(|entry| &entry.guard)
-        .chain(foreign.iter().filter_map(|entry| entry.guard.as_ref()))
-        .filter_map(|guard| Some((guard.command.fixed_default_branch()?, guard.command.clone())))
-        .collect();
-
-    let mut changes: Vec<GuardChange> = found
-        .iter()
-        .filter(|entry| entry.dropped || entry.guard.hook != entry.after)
-        .map(|entry| GuardChange {
-            guard: entry.guard.command.target,
-            matcher: entry.guard.matcher.clone(),
-            before: Some(entry.guard.hook.clone()),
-            after: (!entry.dropped).then(|| entry.after.clone()),
-        })
-        .collect();
-
-    if !found.is_empty() {
-        let groups = groups_mut(settings, HOOK_TYPE)?;
-        for entry in found.iter().rev() {
-            let hooks = groups[entry.group]["hooks"].as_array_mut();
-            let hooks = hooks.ok_or("hooks is not an array")?;
-            if entry.dropped {
-                hooks.remove(entry.index);
-            } else {
-                hooks[entry.index] = entry.after.clone();
-            }
-        }
-        if found.iter().any(|entry| entry.dropped) {
-            drop_empty_groups(groups);
-        }
-    }
-
-    if !input.existing_only {
-        for target in INSTALLED_GUARDS {
-            let own = GuardHook::own(target, input.scope, for_new);
-            if found
-                .iter()
-                .any(|entry| entry.guard.command.target == target)
-                || foreign
-                    .iter()
-                    .filter_map(|entry| entry.guard.as_ref())
-                    .any(|guard| guard.covers(&own))
-            {
-                continue;
-            }
-            let groups = groups_mut(settings, HOOK_TYPE)?;
-            add_hook(groups, own_matcher(target), own.hook.clone())?;
-            changes.push(GuardChange {
-                guard: target,
-                matcher: own.matcher,
-                before: None,
-                after: Some(own.hook),
-            });
-        }
-    }
-
-    let (now, _) = find_guards(settings);
-    Ok(Outcome {
-        commands: now
-            .iter()
-            .filter_map(|entry| command_of(&entry.after))
-            .map(str::to_string)
-            .collect(),
-        changes,
-        left_as_is: foreign.into_iter().map(|entry| entry.command).collect(),
-        fixed_branches,
-    })
-}
-
-fn own_matcher(target: GuardTargetKind) -> &'static str {
-    match target {
-        GuardTargetKind::Write => "Write|Edit",
-        GuardTargetKind::Commit | GuardTargetKind::Pr => "Bash",
-    }
-}
-
-fn command_of(hook: &Value) -> Option<&str> {
-    hook.get("command").and_then(Value::as_str)
-}
-
-/// The guards atelier registered, in file order, and the commands that run a
-/// guard in another way.
-fn find_guards(settings: &Value) -> (Vec<Registered>, Vec<Foreign>) {
-    let mut found = Vec::new();
-    let mut foreign = Vec::new();
-    let groups = settings["hooks"][HOOK_TYPE].as_array();
-    for (group, entry) in groups.into_iter().flatten().enumerate() {
-        let hooks = entry.get("hooks").and_then(Value::as_array);
-        for (index, hook) in hooks.into_iter().flatten().enumerate() {
-            let Some(text) = command_of(hook) else {
-                continue;
-            };
-            // With `args`, `command` is a program and not shell text.
-            let shell_text = hook["type"] == "command" && hook.get("args").is_none();
-            let guard = |command| GuardHook {
-                matcher: entry
-                    .get("matcher")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                hook: hook.clone(),
-                command,
-            };
-            match GuardCommand::parse(text).filter(|_| shell_text) {
-                Some(command) => found.push(Registered {
-                    group,
-                    index,
-                    guard: guard(command),
-                    after: hook.clone(),
-                    dropped: false,
-                }),
-                None if mentions_guard(text) => foreign.push(Foreign {
-                    command: text.to_string(),
-                    guard: plain_guard(text).filter(|_| shell_text).map(guard),
-                }),
-                None => {}
-            }
-        }
-    }
-    (found, foreign)
-}
-
-/// Drops the registrations nobody changed whose calls another one covers. Later
-/// ones go first: a setup run by an older version appends its own.
-fn drop_redundant(found: &mut [Registered]) {
-    for at in (0..found.len()).rev() {
-        let guard = &found[at].guard;
-        let redundant = is_untouched(guard)
-            && found
-                .iter()
-                .enumerate()
-                .any(|(other, entry)| other != at && !entry.dropped && entry.guard.covers(guard));
-        found[at].dropped = redundant;
-    }
-}
-
-fn is_untouched(guard: &GuardHook) -> bool {
-    let fields_are_own = guard.hook.as_object().is_some_and(|hook| {
-        hook.iter().all(|(field, value)| match field.as_str() {
-            "type" | "command" => true,
-            "onFailure" => *value == json!(OnFailure::Block),
-            "timeout" => guard.command.target == GuardTargetKind::Pr && *value == json!(10),
-            _ => false,
-        })
-    });
-    fields_are_own
-        && guard.matcher.as_deref() == Some(own_matcher(guard.command.target))
-        && guard.command.has_only_own_args()
-}
-
-/// Compares matchers that are plain tool names joined by `|`; any other pattern
-/// has to be the same text.
-fn matches_every_tool_of(wide: Option<&str>, narrow: Option<&str>) -> bool {
-    let (Some(wide), Some(narrow)) = (wide, narrow) else {
-        return wide.is_none();
-    };
-    let plain = |matcher: &str| {
-        matcher
-            .chars()
-            .all(|c| c.is_alphanumeric() || "_|".contains(c))
-    };
-    wide == narrow
-        || (plain(wide)
-            && plain(narrow)
-            && narrow
-                .split('|')
-                .all(|tool| wide.split('|').any(|other| other == tool)))
-}
-
 /// The other files Claude Code reads for this user and project, with their
 /// guards that are not in the current form. Then the usual file of the user,
 /// with all its guards, when `CLAUDE_CONFIG_DIR` leads away from it. Adds the
@@ -503,32 +233,6 @@ fn elsewhere(
     found
 }
 
-fn invalid_timeouts_in(settings_path: &str, settings: &Value) -> Vec<InvalidTimeout> {
-    let hooks = [HOOK_TYPE, "PermissionRequest"]
-        .into_iter()
-        .flat_map(|event| {
-            let groups = settings["hooks"][event].as_array();
-            groups
-                .into_iter()
-                .flatten()
-                .filter_map(|group| group["hooks"].as_array())
-                .flatten()
-                .map(move |hook| (event, hook))
-        });
-    hooks
-        .filter_map(|(event, hook)| {
-            let timeout = hook.get("timeout")?;
-            let is_valid = timeout.as_f64().is_some_and(|seconds| seconds > 0.0);
-            (!is_valid).then(|| InvalidTimeout {
-                settings_path: settings_path.to_string(),
-                event,
-                command: command_of(hook).map(str::to_string),
-                timeout: timeout.clone(),
-            })
-        })
-        .collect()
-}
-
 /// One for each file.
 fn invalid_timeout_warnings(invalid_timeouts: &[InvalidTimeout]) -> Vec<String> {
     invalid_timeouts
@@ -544,17 +248,5 @@ fn invalid_timeout_warnings(invalid_timeouts: &[InvalidTimeout]) -> Vec<String> 
                 found.join(", ")
             )
         })
-        .collect()
-}
-
-/// `is_read` is whether Claude Code reads the file they are in.
-fn guards_to_tell(settings: &Value, is_read: bool) -> Vec<String> {
-    let (found, foreign) = find_guards(settings);
-    found
-        .iter()
-        .filter(|entry| !is_read || entry.guard.command.form != Form::Installed)
-        .filter_map(|entry| command_of(&entry.guard.hook))
-        .map(str::to_string)
-        .chain(foreign.into_iter().map(|entry| entry.command))
         .collect()
 }

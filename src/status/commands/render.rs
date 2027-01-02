@@ -1,5 +1,4 @@
 use crate::shared::text::{escape_unprintable, is_unprintable, shell_quote};
-use crate::status::core::claude_cli::ListError;
 use crate::status::core::old_plugin::{
     InstalledPlugin, OldPluginStatus, UnverifiedReason, MINIMUM_VERSION, PLUGIN_ID,
 };
@@ -77,38 +76,7 @@ fn push_unique(commands: &mut Vec<String>, command: String) {
 
 fn describe(reason: &UnverifiedReason) -> String {
     match reason {
-        UnverifiedReason::List(ListError::NoAbsolutePathEntry) => {
-            "PATH 에 절대 경로 항목이 없어 `claude` 를 찾을 수 없습니다".to_string()
-        }
-        UnverifiedReason::List(ListError::ClaudeNotFound) => {
-            "PATH 에서 `claude` 를 찾지 못했습니다".to_string()
-        }
-        UnverifiedReason::List(ListError::InterpreterNotFound) => {
-            "`claude` 를 찾았지만 실행하지 못했습니다. 파일의 첫 줄에 적힌 해석기가 없습니다".to_string()
-        }
-        // The shell and `env` exit with 127 when they cannot find a command.
-        UnverifiedReason::List(ListError::Failed(Some(127))) => {
-            "`claude plugin list --json` 이 종료 코드 127 로 실패했습니다. `claude` 에 필요한 명령(예: `node`)이 \
-             PATH 의 절대 경로 항목에 없을 수 있습니다"
-                .to_string()
-        }
-        UnverifiedReason::List(ListError::Failed(Some(code))) => {
-            format!("`claude plugin list --json` 이 종료 코드 {code} 로 실패했습니다")
-        }
-        UnverifiedReason::List(ListError::Failed(None)) => {
-            "`claude plugin list --json` 이 신호를 받아 중단됐습니다".to_string()
-        }
-        UnverifiedReason::List(ListError::TimedOut(limit)) => format!(
-            "`claude plugin list --json` 이 {}초 안에 끝나지 않았습니다",
-            limit.as_secs_f32()
-        ),
-        UnverifiedReason::List(ListError::TooMuchOutput(limit)) => format!(
-            "`claude plugin list --json` 의 출력이 {} MiB 를 넘어 읽기를 멈췄습니다",
-            limit / (1024 * 1024)
-        ),
-        UnverifiedReason::List(ListError::Io(detail)) => {
-            format!("`claude plugin list --json` 을 실행하지 못했습니다 ({detail})")
-        }
+        UnverifiedReason::List(error) => error.to_string(),
         UnverifiedReason::UnrecognizedOutput => {
             "`claude plugin list --json` 의 출력을 해석할 수 없습니다".to_string()
         }
