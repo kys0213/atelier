@@ -52,6 +52,8 @@ atelier plugins status
 - **갱신**: CLI 를 다시 설치한 뒤 `atelier plugins update` 를 실행합니다. 고치지 않은 것만 바꿉니다.
 - **고친 것을 원래대로 되돌리기**: 그 파일이나 블록을 사용자가 지운 뒤 `atelier plugins install --agent claude-code` 를 다시 실행합니다.
 - **제거**: 사용자가 터미널에서 `atelier plugins uninstall --agent claude-code` 를 실행하게 합니다. 0 으로 끝나기 전에는 CLI 를 지우지 말라고 알립니다. guard 가 남아 있으면 편집과 Bash 가 모두 막힙니다.
+- **옛 플러그인으로 되돌리기**: 옮겨 온 설치면 사용자가 터미널에서 `atelier plugins uninstall --agent claude-code --restore-plugin` 을 실행하게 합니다.
+- **어떤 저장소에서만 스킬이 보이지 않음**: 그 저장소에서 `atelier plugins status` 를 실행합니다. 저장소 설정에 남은 옛 플러그인이 나오면 그 줄을 지우라고 알립니다.
 - **새 worktree 를 현재 브랜치에서 만들기**: 기본값은 원격 기본 브랜치입니다. 바꾸려면 사용자가 `settings.json` 에 `{ "worktree": { "baseRef": "head" } }` 를 넣습니다.
 
 ## 에러 처리

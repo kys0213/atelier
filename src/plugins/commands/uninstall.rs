@@ -1,9 +1,10 @@
 use super::change::{approve, halted, refused, Ending};
+use super::migrate::reinstall_command;
 use super::place::Tools;
 use super::render;
 use crate::plugins::core::apply::Applier;
 use crate::plugins::core::claude::Listed;
-use crate::plugins::core::plan::{Planner, Request, UNINSTALL};
+use crate::plugins::core::plan::{Planner, Request, RESTORE, UNINSTALL};
 use crate::plugins::core::settings::Settings;
 use crate::plugins::core::state::State;
 use crate::shared::dialog::{Mode, FAILED, OK};
@@ -35,6 +36,12 @@ pub fn run(
         .map_err(|why| refuse(&why, output))?;
     let is_installed = record.as_ref().is_some_and(|record| !record.is_removed);
     let has_changes = plan.changes_something() || is_installed;
+    let moved = record.as_ref().and_then(|record| record.moved.clone());
+    if moved.is_some() && has_old_plugin {
+        output.line(&format!(
+            "옮기기 전의 규칙까지 되돌리려면 이 명령 대신 실행하세요: {RESTORE}"
+        ));
+    }
     approve(tools, &plan, has_changes, mode, ask, output)?;
 
     let has_todo = !plan.todo.is_empty();
@@ -50,6 +57,15 @@ pub fn run(
         if has_changes {
             output.line("\n지웠습니다. 열려 있는 Claude Code 세션은 다시 시작하세요");
         }
+    }
+    if let (Some(moved), true) = (&moved, has_old_plugin) {
+        output.print(&render::rules_before(moved));
+    }
+    if let Some(moved) = moved.filter(|_| !has_old_plugin) {
+        output.line(&format!(
+            "옛 플러그인을 다시 쓰려면 아래 명령을 실행하세요. 플러그인만 설치되고 규칙과 guard는 돌아오지 않습니다\n  {}",
+            reinstall_command(moved.agent_teams)
+        ));
     }
     let has_hooks = tell_hooks(tools, output);
     Ok(if has_todo || has_hooks { FAILED } else { OK })

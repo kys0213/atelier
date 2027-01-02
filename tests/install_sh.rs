@@ -609,6 +609,89 @@ fn a_failing_status_does_not_change_the_result() {
     });
 }
 
+/// `update` runs for `plugins update --yes`.
+fn with_plugins(version: &str, update: &str) -> String {
+    let plugins = format!(
+        "plugins) case \"$*\" in 'plugins --help') ;; 'plugins update --yes') {update} ;; *) exit 2 ;; esac ;;\n*) exit 2"
+    );
+    fake_atelier(version).replace("*) exit 2", &plugins)
+}
+
+fn record_installed_skills(s: &Sandbox, record: &str) {
+    let folder = s.home_dir().join(".atelier");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("install.json"), record).unwrap();
+}
+
+/// Something is left of an installation that was removed.
+const WITH_A_REST: &str =
+    "{\n  \"schema\": 1,\n  \"agents\": {\n    \"claude-code\": {\n      \"removed\": true\n    }\n  }\n}\n";
+
+const WITH_SKILLS: &str =
+    "{\n  \"schema\": 1,\n  \"agents\": {\n    \"claude-code\": {\n      \"written\": {\n        \"folder\": \"1.1.0-1\"\n      }\n    }\n  }\n}\n";
+
+/// Stopped while it replaced the old plugin, after an earlier removal.
+const WHILE_MOVING: &str =
+    "{\n  \"schema\": 1,\n  \"agents\": {\n    \"claude-code\": {\n      \"written\": {\n        \"folder\": \"1.1.0-1\"\n      },\n      \"moved\": {\n        \"before\": {\n          \"removed\": true\n        }\n      }\n    }\n  }\n}\n";
+
+#[test]
+fn installed_skills_follow_the_version() {
+    in_each_shell(|s| {
+        s.redirect_latest_to(&tag_url("1.1.0"));
+        let binary = with_plugins("1.1.0", "echo 'skills of 1.1.0'");
+        s.publish_binary("1.1.0", LINUX_ASSET, &binary);
+        s.succeeds(&[]).hides("skills of");
+
+        for record in ["{ \"schema\": 1 }\n", WITH_A_REST] {
+            record_installed_skills(s, record);
+            s.succeeds(&[]).hides("맞추는 중");
+        }
+
+        record_installed_skills(s, WITH_SKILLS);
+        s.install_existing("1.0.0");
+        for told in ["바꿨습니다", "이미 설치되어"] {
+            let out = s.succeeds(&[]);
+            out.shows(told);
+            out.shows("skills of 1.1.0");
+        }
+    });
+}
+
+#[test]
+fn skills_that_do_not_follow_are_left_to_do() {
+    in_each_shell(|s| {
+        s.redirect_latest_to(&tag_url("1.1.0"));
+        let binary = with_plugins("1.1.0", "echo 'why it failed'; exit 1");
+        s.publish_binary("1.1.0", LINUX_ASSET, &binary);
+        record_installed_skills(s, WITH_SKILLS);
+        let out = s.succeeds(&[]);
+        out.shows("why it failed");
+        out.shows("plugins update");
+        out.shows("status of 1.1.0");
+    });
+}
+
+#[test]
+fn a_version_without_skills_is_not_installed_over_them() {
+    in_each_shell(|s| {
+        s.install_existing("1.1.0");
+        s.publish("1.0.0");
+        for record in [WITH_SKILLS, WHILE_MOVING] {
+            record_installed_skills(s, record);
+            let out = s.fails(&["1.0.0"]);
+            out.reports("plugins uninstall --agent claude-code");
+            assert_eq!(s.installed(), "atelier 1.1.0\n");
+        }
+
+        for record in ["{ \"schema\": 1 }\n", WITH_A_REST] {
+            s.install_existing("1.1.0");
+            record_installed_skills(s, record);
+            s.succeeds(&["1.0.0"]);
+            assert_eq!(s.installed(), "atelier 1.0.0\n");
+        }
+    });
+}
+
 #[test]
 fn a_script_cut_anywhere_does_nothing() {
     in_each_shell(|s| {

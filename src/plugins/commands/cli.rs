@@ -1,6 +1,6 @@
 use super::change::Ending;
 use super::place::{lock, Place, Tools};
-use super::{install, status, uninstall, update};
+use super::{install, restore, status, uninstall, update};
 use crate::plugins::core::item::{Item, Items};
 use crate::shared::dialog::{code_of, Declined, Mode, FAILED, USAGE};
 use crate::shared::output::Output;
@@ -27,7 +27,9 @@ struct Cli {
 enum Commands {
     /// Install for an agent, or go on with what is left to do (exit 0: done, or
     /// shown for --dry-run, 1: refused, failed, not confirmed, or something is
-    /// left for you, 2: usage). It keeps what you chose before
+    /// left for you, 2: usage). It keeps what you chose before. When the
+    /// plugin `atelier@kys-claude-plugin` is installed for you, it replaces
+    /// that plugin and keeps what you used of it, also with --yes
     Install(InstallArgs),
     /// Bring what is installed to the version of this atelier, also an older
     /// one (exit codes as for install). What you changed stays
@@ -80,6 +82,10 @@ struct UninstallArgs {
     /// The agent to remove it from
     #[arg(long, required = true, value_enum)]
     agent: Vec<Agent>,
+    /// Also install the plugin `atelier@kys-claude-plugin` again with the
+    /// rules it had, when `install` replaced it. Nothing is changed otherwise
+    #[arg(long)]
+    restore_plugin: bool,
     #[command(flatten)]
     consent: Consent,
 }
@@ -156,7 +162,11 @@ where
         Commands::Uninstall(args) => {
             let mode = args.consent.mode();
             on_this_computer(mode, output, |tools, output| {
-                uninstall::run(tools, mode, &mut io::stdin().lock(), output)
+                let ask = &mut io::stdin().lock();
+                match args.restore_plugin {
+                    true => restore::run(tools, mode, ask, output),
+                    false => uninstall::run(tools, mode, ask, output),
+                }
             })
         }
         Commands::Status(_) => on_this_computer(Mode::Show, output, |tools, output| {

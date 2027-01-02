@@ -71,6 +71,7 @@ atelier git setup guard                   # 브랜치를 보호하는 guard hook
 atelier session <push-check|ensure-env>   # 세션 경계 hook (SessionStart / Stop)
 atelier orchestrator <spawn-check|compact-note>      # function hooks 모듈이 위임하는 결정적 판정 (아래 §Function hooks)
 atelier code-style <install|update|check|restore|uninstall> # 프로젝트 코드 스타일 룰(base·언어·앱 성격) 설치·갱신·점검·제어 (/atelier:code-style)
+atelier plugins <install|update|uninstall|status> # CLI 에 든 스킬·규칙·hook 을 Claude Code 에 놓고, 옛 플러그인에서 옮기고 되돌림 (설명은 저장소 루트의 README)
 atelier status                            # Orca 자동화의 상태와, 새 CLI 를 덮어쓸 수 있는 옛 플러그인(0.68.1 미만)이 있는지 확인 (읽기 전용)
 ```
 

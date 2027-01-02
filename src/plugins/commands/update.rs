@@ -22,6 +22,10 @@ pub fn run(
     let Some(record) = record.filter(|record| !record.is_removed) else {
         return Ok(unrecorded(tools, output));
     };
+    if record.is_moving() {
+        let why = "옛 플러그인에서 옮기는 일이 끝나지 않았습니다".to_string();
+        return Err(refused(&[why], INSTALL, output));
+    }
     let state = State::read(tools.layout, &record.written);
     let (has_old_plugin, has_claude) = match Listed::by(tools.claude, None) {
         Listed::Plugins(plugins) => (plugins.has_old(), true),
@@ -48,13 +52,13 @@ pub fn run(
     let has_changes = plan.changes_something();
     approve(tools, &plan, has_changes, mode, ask, output)?;
     if mode == Mode::Unasked {
-        return Ok(ended(tools, &plan, output));
+        return Ok(ended(tools, &plan.todo, output));
     }
     let applier = Applier {
         layout: tools.layout,
         disk: tools.disk,
     };
-    let planned = plan.clone();
+    let todo = plan.todo.clone();
     match applier.install(plan, record) {
         Ok(done) => output.print(&render::done(&done)),
         Err(why) => return Ok(halted(&why, COMMAND, output)),
@@ -62,7 +66,7 @@ pub fn run(
     if has_changes {
         output.line("\n갱신했습니다. 열려 있는 Claude Code 세션은 다시 시작해야 새 내용을 씁니다");
     }
-    Ok(ended(tools, &planned, output))
+    Ok(ended(tools, &todo, output))
 }
 
 /// What is there is then unknown, so it cannot be brought up to date.

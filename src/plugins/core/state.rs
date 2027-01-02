@@ -7,9 +7,10 @@ use crate::plugins::core::folder::PlacedFolder;
 use crate::plugins::core::item::{Item, Items};
 use crate::plugins::core::layout::Layout;
 use crate::plugins::core::record::Written;
-use crate::plugins::core::released::{origin, Origin, BLOCK};
+use crate::plugins::core::released::{digest, origin, Origin, BLOCK};
 use crate::plugins::core::settings::Settings;
 use crate::status::core::old_plugin::PLUGIN_ID;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -164,6 +165,47 @@ impl State {
     pub fn names_old_plugin(&self) -> bool {
         let settings = self.settings.as_ref();
         settings.is_ok_and(|settings| settings.names_plugin(PLUGIN_ID))
+    }
+
+    /// How to get rid of an old plugin that is named in the settings at `path`.
+    /// Call it when the plugin is not installed.
+    pub fn old_left_over(&self, path: &Path) -> Option<String> {
+        let settings = self.settings.as_ref().ok()?;
+        if !settings.names_plugin(PLUGIN_ID) {
+            return None;
+        }
+        let comes_back = match settings.turns_on(PLUGIN_ID) {
+            true => ". 그대로 두면 Claude Code가 옛 플러그인을 다시 설치할 수 있습니다",
+            false => "",
+        };
+        Some(format!(
+            "옛 플러그인은 개인 설정에 설치되어 있지 않은데 {} 에 남아 있습니다. `enabledPlugins`에서 {PLUGIN_ID} 줄을 지우세요{comes_back}",
+            path.display()
+        ))
+    }
+
+    /// The names of the block and the rules that are there.
+    pub fn there(&self) -> BTreeSet<&'static str> {
+        let is_there = |text| matches!(text, Ok(Text::Found(_)));
+        let rules = self.rules.iter().filter(|rule| is_there(rule.text()));
+        let block = is_there(self.claude_md.block()).then_some(BLOCK);
+        rules.map(|rule| rule.name).chain(block).collect()
+    }
+
+    /// The names of the block and the rules that are as atelier left them, also
+    /// where it removed them.
+    pub fn as_left(&self) -> BTreeSet<&'static str> {
+        let is_it = |text: Option<&str>, recorded: &Option<String>| text.map(digest) == *recorded;
+        let content = self.claude_md.content.as_ref().ok();
+        let content = content.and_then(Option::as_deref).unwrap_or_default();
+        let block = block::find(content).ok().flatten();
+        let has_block = is_it(block.map(|block| block.text), &self.claude_md.recorded);
+        let rules = self.rules.iter().filter(|rule| {
+            let content = rule.content.as_ref().ok().and_then(Option::as_deref);
+            is_it(content, &rule.recorded)
+        });
+        let rules = rules.map(|rule| rule.name);
+        rules.chain(has_block.then_some(BLOCK)).collect()
     }
 
     /// What is installed as a whole and nobody changed.

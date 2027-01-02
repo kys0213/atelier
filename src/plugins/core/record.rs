@@ -3,10 +3,12 @@
 use crate::drift::core::types::POLICY_RULES;
 use crate::git::core::guard_registration::WrittenHook;
 use crate::plugins::core::item::{Item, Items};
+use crate::plugins::core::state::State;
 use crate::shared::store::{Document, StoreError, LOCK_WAIT};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 const AGENTS: &str = "agents";
 const CLAUDE_CODE: &str = "claude-code";
@@ -26,6 +28,35 @@ pub struct Record {
     pub is_removed: bool,
     #[serde(default)]
     pub written: Written,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<Moved>,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
+}
+
+/// How it was before the skills replaced the old plugin.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Moved {
+    /// Until the rules of the old plugin were taken over as well.
+    #[serde(
+        default,
+        rename = "under_way",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub is_under_way: bool,
+    /// The record before it, as long as it is under way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Box<Record>>,
+    pub version: String,
+    /// The option of the old plugin.
+    pub agent_teams: bool,
+    /// The block and the rules that were there when it started.
+    #[serde(default)]
+    pub found: BTreeSet<String>,
+    /// The file with each block or rule before it was first changed. `None` when
+    /// there was nothing to keep.
+    #[serde(default)]
+    pub backups: BTreeMap<String, Option<PathBuf>>,
     #[serde(flatten)]
     extra: Map<String, Value>,
 }
@@ -71,6 +102,54 @@ impl Record {
         let names = items.iter().map(|item| item.name().to_string());
         self.items.extend(names);
     }
+
+    /// Starts replacing the old plugin. What nobody else changed since an
+    /// earlier migration stays as that one found it.
+    pub fn start_moving(&mut self, before: Option<Record>, state: &State) {
+        let mut found: BTreeSet<String> = state.there().into_iter().map(String::from).collect();
+        let mut backups = BTreeMap::new();
+        if let Some(earlier) = self.moved.take() {
+            let as_left = state.as_left();
+            let is_left = |name: &str| as_left.contains(name);
+            found.retain(|name| !is_left(name));
+            let earlier_found = earlier.found.into_iter();
+            found.extend(earlier_found.filter(|name| is_left(name)));
+            backups = earlier.backups;
+            backups.retain(|name, _| is_left(name));
+        }
+        self.moved = Some(Moved {
+            is_under_way: true,
+            before: before.map(Box::new),
+            found,
+            backups,
+            ..Moved::default()
+        });
+    }
+
+    pub fn is_moving(&self) -> bool {
+        self.moved.as_ref().is_some_and(|moved| moved.is_under_way)
+    }
+}
+
+impl Moved {
+    /// The plugin folder that was used before it.
+    pub fn folder_before(&self) -> Option<&str> {
+        self.before.as_ref()?.written.folder.as_deref()
+    }
+
+    /// Whether the block or the rule was there and nothing holds it any more.
+    pub fn has_lost(&self, name: &str) -> bool {
+        self.found.contains(name) && matches!(self.backups.get(name), Some(None))
+    }
+
+    /// Whether a change of the block or the rule has to keep it first.
+    pub fn needs_backup(&self, name: &str) -> bool {
+        !self.backups.contains_key(name) || self.has_lost(name)
+    }
+
+    pub fn backup_of(&self, name: &str) -> Option<&Path> {
+        self.backups.get(name)?.as_deref()
+    }
 }
 
 impl Written {
@@ -81,6 +160,14 @@ impl Written {
             Item::Guard => !self.guard.is_empty(),
             Item::AgentTeams => self.agent_teams,
             Item::Style | Item::PushCheck | Item::ModelCheck => false,
+        }
+    }
+
+    /// Without the plugin folder.
+    pub fn outside(&self) -> Written {
+        Written {
+            folder: None,
+            ..self.clone()
         }
     }
 

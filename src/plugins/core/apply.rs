@@ -6,10 +6,11 @@ use crate::plugins::core::claude::write_folder;
 use crate::plugins::core::folder::{other_folders, PlacedFolder, PluginFiles};
 use crate::plugins::core::layout::Layout;
 use crate::plugins::core::plan::{Edit, FolderChange, Plan};
-use crate::plugins::core::record::{self, Record};
+use crate::plugins::core::record::{self, Moved, Record};
 use crate::plugins::core::state::{made_by_others, Link};
+use crate::shared::access::{check_change, Change};
 use crate::shared::backup::{back_up, write_as_private_as};
-use crate::shared::replace::{replace_file, sibling};
+use crate::shared::replace::{create_file, replace_file, sibling};
 use crate::shared::store::Document;
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind};
@@ -26,6 +27,8 @@ pub trait Disk {
     fn back_up(&self, file: &Path, content: &str) -> Result<PathBuf, String>;
     /// Fails without writing when the file no longer holds `before`.
     fn replace(&self, file: &Path, before: Option<&str>, after: &str) -> Result<(), String>;
+    /// Makes the file with the permissions of `like`. Fails when it is there.
+    fn create(&self, file: &Path, like: &Path, content: &str) -> Result<(), String>;
     /// Fails without removing when the file no longer holds `before`.
     fn remove_file(&self, file: &Path, before: &str) -> Result<(), String>;
     /// Nothing is at `folder` until it has every file.
@@ -66,6 +69,10 @@ impl Disk for RealDisk<'_> {
 
     fn replace(&self, file: &Path, before: Option<&str>, after: &str) -> Result<(), String> {
         replace_file(file, before, after).map_err(|error| error.to_string())
+    }
+
+    fn create(&self, file: &Path, like: &Path, content: &str) -> Result<(), String> {
+        create_file(file, like, content).map_err(|error| error.to_string())
     }
 
     fn remove_file(&self, file: &Path, before: &str) -> Result<(), String> {
@@ -129,6 +136,30 @@ impl Disk for RealDisk<'_> {
     }
 }
 
+/// The files that permissions keep from being changed, and why.
+pub fn denied(edits: &[Edit]) -> Vec<String> {
+    let changed = edits.iter().filter(|edit| edit.is_change());
+    changed
+        .filter_map(|edit| {
+            let why = check_writable(&edit.path).err()?;
+            Some(format!("{}: 바꿀 수 없습니다 ({why})", edit.path.display()))
+        })
+        .collect()
+}
+
+/// A backup and a new version are made beside the real file.
+fn check_writable(path: &Path) -> io::Result<()> {
+    let real = match fs::canonicalize(path) {
+        Ok(real) => {
+            check_change(&real, Change::Write)?;
+            real
+        }
+        Err(_) => path.to_path_buf(),
+    };
+    let folder = real.ancestors().skip(1).find(|folder| folder.is_dir());
+    folder.map_or(Ok(()), |folder| check_change(folder, Change::AddFiles))
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Done {
     pub backups: Vec<PathBuf>,
@@ -144,21 +175,36 @@ pub struct Applier<'a> {
 impl Applier<'_> {
     /// `record` is the one before the command, or a new one.
     pub fn install(&self, plan: Plan, mut record: Record) -> Result<Done, String> {
+        self.place(&plan, &mut record)?;
+        self.finish(plan, record)
+    }
+
+    /// Only the skills and the choice.
+    pub fn place(&self, plan: &Plan, record: &mut Record) -> Result<(), String> {
         record.choose(&plan.items);
         record.is_removed = false;
-        record.written.kept = plan.kept;
-        self.disk.save(Some(&record))?;
-        let mut done = Done::default();
-        match plan.folder {
+        self.disk.save(Some(record))?;
+        match &plan.folder {
             FolderChange::Use(files) => {
-                self.use_folder(&files)?;
+                self.use_folder(files, record)?;
                 record.written.folder = Some(files.folder_name());
-                self.disk.save(Some(&record))?;
+                self.disk.save(Some(record))?;
             }
-            FolderChange::Keep(name) => record.written.folder = Some(name),
+            FolderChange::Keep(name) => record.written.folder = Some(name.clone()),
             FolderChange::Unlink | FolderChange::Leave => {}
         }
+        Ok(())
+    }
+
+    /// What is outside of the skills folder.
+    pub fn finish(&self, plan: Plan, mut record: Record) -> Result<Done, String> {
+        let mut done = Done::default();
+        record.written.kept = plan.kept;
         self.edit(plan.edits, &mut record, &mut done, true)?;
+        if let Some(moved) = &mut record.moved {
+            moved.is_under_way = false;
+            moved.before = None;
+        }
         self.disk.save(Some(&record))?;
         Ok(done)
     }
@@ -169,10 +215,10 @@ impl Applier<'_> {
         let is_recorded = record.is_some();
         let mut record = record.unwrap_or_default();
         record.choose(&plan.items);
-        // An earlier run can have set it, and only an install ends it.
-        record.is_removed |= plan.keeps_record;
-        // The old plugin has the rules and the guard then.
-        if plan.edits.is_empty() {
+        // An earlier run can have set it, and only an install ends it. What a
+        // migration takes over is then chosen again.
+        record.is_removed |= plan.keeps_record || record.is_moving();
+        if plan.is_beside_old {
             record.written.forget_what_is_known_without();
         }
         if is_recorded {
@@ -191,6 +237,7 @@ impl Applier<'_> {
             self.disk.remove_empty_folder(folder);
         }
         if is_recorded {
+            record.moved = None;
             record.written.folder = None;
             record.written.forget_what_is_known_without();
             self.disk.save(plan.keeps_record.then_some(&record))?;
@@ -220,21 +267,39 @@ impl Applier<'_> {
 
     fn write(&self, edit: &Edit, record: &mut Record, done: &mut Done) -> Result<(), String> {
         let before = edit.before.as_deref();
+        let name = edit.wrote.rule_name();
+        let moved = record.moved.as_ref();
+        let lacking = name.filter(|name| moved.is_some_and(|moved| moved.needs_backup(name)));
+        let backup = match before {
+            Some(before) if edit.after.is_some() || lacking.is_some() => {
+                Some(self.disk.back_up(&edit.path, before)?)
+            }
+            _ => None,
+        };
+        done.backups.extend(backup.clone());
+        if let (Some(moved), Some(name)) = (&mut record.moved, lacking) {
+            let holds_it = before.is_some_and(|before| edit.wrote.is_in(before));
+            let backup = backup.filter(|_| holds_it);
+            moved.backups.insert(name.to_string(), backup);
+            self.disk.save(Some(record))?;
+        }
         let Some(after) = &edit.after else {
             return self
                 .disk
                 .remove_file(&edit.path, before.unwrap_or_default());
         };
-        if let Some(before) = before {
-            done.backups.push(self.disk.back_up(&edit.path, before)?);
-        }
         // Once it is written, the value does not tell who wrote it.
         let claims_value = edit.wrote.turns_on_agent_teams() && !record.written.agent_teams;
         if claims_value {
             record.written.agent_teams = true;
             self.disk.save(Some(record))?;
         }
-        let written = self.disk.replace(&edit.path, before, after);
+        let moved = record.moved.as_ref().zip(name);
+        let like = moved.and_then(|(moved, name)| moved.backup_of(name));
+        let written = match (before, like) {
+            (None, Some(like)) => self.disk.create(&edit.path, like, after),
+            _ => self.disk.replace(&edit.path, before, after),
+        };
         if written.is_err() && claims_value {
             record.written.agent_teams = false;
             self.disk.save(Some(record))?;
@@ -251,7 +316,7 @@ impl Applier<'_> {
         }
     }
 
-    fn use_folder(&self, files: &PluginFiles) -> Result<(), String> {
+    fn use_folder(&self, files: &PluginFiles, record: &Record) -> Result<(), String> {
         let name = files.folder_name();
         let folder = self.layout.folder(&name);
         let previous = fs::read_link(self.layout.current()).ok();
@@ -271,7 +336,12 @@ impl Applier<'_> {
             self.disk.point(&link, &self.layout.current())?;
         }
         let previous = previous.unwrap_or_default();
-        self.remove_folders(&[&name, &previous.to_string_lossy()])?;
+        let before = record.moved.as_ref().and_then(Moved::folder_before);
+        self.remove_folders(&[
+            &name,
+            &previous.to_string_lossy(),
+            before.unwrap_or_default(),
+        ])?;
         Ok(())
     }
 

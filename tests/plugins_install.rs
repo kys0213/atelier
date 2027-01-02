@@ -6,7 +6,7 @@ use atelier::plugins::core::item::Item;
 use atelier::shared::dialog::Mode;
 use atelier::status::core::claude_cli::ListError;
 use plugins_support::{
-    assert_same, with, without, Act, Computer, EVERYTHING, OLD_PLUGIN, SKILLS_ONLY,
+    assert_same, with, without, Act, Computer, Installed, EVERYTHING, OLD, SKILLS_ONLY,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -379,11 +379,12 @@ fn a_read_only_file_stops_it_and_running_it_again_goes_on() {
 
 #[test]
 fn it_is_refused_where_the_skills_would_not_load() {
-    let mut computer = Computer::new();
-    computer.claude.installed = vec![OLD_PLUGIN];
-    assert_unchanged(&computer, &SKILLS_ONLY, OLD_PLUGIN);
-    let told = computer.run(&SKILLS_ONLY).text;
-    assert!(!told.contains("claude plugin uninstall"), "{told}");
+    let computer = Computer::new();
+    computer.claude.add(Installed {
+        id: "atelier@other",
+        ..OLD
+    });
+    assert_unchanged(&computer, &SKILLS_ONLY, "atelier@other");
 
     let mut computer = Computer::new();
     computer.claude.own_errors = json!(["Hook load failed"]);

@@ -1,6 +1,6 @@
 # atelier
 
-> **In English:** atelier is a Rust command-line tool, together with the skills, hooks and rules it supports, that helps coding agents follow a consistent workflow from design to merged pull request. This repository was split from [kys-claude-plugin](https://github.com/kys0213/kys-claude-plugin). Releases are on the [Releases](https://github.com/kys0213/atelier/releases) page, while the Claude Code plugin is still distributed from the former repository. The documentation is in Korean.
+> **In English:** atelier is a Rust command-line tool, together with the skills, hooks and rules it supports, that helps coding agents follow a consistent workflow from design to merged pull request. This repository was split from [kys-claude-plugin](https://github.com/kys0213/kys-claude-plugin). Releases are on the [Releases](https://github.com/kys0213/atelier/releases) page, and from 1.1.0 the skills for Claude Code are built into the tool. The documentation is in Korean.
 
 atelier는 코딩 에이전트가 설계 합의부터 구현, 리뷰, PR 병합까지 같은 기준으로 일하게 돕는 도구예요. 결정적인 판정과 변환은 Rust CLI 가 하고, 판단이 필요한 일은 스킬과 규칙이 안내해요.
 
@@ -8,12 +8,12 @@ atelier는 코딩 에이전트가 설계 합의부터 구현, 리뷰, PR 병합�
 
 - 이 저장소는 `kys-claude-plugin` 에서 atelier 만 분리한 것이에요. 이력과 `atelier/v*` 태그를 유지했어요.
 - 릴리즈는 [Releases](https://github.com/kys0213/atelier/releases) 에 있어요.
-- Claude Code 플러그인은 아직 옛 저장소에서 배포해요. 플러그인을 쓰려면 Claude Code 에서 아래 두 명령을 실행해요.
+- 1.1.0 부터 Claude Code 의 스킬은 CLI 에 들어 있고, [`atelier plugins`](#claude-code-에-스킬-놓기-atelier-plugins) 로 놓아요. 1.0.x 를 쓰면 옛 저장소의 플러그인을 쓰세요. Claude Code 에서 아래 두 명령을 실행해요.
 
-```
-/plugin marketplace add kys0213/kys-claude-plugin
-/plugin install atelier@kys-claude-plugin
-```
+  ```
+  /plugin marketplace add kys0213/kys-claude-plugin
+  /plugin install atelier@kys-claude-plugin
+  ```
 
 - `assets/` 를 플러그인으로 바로 설치하지 마세요. CLI 를 설치하는 스크립트(`assets/scripts/ensure-binary.sh`)가 옛 배치를 전제로 해서 여기서는 동작하지 않아요.
 
@@ -61,9 +61,7 @@ macOS arm64 와 Linux x86_64 에서 `~/.local/bin/atelier` 에 설치해요. 브
 
 ### Claude Code 에 스킬 놓기 (`atelier plugins`)
 
-`atelier --version` 이 1.1.0 보다 낮으면 이 명령이 없어요. 플러그인을 쓰지 않는 사용자는 CLI 에 든 스킬을 Claude Code 에 바로 놓을 수 있어요. CLI 와 스킬의 버전이 늘 같아요.
-
-> 옛 플러그인 `atelier@kys-claude-plugin` 을 쓰고 있으면 지금은 그대로 쓰세요. Claude Code 는 이름이 같은 둘 가운데 옛것만 로드해서, 이 명령은 아무것도 바꾸지 않고 1 로 끝나요. 옮기는 방법은 아직 준비하고 있어요.
+`atelier --version` 이 1.1.0 보다 낮으면 이 명령이 없어요. CLI 에 든 스킬을 Claude Code 에 바로 놓아요. CLI 와 스킬의 버전이 늘 같아요. 옛 플러그인 `atelier@kys-claude-plugin` 을 쓰고 있으면 같은 명령이 [옮겨 줘요](#옛-플러그인에서-옮기기).
 
 1. 설치해요. 바꿀 것을 보여 주고 확인받은 뒤에 놓아요. 스킬은 늘 놓고, 아래 항목은 처음에 하나씩 물어요.
 
@@ -72,7 +70,7 @@ macOS arm64 와 Linux x86_64 에서 `~/.local/bin/atelier` 에 설치해요. 브
    ```
 
 2. 열려 있는 Claude Code 세션을 다시 시작해요.
-3. CLI 를 업데이트한 뒤에는 놓은 것도 맞춰요. 고친 파일은 그대로 둬요.
+3. CLI 를 `install.sh` 로 업데이트하면 놓은 것도 함께 맞춰요. 고친 파일은 그대로 둬요. 맞추지 못하면 할 일을 알려 줘요. 해결한 뒤 아래 명령을 실행해요.
 
    ```bash
    atelier plugins update
@@ -95,6 +93,34 @@ macOS arm64 와 Linux x86_64 에서 `~/.local/bin/atelier` 에 설치해요. 브
 
 무엇을 바꾸고 무엇을 남기는지는 [spec](spec/concerns/agent-plugins.md)에 있어요.
 
+#### 옛 플러그인에서 옮기기
+
+1. 바꿀 것을 먼저 봐요. 아무것도 바꾸지 않아요.
+
+   ```bash
+   atelier plugins install --agent claude-code --dry-run
+   ```
+
+2. 옮겨요. 새 스킬이 로드되는지 확인한 뒤 옛 플러그인을 지우고, 둘 다 로드되지 않으면 옛 플러그인을 다시 설치해요.
+
+   ```bash
+   atelier plugins install --agent claude-code
+   ```
+
+3. 열려 있는 Claude Code 세션을 모두 다시 시작해요. 옮기기 전에 시작한 세션은 끝날 때까지 옛 내용을 써요.
+
+- **이어받는 것**: 말투, push-check, 모델 확인을 켜고, agent team 은 옛 플러그인에서 고른 값을 따라요. 규칙과 guard 는 쓰고 있을 때만 이어받아요. `--yes` 여도 같아요. 빼려면 `--without` 을 함께 적어요.
+- **도중에 멈췄을 때**: 같은 명령을 다시 실행하면 이어서 해요.
+- **옮기지 않고 1 로 끝났을 때**: 아무것도 바뀌지 않았어요. 옛 플러그인을 꺼 두었으면 Claude Code 의 `/plugin` 에서 다시 켠 뒤 실행해요. 옛 플러그인을 이미 지웠는데 개인 `settings.json` 에 줄이 남았으면 그 줄을 지워요. 다른 까닭은 화면에 나와요.
+- **되돌리기**: 옛 플러그인과 옮기기 전의 규칙으로 돌아가요. 고치거나 직접 지운 규칙과 guard 는 그대로 둬요. 옮긴 뒤에 지우고 다시 놓은 규칙은 백업이 없어 그대로 두고 알려요. 옛 플러그인은 지금 마켓플레이스에 있는 버전으로 설치돼요.
+
+  ```bash
+  atelier plugins uninstall --agent claude-code --restore-plugin
+  ```
+
+- **옛 플러그인을 켜거나 끈 저장소**: 저장소의 `.claude/settings.json` 이나 `.claude/settings.local.json` 의 `enabledPlugins` 에 `atelier@kys-claude-plugin` 이 있으면 그 줄을 지우세요. 옛 플러그인이 그 저장소나 개인 설정에 설치되어 있으면 새 스킬이 로드되지 않아요. `true` 면 옛 플러그인이 동작하고 `false` 면 둘 다 동작하지 않아요. 설치되어 있지 않으면 옛 플러그인은 동작하지 않고, 새 스킬도 로드되지 않을 수 있어요. 그 저장소에서 `atelier plugins status` 를 실행하면 어느 파일인지 알려 줘요.
+- **지우지 않는 것**: 옛 마켓플레이스와 거기서 설치한 다른 플러그인은 그대로 둬요.
+
 ### 제거와 0.68.x 로 돌아가기
 
 > **guard 를 등록했으면 CLI 보다 등록을 먼저 지워요.** CLI 를 먼저 지우면 개인 설정에 등록한 guard 가 모든 편집과 Bash 를 막아요.
@@ -110,7 +136,7 @@ macOS arm64 와 Linux x86_64 에서 `~/.local/bin/atelier` 에 설치해요. 브
    - **1 로 끝났을 때**: 화면의 할 일을 한 뒤 다시 실행해요. 같은 작업의 복사본이 둘 이상이고 켜진 것이 있으면, 복사본은 바꾸지 않고 ID 만 알려 줘요. Orca 에서 직접 끄거나 지우세요.
    - **Orca 를 이미 지웠을 때**: 이 명령은 `orca` 를 찾지 못해 1 로 끝나요. Orca 를 다시 쓰지 않으면 이 단계를 건너뛰어요. 다시 설치하면 이 자동화가 남아 있는지는 확인하지 못했으니, Orca 의 자동화 목록을 직접 보세요.
 
-2. `atelier plugins` 로 설치했으면 지워요. 고친 것은 남기고 알려 줘요. 1 로 끝나면 화면의 할 일을 한 뒤 다시 실행해요. `plugins` 명령이 없는 1.0.x 로 내릴 때도 먼저 실행해요.
+2. `atelier plugins` 로 설치했으면 지워요. 고친 것은 남기고 알려 줘요. 1 로 끝나면 화면의 할 일을 한 뒤 다시 실행해요. `plugins` 명령이 없는 1.0.x 로 내릴 때도 먼저 실행해요. 옛 플러그인으로 돌아가려면 이 명령 대신 [`--restore-plugin`](#옛-플러그인에서-옮기기)을 쓰고, guard 와 CLI 를 지우지 않아요.
 
    ```bash
    atelier plugins uninstall --agent claude-code

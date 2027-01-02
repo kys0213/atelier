@@ -9,6 +9,19 @@ use std::path::{Path, PathBuf};
 /// exist. Keeps the file's permissions, and the link when `path` is one. There
 /// is no lock: a lock file would stay behind in a folder that is not ours.
 pub fn replace_file(path: &Path, before: Option<&str>, after: &str) -> Result<(), StoreError> {
+    let target = target_of(path)?;
+    replace_target(path, &target, before, after)
+}
+
+/// Makes a file with the permissions of `like`, or the usual ones when that is
+/// not there. Fails when `path` exists.
+pub fn create_file(path: &Path, like: &Path, content: &str) -> Result<(), StoreError> {
+    let target = target_of(path)?;
+    put_in_place(path, &target, None, content, like)
+}
+
+/// The file that `path` leads to, in a folder that is there.
+fn target_of(path: &Path) -> Result<PathBuf, StoreError> {
     let io_error = |source| StoreError::Io {
         path: path.to_path_buf(),
         source,
@@ -16,8 +29,7 @@ pub fn replace_file(path: &Path, before: Option<&str>, after: &str) -> Result<()
     if let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(folder).map_err(io_error)?;
     }
-    let target = resolve(path).map_err(io_error)?;
-    replace_target(path, &target, before, after)
+    resolve(path).map_err(io_error)
 }
 
 fn replace_target(
@@ -26,13 +38,23 @@ fn replace_target(
     before: Option<&str>,
     after: &str,
 ) -> Result<(), StoreError> {
+    put_in_place(path, target, before, after, target)
+}
+
+fn put_in_place(
+    path: &Path,
+    target: &Path,
+    before: Option<&str>,
+    after: &str,
+    like: &Path,
+) -> Result<(), StoreError> {
     put(
         &sibling(target, &format!(".atelier-tmp-{}", std::process::id())),
         path,
         target,
         before.map(str::as_bytes),
         after.as_bytes(),
-        fs::metadata(target)
+        fs::metadata(like)
             .ok()
             .map(|metadata| metadata.permissions()),
     )

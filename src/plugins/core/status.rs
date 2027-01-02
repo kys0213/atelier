@@ -1,11 +1,11 @@
 //! How the installation stands.
 
 use crate::git::core::guard_registration::UserGuards;
-use crate::plugins::core::claude::{ClaudeCode, Listed, Own};
+use crate::plugins::core::claude::{old_removal_command, Listed, OldPlugin, Own};
 use crate::plugins::core::folder::{PlacedFolder, PluginFiles};
 use crate::plugins::core::item::{Item, Items};
 use crate::plugins::core::layout::Layout;
-use crate::plugins::core::plan::INSTALL;
+use crate::plugins::core::plan::{INSTALL, RESTORE};
 use crate::plugins::core::record::Record;
 use crate::plugins::core::released::Origin;
 use crate::plugins::core::settings::Settings;
@@ -96,7 +96,7 @@ pub struct Inspection<'a> {
     pub layout: &'a Layout,
     pub state: &'a State,
     pub record: Option<&'a Record>,
-    pub claude: &'a dyn ClaudeCode,
+    pub listed: &'a Listed,
     /// Why the CLI that the hooks start does not run.
     pub cli: Result<(), String>,
 }
@@ -113,6 +113,7 @@ impl Inspection<'_> {
                 // It tells whether calls are blocked, whoever registered it.
                 Item::Guard => self.guard(items.contains(&item)),
                 _ if !items.contains(&item) => (Status::NotInstalled, String::new()),
+                _ if self.is_moving() => plugin.clone(),
                 Item::Rules => self.rules(),
                 Item::AgentTeams => self.agent_teams(),
                 Item::Style => plugin.clone(),
@@ -123,7 +124,16 @@ impl Inspection<'_> {
         lines
     }
 
+    fn is_moving(&self) -> bool {
+        self.record.is_some_and(Record::is_moving)
+    }
+
     fn plugin(&self, items: &Items) -> Judged {
+        if self.is_moving() {
+            let detail =
+                format!("옛 플러그인에서 옮기는 일이 끝나지 않았습니다. 이어서 하려면: {INSTALL}");
+            return (Status::Unknown, detail);
+        }
         let link = self.layout.link();
         let missing = |why: &str| {
             let detail = format!("{}: {why}. 다시 놓으려면: {INSTALL}", link.display());
@@ -144,19 +154,33 @@ impl Inspection<'_> {
     }
 
     fn loaded(&self, folder: &PlacedFolder, items: &Items) -> Judged {
-        let plugins = match Listed::by(self.claude, None) {
+        let plugins = match self.listed {
             Listed::Plugins(plugins) => plugins,
-            Listed::NoClaude(why) | Listed::Failed(why) => return (Status::Unknown, why),
+            Listed::NoClaude(why) | Listed::Failed(why) => return (Status::Unknown, why.clone()),
         };
         let version = folder.version().to_string();
-        if !plugins.from_marketplaces.is_empty() {
+        if plugins.own != Some(Own::On) && !plugins.from_marketplaces.is_empty() {
             let ids = plugins.from_marketplaces.join(", ");
-            let detail = format!("{ids} 플러그인이 설치되어 있어 이 스킬은 로드되지 않습니다");
+            let mut detail = format!("{ids} 플러그인이 설치되어 있어 이 스킬은 로드되지 않습니다");
+            if plugins.others().is_empty() {
+                let problem = plugins.old.as_ref().and_then(OldPlugin::problem);
+                detail += &match problem {
+                    None => format!(". 옛 플러그인을 바꾸려면: {INSTALL}{}", self.way_back()),
+                    Some(problem) => format!(
+                        ". {problem}. 이 스킬을 쓰려면 옛 플러그인을 지우세요: {}{}",
+                        old_removal_command(),
+                        self.way_back()
+                    ),
+                };
+            }
             return (Status::Shadowed, detail);
         }
-        match plugins.own {
+        match &plugins.own {
             Some(Own::On) => {}
             Some(Own::Broken(why)) => {
+                if let Some(left_over) = self.state.old_left_over(&self.layout.settings()) {
+                    return (Status::Unknown, format!("{version}, {left_over}"));
+                }
                 let detail = format!("{version}, Claude Code가 온전히 로드하지 못했습니다: {why}");
                 return (Status::Unknown, detail);
             }
@@ -169,7 +193,7 @@ impl Inspection<'_> {
             None => {
                 return (
                     Status::Unknown,
-                    "Claude Code의 플러그인 목록에 없습니다. Claude Code를 업데이트하세요"
+                    "Claude Code의 플러그인 목록에 없습니다. Claude Code를 업데이트하세요. 조직의 관리 설정이 막았을 수도 있습니다"
                         .to_string(),
                 )
             }
@@ -188,6 +212,14 @@ impl Inspection<'_> {
             );
         }
         (Status::Ok, version)
+    }
+
+    /// A restoration can have stopped after the old plugin was installed.
+    fn way_back(&self) -> String {
+        match self.record.is_some_and(|record| record.moved.is_some()) {
+            true => format!(". 옛 플러그인과 그 규칙으로 되돌리려면: {RESTORE}"),
+            false => String::new(),
+        }
     }
 
     fn plugin_hook(&self, plugin: &Judged) -> Judged {

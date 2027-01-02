@@ -1,9 +1,10 @@
 mod plugins_support;
 
+use atelier::plugins::core::claude::ClaudeCode as _;
 use atelier::plugins::core::item::Item;
 use atelier::shared::dialog::Mode;
 use atelier::status::core::claude_cli::ListError;
-use plugins_support::{assert_same, with, Act, Computer, EVERYTHING, OLD_PLUGIN, SKILLS_ONLY};
+use plugins_support::{assert_same, with, Act, Computer, EVERYTHING, OLD, SKILLS_ONLY};
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
@@ -141,9 +142,9 @@ fn it_works_without_claude_and_the_cli() {
 
 #[test]
 fn the_rules_and_the_guard_of_the_old_plugin_stay() {
-    let mut computer = Computer::new();
+    let computer = Computer::new();
     computer.done(&EVERYTHING);
-    computer.claude.installed = vec![OLD_PLUGIN];
+    computer.claude.add(OLD);
     let ran = computer.run(&Act::Uninstall);
     assert_eq!(ran.code, Some(1), "{}", ran.text);
     assert!(!computer.has(LINK));
@@ -159,9 +160,9 @@ const AGENT_TEAMS: &str = "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS";
 
 #[test]
 fn an_agent_team_setting_left_for_the_old_plugin_is_still_atelier_s() {
-    let mut computer = Computer::new();
+    let computer = Computer::new();
     computer.done(&with(&[Item::AgentTeams]));
-    computer.claude.installed = vec![OLD_PLUGIN];
+    computer.claude.add(OLD);
     for _ in 0..2 {
         computer.done(&Act::Uninstall);
         assert!(computer.read(".claude/settings.json").contains(AGENT_TEAMS));
@@ -173,20 +174,20 @@ fn an_agent_team_setting_left_for_the_old_plugin_is_still_atelier_s() {
     computer.done(&Act::Update);
     assert_same(&computer.files(), &before, "");
 
-    computer.claude.installed.clear();
+    computer.claude.uninstall(OLD.id).unwrap();
     computer.done(&Act::Uninstall);
-    assert_eq!(computer.read(".claude/settings.json"), "{}\n");
+    assert!(!computer.read(".claude/settings.json").contains(AGENT_TEAMS));
     let record = computer.read(".atelier/install.json");
     assert!(!record.contains("claude-code"), "{record}");
 }
 
 #[test]
 fn what_was_left_can_be_installed_again() {
-    let mut computer = Computer::new();
+    let computer = Computer::new();
     computer.done(&EVERYTHING);
-    computer.claude.installed = vec![OLD_PLUGIN];
+    computer.claude.add(OLD);
     computer.run(&Act::Uninstall);
-    computer.claude.installed.clear();
+    computer.claude.uninstall(OLD.id).unwrap();
     let ran = computer.run_in(Mode::Ask, &SKILLS_ONLY, "n\nn\nn\nn\ny\n");
     assert_eq!(ran.code, Some(0), "{}", ran.text);
     assert_eq!(computer.status_of("skills"), "OK");
@@ -198,15 +199,15 @@ fn what_was_left_can_be_installed_again() {
 
 #[test]
 fn a_part_of_what_was_left_stays() {
-    let mut computer = Computer::new();
+    let computer = Computer::new();
     computer.done(&EVERYTHING);
-    computer.claude.installed = vec![OLD_PLUGIN];
+    computer.claude.add(OLD);
     computer.run(&Act::Uninstall);
     let record: Value = serde_json::from_str(&computer.read(".atelier/install.json")).unwrap();
     let written = &record["agents"]["claude-code"]["written"];
     assert_eq!(*written, json!({ "agent_teams": true }));
 
-    computer.claude.installed.clear();
+    computer.claude.uninstall(OLD.id).unwrap();
     fs::remove_file(computer.path(RULE)).unwrap();
     let mut settings = computer.settings();
     let guards = settings["hooks"]["PreToolUse"].as_array_mut().unwrap();
@@ -226,9 +227,9 @@ fn a_part_of_what_was_left_stays() {
 fn another_settings_folder_waits_for_the_rest_of_the_removal() {
     let mut computer = Computer::new();
     computer.done(&with(&[Item::AgentTeams]));
-    computer.claude.installed = vec![OLD_PLUGIN];
+    computer.claude.add(OLD);
     computer.done(&Act::Uninstall);
-    computer.claude.installed.clear();
+    computer.claude.uninstall(OLD.id).unwrap();
     computer.use_config_dir("work");
     let ran = computer.run(&SKILLS_ONLY);
     assert_eq!(ran.code, Some(1), "{}", ran.text);
@@ -247,7 +248,7 @@ fn the_rules_of_the_old_plugin_stay_without_claude_too() {
         let mut computer = Computer::new();
         computer.done(&EVERYTHING);
         let mut settings = computer.settings();
-        settings["enabledPlugins"][OLD_PLUGIN] = json!(is_on);
+        settings["enabledPlugins"][OLD.id] = json!(is_on);
         computer.write(".claude/settings.json", &settings.to_string());
         computer.claude.fails = Some(ListError::ClaudeNotFound);
         let (settings, rule) = (computer.read(".claude/settings.json"), computer.read(RULE));

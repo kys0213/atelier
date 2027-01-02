@@ -291,6 +291,18 @@ unpack() {
     die "내려받은 atelier 의 버전이 $target 이(가) 아니라 $unpacked 입니다. 설치하지 않았습니다."
 }
 
+has_installed_skills() {
+  grep -q '"folder":' "$home/.atelier/install.json" 2>/dev/null
+}
+
+keep_what_skills_need() {
+  if has_installed_skills && ! run "$work/$binary" plugins --help >/dev/null 2>&1; then
+    die "atelier $target 에는 \`plugins\` 명령이 없어서, 놓은 스킬과 hook 을 갱신하거나 지울 수 없습니다. 바꾸지 않았습니다.
+먼저 지운 뒤 다시 실행하세요:
+  atelier plugins uninstall --agent claude-code"
+  fi
+}
+
 replace() {
   refuse_directory
   mv -f "$work/$binary" "$dest" || die "$dest 을(를) 바꾸지 못했습니다."
@@ -318,6 +330,7 @@ install_target() {
     say_unchanged "$now"
     return
   fi
+  keep_what_skills_need
   replace
 
   case $now in
@@ -325,6 +338,14 @@ install_target() {
     '?') say "버전을 읽을 수 없던 파일을 바꿨습니다: atelier $target ($dest)" ;;
     *) say "바꿨습니다: atelier $now -> $target ($dest)" ;;
   esac
+}
+
+update_skills() {
+  has_installed_skills || return 0
+  say ""
+  say "놓은 스킬과 규칙을 맞추는 중입니다."
+  run "$dest" plugins update --yes 2>&1 ||
+    say "할 일이 남았습니다. 위의 내용을 해결한 뒤 실행하세요: atelier plugins update"
 }
 
 report_path() {
@@ -387,6 +408,7 @@ main() {
   else
     install_target
   fi
+  update_skills
   report_path
   report_old_plugin
 }
