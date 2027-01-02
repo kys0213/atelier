@@ -186,20 +186,22 @@ impl<'w> Workspace<'w> {
 
     /// The copies present, to judge against the plugin.
     fn copies(&self, group: &Group) -> Result<BTreeSet<String>, String> {
-        self.copies_when_readable(group, &self.sources(group)?)
+        let sources = self.sources(group)?;
+        self.copies_when_readable(group, |file| {
+            Ok(sources.contains(file) || !self.deps.fs.exists(&self.copy_path(group, file)))
+        })
     }
 
     fn copies_to_remove(&self, group: &Group) -> Result<BTreeSet<String>, String> {
-        self.copies_when_readable(group, &BTreeSet::new())
+        self.copies_when_readable(group, |file| Ok(!self.is_file_outside(group, file)?))
     }
 
     /// The copies present, once every rule of `group` is known to be either
-    /// readable or missing. Only the rules in `read_anywhere` have to be
-    /// readable when the real file is outside the project.
+    /// readable or missing. `is_read` tells which ones the command reads.
     fn copies_when_readable(
         &self,
         group: &Group,
-        read_anywhere: &BTreeSet<String>,
+        is_read: impl Fn(&str) -> Result<bool, String>,
     ) -> Result<BTreeSet<String>, String> {
         self.require_readable_folder(group)?;
         let dir = self.paths.install_dir(group);
@@ -209,8 +211,7 @@ impl<'w> Workspace<'w> {
         let sources = self.sources(group)?;
         for file in entry_names(self.deps, &dir)? {
             let is_rule = self.knows(group, &file) || sources.contains(&file);
-            let is_read = read_anywhere.contains(&file) || !self.is_file_outside(group, &file)?;
-            if is_rule && is_read {
+            if is_rule && is_read(&file)? {
                 self.require_readable_rule(group, &file)?;
             }
         }
