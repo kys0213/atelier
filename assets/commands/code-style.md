@@ -79,7 +79,7 @@ atelier code-style check --plugin-root "${CLAUDE_PLUGIN_ROOT}" --project-dir "${
    atelier code-style update --plugin-root "${CLAUDE_PLUGIN_ROOT}" --project-dir "${CLAUDE_PROJECT_DIR:-.}"
    ```
    `--lang`·`--app` 을 둘 다 생략하면 설치된 언어·앱 성격 전부를 갱신합니다. 지정하면 그것과 base 만 갱신합니다. `EXCLUDED` 룰은 되살리지 않습니다.
-5. 출력에 `kept:` 줄이 있으면 바깥이라 지우지 않은 룰입니다. 원문의 안내를 전하고 `update` 를 되풀이하지 않습니다.
+5. 출력에 `kept:` 줄이 있으면 바깥이라 지우지 않은 룰입니다. 원문의 안내를 전하고 `update` 를 되풀이하지 않습니다. 사용자가 지우겠다고 하면, 다른 프로젝트가 쓰지 않는지 먼저 확인받습니다.
 
 이전 버전으로 설치한 프로젝트(`common/` 디렉토리가 있고 `installed.json` 이 없음)는 첫 update 에서 `common/*` 이 `ORPHANED`, `base/*` 가 `NEW` 로 나옵니다. 공통 룰이 `base/` 로 옮겨졌기 때문이며 정상입니다. 갱신하면 `common/` 사본은 백업 후 지워지고 `base/` 가 설치되며 기록 파일이 생깁니다.
 

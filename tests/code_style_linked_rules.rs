@@ -989,7 +989,7 @@ fn rules(dir: &Path) -> Vec<(PathBuf, SystemTime, Vec<u8>)> {
 
 fn advice(folder: &Path, file: &str) -> String {
     format!(
-        "outside the project, so not removed — if no one needs it, delete {} yourself",
+        "outside the project, so not removed — other projects may use it; if no one needs it, delete {} yourself",
         std::fs::canonicalize(folder).unwrap().join(file).display()
     )
 }
