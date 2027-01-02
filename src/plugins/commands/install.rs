@@ -87,8 +87,8 @@ pub fn run(
         has_old_plugin: false,
     };
     let plan = planner.plan(&request).map_err(|why| refuse(&why, output))?;
-    let wrong = denied(&plan.edits);
-    if !wrong.is_empty() {
+    let wrong = migration.as_ref().map(|_| denied(&plan.edits));
+    if let Some(wrong) = wrong.filter(|wrong| !wrong.is_empty()) {
         return Err(refuse(&wrong, output));
     }
     if migration.is_some() || matches!(plan.folder, FolderChange::Use(_)) {
@@ -140,7 +140,7 @@ pub fn run(
         output.line("\n적용했습니다. 열려 있는 Claude Code 세션은 다시 시작하세요");
     }
     if migration.is_some() {
-        output.line(&format!("옛 플러그인으로 되돌리려면: {}", RESTORE));
+        output.line(&format!("옛 플러그인으로 되돌리려면: {RESTORE}"));
     }
     Ok(ended(tools, &todo, output))
 }

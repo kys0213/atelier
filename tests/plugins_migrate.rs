@@ -279,6 +279,15 @@ fn a_computer_that_is_not_ready_is_left_alone() {
     }
 }
 
+#[test]
+fn a_rule_that_cannot_be_written_can_still_be_left_out() {
+    let computer = Computer::new();
+    computer.done(&with(&[Item::Rules]));
+    make_read_only(&computer, OLD_RULE);
+    computer.done(&without(&[Item::Rules]));
+    assert!(!computer.has(OLD_RULE));
+}
+
 fn make_read_only(computer: &Computer, rel: &str) {
     let path = computer.path(rel);
     let mode = if path.is_dir() { 0o555 } else { 0o444 };
