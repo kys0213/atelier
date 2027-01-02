@@ -2874,6 +2874,95 @@ fn rules_left_out_of_an_app_recorded_as_a_language_stay_out() {
     }
 }
 
+/// `rust` and `library` installed, and a record that names `langs` as the only
+/// groups and has no rule of `cli`.
+fn with_only_the_name_of_cli(langs: &[&str]) -> Fixture {
+    let fx = Fixture::new();
+    fx.cmd("install", &["rust"])
+        .args(["--app", "library"])
+        .assert()
+        .success();
+    let mut record = record_in(&fx);
+    record["langs"] = serde_json::json!(langs);
+    record["apps"] = serde_json::json!([]);
+    write(&record_of(&fx), &record.to_string());
+    fx
+}
+
+fn assert_the_rest_is_there(fx: &Fixture, case: &str) {
+    for (group, file) in [
+        ("rust", "rust-naming.md"),
+        ("library", "library-api.md"),
+        ("base", "comments.md"),
+    ] {
+        assert!(Path::new(&fx.copy(group, file)).is_file(), "{case}: {file}");
+    }
+}
+
+#[test]
+fn rules_of_your_own_under_the_name_of_an_app_recorded_as_a_language_are_orphaned() {
+    for langs in [&["cli", "library", "rust"][..], &["cli", "library"]] {
+        let fx = with_only_the_name_of_cli(langs);
+        let mine = fx.copy("cli", "mine.md");
+        write(&mine, "mine\n");
+
+        fx.cmd("check", &[])
+            .assert()
+            .code(1)
+            .stdout(predicate::str::contains("cli/mine.md=ORPHANED"))
+            .stdout(predicate::str::contains("library/library-api.md=OK"));
+        fx.cmd("uninstall", &["cli"]).assert().success();
+
+        assert!(!Path::new(&mine).exists(), "{langs:?}");
+        assert_the_rest_is_there(&fx, &format!("{langs:?}"));
+        assert_eq!(record_in(&fx)["apps"], serde_json::json!(["library"]));
+    }
+}
+
+#[test]
+fn a_linked_folder_under_the_name_of_an_app_recorded_as_a_language_is_only_unlinked() {
+    for langs in [&["cli", "library", "rust"][..], &["cli", "library"]] {
+        for file in [None, Some("cli-output.md.bak-1"), Some("mine.md")] {
+            let fx = with_only_the_name_of_cli(langs);
+            let real = fx.at("outside/shared");
+            std::fs::create_dir_all(&real).unwrap();
+            if let Some(file) = file {
+                write(&format!("{real}/{file}"), "shared\n");
+            }
+            let folder = fx.at(&format!("{INSTALL_DIR}/cli"));
+            link(&real, &folder);
+            let before = tree(Path::new(&real));
+
+            fx.cmd("uninstall", &["cli"]).assert().success();
+
+            let case = format!("{langs:?} {file:?}");
+            assert!(std::fs::symlink_metadata(&folder).is_err(), "{case}");
+            assert_eq!(tree(Path::new(&real)), before, "{case}");
+            assert_the_rest_is_there(&fx, &case);
+        }
+    }
+}
+
+#[test]
+fn installing_an_app_takes_its_name_out_of_the_languages() {
+    for has_record in [true, false] {
+        let fx = with_only_the_name_of_cli(&["cli", "library", "rust"]);
+        write(&fx.copy("cli", "mine.md"), "mine\n");
+        if !has_record {
+            std::fs::remove_file(record_of(&fx)).unwrap();
+        }
+
+        fx.cmd("install", &["rust"])
+            .args(["--app", "cli"])
+            .assert()
+            .success();
+
+        let record = record_in(&fx);
+        assert_eq!(record["langs"], serde_json::json!(["rust"]));
+        assert_eq!(record["apps"], serde_json::json!(["cli", "library"]));
+    }
+}
+
 #[test]
 fn an_app_with_only_its_name_left_among_the_languages_is_not_installed() {
     let fx = with_an_app_recorded_as_a_language(&[]);

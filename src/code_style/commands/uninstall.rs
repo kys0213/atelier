@@ -85,15 +85,16 @@ pub fn run(
     Ok(report)
 }
 
-/// Without a record, a folder counts as a language also when it has none of
-/// the rules the plugin ships. Taking out only such folders leaves the rest.
+/// A folder counts as a language also when it has none of the rules the plugin
+/// ships. Taking out only such folders leaves the rest.
 fn is_sure_of_a_language(ws: &Workspace, selection: &Selection) -> Result<bool, String> {
-    if ws.record.is_some() || selection.langs.is_empty() {
+    if selection.langs.is_empty() {
         return Ok(true);
     }
-    for lang in &selection.langs {
-        let lang = Group::Lang(lang.clone());
-        if finds_a_shipped_rule(ws.deps, ws.paths, &lang)? == Some(true) {
+    for name in &selection.langs {
+        let is_on_record = ws.record.is_some() && !ws.apps.contains(name);
+        let lang = Group::Lang(name.clone());
+        if is_on_record || finds_a_shipped_rule(ws.deps, ws.paths, &lang)? == Some(true) {
             return Ok(true);
         }
     }

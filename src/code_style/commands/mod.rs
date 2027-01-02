@@ -594,8 +594,11 @@ fn with_apps_out_of_the_langs(
         let app = Group::App(name.clone());
         if record.has_rules(&app) || may_have_a_shipped_rule(deps, paths, &app)? {
             record.add(&app);
+        } else if record.apps().contains(&name)
+            || !counts_as_a_language(deps, &paths.install_dir(&app))?
+        {
+            record.drop_lang(&name);
         }
-        record.drop_lang(&name);
     }
     Ok(record)
 }

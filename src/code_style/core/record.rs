@@ -74,6 +74,7 @@ impl InstallRecord {
                 self.langs.insert(name.clone());
             }
             Group::App(name) => {
+                self.langs.remove(name);
                 self.apps.insert(name.clone());
             }
         }
