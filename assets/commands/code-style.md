@@ -124,7 +124,7 @@ atelier code-style restore --plugin-root "${CLAUDE_PLUGIN_ROOT}" --project-dir "
 
 ## 에러 처리
 
-- **ensure-binary 실패** → Rust 툴체인 설치(https://rustup.rs/)를 안내하고 끝냅니다.
+- **ensure-binary 실패** → stderr 원문을 보여 주고 끝냅니다. `Rust toolchain not found` 이면 Rust 툴체인 설치(https://rustup.rs/)를, `Cannot compare` 이면 원문에 적힌 방법을 안내합니다.
 - **check 의 exit 2 이고 stdout 에 `code-style=NOT_INSTALLED` 줄이 있음** → 오류가 아니라 설치된 언어가 없는 것입니다 (Step 1 참고).
 - **그 밖의 exit 2** → stderr 원문을 보여 줍니다. 파일을 직접 고치지 않습니다. 원문을 읽고 아래에서 맞는 원인을 찾아 안내를 덧붙입니다. 맞는 것이 없으면 원문만 전합니다.
   - 고를 수 없는 언어나 앱 성격 → 고를 수 있는 것을 다시 안내합니다. 원문에 목록이 있습니다.
