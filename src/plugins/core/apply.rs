@@ -136,15 +136,28 @@ impl Disk for RealDisk<'_> {
     }
 }
 
-/// The files that permissions keep from being changed, and why.
-pub fn denied(edits: &[Edit]) -> Vec<String> {
+/// The files that permissions keep from being changed by `record`'s migration,
+/// and why.
+pub fn denied(edits: &[Edit], record: &Record) -> Vec<String> {
     let changed = edits.iter().filter(|edit| edit.is_change());
     changed
         .filter_map(|edit| {
-            let why = check_writable(&edit.path).err()?;
+            let is_only_removed = edit.after.is_none() && lacking(edit, record).is_none();
+            let checked = match is_only_removed {
+                true => check_change(&edit.path, Change::Remove),
+                false => check_writable(&edit.path),
+            };
+            let why = checked.err()?;
             Some(format!("{}: 바꿀 수 없습니다 ({why})", edit.path.display()))
         })
         .collect()
+}
+
+/// The block or the rule that the migration has to keep before the change.
+fn lacking(edit: &Edit, record: &Record) -> Option<&'static str> {
+    let moved = record.moved.as_ref()?;
+    let name = edit.wrote.rule_name();
+    name.filter(|name| moved.needs_backup(name))
 }
 
 /// A backup and a new version are made beside the real file.
@@ -268,8 +281,7 @@ impl Applier<'_> {
     fn write(&self, edit: &Edit, record: &mut Record, done: &mut Done) -> Result<(), String> {
         let before = edit.before.as_deref();
         let name = edit.wrote.rule_name();
-        let moved = record.moved.as_ref();
-        let lacking = name.filter(|name| moved.is_some_and(|moved| moved.needs_backup(name)));
+        let lacking = lacking(edit, record);
         let backup = match before {
             Some(before) if edit.after.is_some() || lacking.is_some() => {
                 Some(self.disk.back_up(&edit.path, before)?)

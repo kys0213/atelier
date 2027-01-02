@@ -3,6 +3,7 @@
 use crate::assets;
 use crate::drift::core::types::{template_policy_rule_rel, POLICY_RULES};
 use crate::plugins::core::block;
+use crate::plugins::core::claude::Plugins;
 use crate::plugins::core::folder::PlacedFolder;
 use crate::plugins::core::item::{Item, Items};
 use crate::plugins::core::layout::Layout;
@@ -167,11 +168,11 @@ impl State {
         settings.is_ok_and(|settings| settings.names_plugin(PLUGIN_ID))
     }
 
-    /// How to get rid of an old plugin that is named in the settings at `path`.
-    /// Call it when the plugin is not installed.
-    pub fn old_left_over(&self, path: &Path) -> Option<String> {
+    /// How to get rid of an old plugin that is named in the settings at `path`
+    /// and not installed.
+    pub fn old_left_over(&self, path: &Path, plugins: &Plugins) -> Option<String> {
         let settings = self.settings.as_ref().ok()?;
-        if !settings.names_plugin(PLUGIN_ID) {
+        if plugins.has_old() || !settings.names_plugin(PLUGIN_ID) {
             return None;
         }
         let comes_back = match settings.turns_on(PLUGIN_ID) {

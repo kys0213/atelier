@@ -175,12 +175,15 @@ impl Inspection<'_> {
             }
             return (Status::Shadowed, detail);
         }
+        let settings = self.layout.settings();
+        if let (Some(Own::On | Own::Broken(_)), Some(left_over)) =
+            (&plugins.own, self.state.old_left_over(&settings, plugins))
+        {
+            return (Status::Unknown, format!("{version}, {left_over}"));
+        }
         match &plugins.own {
             Some(Own::On) => {}
             Some(Own::Broken(why)) => {
-                if let Some(left_over) = self.state.old_left_over(&self.layout.settings()) {
-                    return (Status::Unknown, format!("{version}, {left_over}"));
-                }
                 let detail = format!("{version}, Claude Code가 온전히 로드하지 못했습니다: {why}");
                 return (Status::Unknown, detail);
             }

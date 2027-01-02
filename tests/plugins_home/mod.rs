@@ -46,6 +46,11 @@ case "$*" in
 "plugin uninstall atelier@kys-claude-plugin --scope user")
     echo "told by claude" >&2
     /bin/rm "$HOME/old"
+    settings=$HOME/.claude/settings.json
+    if [ -e "$settings" ]; then
+        /usr/bin/sed 's/"atelier@kys-claude-plugin": *true//' "$settings" >"$settings.new"
+        /bin/mv "$settings.new" "$settings"
+    fi
     ;;
 "plugin install atelier@kys-claude-plugin")
     : >"$HOME/old"

@@ -2,6 +2,7 @@
 
 mod plugins_support;
 
+use atelier::shared::dialog::Mode;
 use plugins_support::{Act, Computer, Installed, Ran, OLD, OLD_PLUGIN, SKILLS_ONLY};
 use serde_json::json;
 use std::fs;
@@ -215,10 +216,40 @@ fn nothing_is_installed_while_the_settings_of_the_user_name_it() {
         }
         let ran = installed.run(&Act::Update);
         assert_eq!(ran.code, Some(0), "{}", ran.text);
+    }
+}
 
-        let mut without_marketplace = Computer::new();
-        without_marketplace.claude.has_no_marketplace = true;
-        without_marketplace.write(".claude/settings.json", &named(is_on));
-        without_marketplace.done(&SKILLS_ONLY);
+#[test]
+fn without_the_marketplace_the_skills_are_placed_and_the_line_is_told() {
+    type Break = fn(&mut Computer);
+    let broken: [Break; 2] = [
+        |computer| computer.claude.has_no_marketplace = true,
+        |computer| computer.claude.has_no_marketplace_folder = true,
+    ];
+    let way_out = format!("`enabledPlugins`에서 {OLD_PLUGIN} 줄을 지우세요");
+    for (break_it, is_on) in broken.iter().flat_map(|it| [(it, true), (it, false)]) {
+        let mut computer = Computer::new();
+        break_it(&mut computer);
+        computer.write(".claude/settings.json", &named(is_on));
+
+        let shown = computer.run_in(Mode::Show, &SKILLS_ONLY, "");
+        assert_eq!(shown.code, Some(0), "{}", shown.text);
+        assert!(shown.text.contains(&way_out), "{}", shown.text);
+
+        let ran = computer.run(&SKILLS_ONLY);
+        assert!(computer.has(".claude/skills/atelier/skills/git/SKILL.md"));
+        for ran in [ran, computer.status(), computer.run(&Act::Update)] {
+            assert_eq!(ran.code, Some(1), "{}", ran.text);
+            let skills = line(&ran, "claude-code/skills=");
+            assert!(skills.contains("=UNKNOWN "), "{}", ran.text);
+            assert!(skills.contains(&way_out), "{}", ran.text);
+            assert_eq!(skills.contains(COMES_BACK), is_on, "{}", ran.text);
+        }
+        let summary = computer.summary();
+        assert!(summary.contains("할 일: claude-code/skills="), "{summary}");
+
+        fs::remove_file(computer.path(".claude/settings.json")).unwrap();
+        computer.done(&SKILLS_ONLY);
+        assert_eq!(computer.status_of("skills"), "OK");
     }
 }

@@ -288,6 +288,30 @@ fn a_rule_that_cannot_be_written_can_still_be_left_out() {
     assert!(!computer.has(OLD_RULE));
 }
 
+#[test]
+fn a_rule_that_was_kept_before_is_only_removed() {
+    let computer = with_old();
+    make_read_only(&computer, OLD_RULE);
+    assert_refused(&computer, &without(&[Item::Rules]), "plan-writing.md");
+
+    let computer = with_old();
+    computer.done(&SKILLS_ONLY);
+    computer.claude.add(OLD);
+    computer.claude.calls.borrow_mut().clear();
+    let rules = ".claude/rules/atelier";
+    make_read_only(&computer, rules);
+    assert_refused(&computer, &without(&[Item::Rules]), rules);
+    fs::set_permissions(computer.path(rules), Permissions::from_mode(0o755)).unwrap();
+
+    make_read_only(&computer, OLD_RULE);
+    computer.done(&without(&[Item::Rules]));
+    assert!(!computer.has(OLD_RULE));
+    assert_eq!(computer.backups_of(OLD_RULE), [OLD_RULE_TEXT]);
+
+    computer.done(&Act::Restore);
+    assert_eq!(computer.read(OLD_RULE), OLD_RULE_TEXT);
+}
+
 fn make_read_only(computer: &Computer, rel: &str) {
     let path = computer.path(rel);
     let mode = if path.is_dir() { 0o555 } else { 0o444 };

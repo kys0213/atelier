@@ -50,6 +50,10 @@ pub fn run(
     };
     let migration = Migration::of(&plugins, record.as_ref(), &state);
     let mut wrong = unready(tools, &state, &plugins);
+    let left_over = state.old_left_over(&tools.layout.settings(), &plugins);
+    // Without the marketplace, Claude Code loads the skills all the same.
+    let keeps_out = |_: &String| old_marketplace(tools.claude).is_ok();
+    wrong.extend(left_over.clone().filter(keeps_out));
     let checked = migration.as_ref().map(|it| it.check(tools, &state));
     let checked = checked.transpose().unwrap_or_else(|why| {
         wrong.extend(why);
@@ -86,11 +90,15 @@ pub fn run(
         record: record.as_ref(),
         has_old_plugin: false,
     };
-    let plan = planner.plan(&request).map_err(|why| refuse(&why, output))?;
-    let wrong = migration.as_ref().map(|_| denied(&plan.edits));
+    let mut plan = planner.plan(&request).map_err(|why| refuse(&why, output))?;
+    let wrong = migration.as_ref().map(|migration| {
+        let record = migration.started(tools, record.clone(), &state);
+        denied(&plan.edits, &record)
+    });
     if let Some(wrong) = wrong.filter(|wrong| !wrong.is_empty()) {
         return Err(refuse(&wrong, output));
     }
+    plan.todo.extend(left_over);
     if migration.is_some() || matches!(plan.folder, FolderChange::Use(_)) {
         let files = PluginFiles::new(&plan.items);
         check_loads(tools.claude, &files).map_err(|why| refuse(&[why], output))?;
@@ -165,11 +173,6 @@ fn unready(tools: &Tools, state: &State, plugins: &Plugins) -> Vec<String> {
             others.join(", "),
         ));
     }
-    let settings = tools.layout.settings();
-    let left_over = state.old_left_over(&settings);
-    let left_over = left_over.filter(|_| !plugins.has_old());
-    // Without the marketplace, Claude Code loads the skills all the same.
-    wrong.extend(left_over.filter(|_| old_marketplace(tools.claude).is_ok()));
     if let Err(why) = tools.cli.check() {
         wrong.push(format!(
             "~/.local/bin/atelier를 실행할 수 없습니다: {why}. hook은 이 파일만 실행합니다. 여기에 설치하거나 링크를 두세요"
