@@ -41,7 +41,7 @@ pub enum Change {
 pub fn check_change(path: &Path, change: Change) -> Result<()> {
     let (path, mode, flags) = question(path, change);
     let path = CString::new(path.as_os_str().as_bytes())?;
-    let flags = flags | libc::AT_EACCESS;
+    let flags = flags | effective_user_flag();
     // SAFETY: `path` is a NUL-terminated string that outlives the call.
     if unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), mode, flags) } == 0 {
         return Ok(());
@@ -50,6 +50,19 @@ pub fn check_change(path: &Path, change: Change) -> Result<()> {
     match error.raw_os_error() {
         Some(libc::EACCES | libc::EPERM | libc::EROFS) => Err(error),
         _ => Ok(()),
+    }
+}
+
+/// On Linux, a flag needs the newer system call `faccessat2`, so there is none
+/// when the real user is the effective one anyway.
+fn effective_user_flag() -> libc::c_int {
+    // SAFETY: the calls have no preconditions.
+    let is_same_user =
+        unsafe { libc::getuid() == libc::geteuid() && libc::getgid() == libc::getegid() };
+    if is_same_user {
+        0
+    } else {
+        libc::AT_EACCESS
     }
 }
 
