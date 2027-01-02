@@ -1284,12 +1284,19 @@ fn a_kept_rule_in_the_folder_of_another_group_is_not_offered_for_deletion() {
     assert!(!stdout.contains(" yourself)"), "{stdout}");
 }
 
-#[test]
-fn a_rule_named_in_another_case_is_backed_up_once_before_it_changes() {
+fn ignores_case() -> bool {
     let probe = tempfile::TempDir::new().unwrap();
     std::fs::write(probe.path().join("probe"), "").unwrap();
-    if !probe.path().join("PROBE").exists() {
+    let ignores_case = probe.path().join("PROBE").exists();
+    if !ignores_case {
         eprintln!("skipped: names that differ only in case are two files on this volume");
+    }
+    ignores_case
+}
+
+#[test]
+fn a_rule_named_in_another_case_is_backed_up_once_before_it_changes() {
+    if !ignores_case() {
         return;
     }
     let mut wrong = Vec::new();
@@ -1883,10 +1890,7 @@ fn two_links_to_one_rule_outside_both_keep_what_it_was() {
 
 #[test]
 fn a_link_named_in_another_case_is_backed_up_beside_the_real_file() {
-    let probe = tempfile::TempDir::new().unwrap();
-    std::fs::write(probe.path().join("probe"), "").unwrap();
-    if !probe.path().join("PROBE").exists() {
-        eprintln!("skipped: names that differ only in case are two files on this volume");
+    if !ignores_case() {
         return;
     }
     for (args, is_group_outside, is_written_through) in [
@@ -2469,4 +2473,38 @@ fn the_backup_of_the_record_is_named_on_one_line_when_its_folder_has_a_line_brea
     let stdout = text(&output.stdout);
     assert!(stdout.contains(r"out\u{a}side/installed.json.bak-"));
     assert_eq!(stdout.lines().count(), 3, "{stdout}");
+}
+
+#[test]
+fn a_rule_that_was_just_written_is_not_offered_for_deletion() {
+    if !ignores_case() {
+        return;
+    }
+    for args in SYNCING {
+        let sb = Sandbox::new();
+        let record = sb.installed("installed.json");
+        let written = std::fs::read_to_string(&record).unwrap();
+        write(&record, &written.replace("\"go/errors.md\",", ""));
+        std::fs::remove_file(sb.installed("go/errors.md")).unwrap();
+        write(&sb.installed("go/Errors.md"), MARK);
+        std::fs::hard_link(sb.installed("go/Errors.md"), sb.installed("go/old.md")).unwrap();
+        sb.swap_for_link(&sb.installed("go"), &sb.at("outside/go"));
+        let (code, checked) = sb.check();
+        assert_eq!(code, Some(1));
+        assert!(checked.contains("code-style/go/errors.md=NEW ("));
+        assert!(checked.contains("code-style/go/Errors.md=ORPHANED ("));
+
+        let output = sb.run(args);
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let stdout = text(&output.stdout);
+        assert_eq!(named_backups(stdout).len(), 1, "{stdout}");
+        let kept: Vec<&str> = stdout
+            .lines()
+            .filter(|line| line.starts_with("kept: "))
+            .collect();
+        assert_eq!(kept.len(), 1, "{stdout}");
+        assert!(kept[0].contains("go/old.md"), "{stdout}");
+        assert!(stdout.contains(", 1 kept"), "{stdout}");
+    }
 }

@@ -832,6 +832,18 @@ fn apply(
         }
     }
 
+    let written_under_another_name = |rule: &KeptRule| {
+        jobs.iter().any(|job| match job {
+            Job::Install {
+                copy,
+                original: Some(_),
+                ..
+            } => is_same_name_in_another_case(deps, Path::new(copy), Path::new(&rule.path)),
+            _ => false,
+        })
+    };
+    report.kept.retain(|rule| !written_under_another_name(rule));
+
     let stamp = deps.clock.backup_timestamp();
     if let Some(record) = record {
         report.record = ws.back_up_record(record, &stamp)?;
@@ -920,6 +932,13 @@ fn apply(
         None => ws.remove_record()?,
     }
     Ok(report)
+}
+
+/// Whether both paths are one file on a volume that ignores the case of names.
+/// Two names for one file, such as a hard link, are not.
+fn is_same_name_in_another_case(deps: &CodeStyleDeps, a: &Path, b: &Path) -> bool {
+    let name = |path: &Path| Some(path.file_name()?.to_str()?.to_lowercase());
+    name(a) == name(b) && deps.fs.is_same_entry(a, b)
 }
 
 fn read_source(deps: &CodeStyleDeps, path: &str) -> Result<String, String> {

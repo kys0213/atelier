@@ -228,24 +228,22 @@ pub struct AppliedChange {
 
 impl AppliedChange {
     fn render(&self) -> String {
-        match &self.action {
+        escape_unprintable(&match &self.action {
             ApplyAction::Installed => format!("installed: {}", self.path),
             ApplyAction::Synced { backup } => {
-                let backup = escape_unprintable(backup);
                 format!("synced: {} (backup: {backup})", self.path)
             }
             ApplyAction::Removed { backup } => {
                 format!("removed: {} (backup: {backup})", self.path)
             }
             ApplyAction::Unlinked { target, backup } => {
-                let target = escape_unprintable(target);
                 let backup = match backup {
                     Some(backup) => format!(", backup: {backup}"),
                     None => String::new(),
                 };
                 format!("removed: {} (only the link to {target}{backup})", self.path)
             }
-        }
+        })
     }
 }
 
