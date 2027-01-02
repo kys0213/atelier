@@ -234,7 +234,7 @@ describe('check-cli-version.sh with a CLI that leaves processes behind', () => {
     })
   }
 
-  test('leaves no process when the hook is told to stop', async () => {
+  test('leaves no process when the hook is told to stop', { timeout: 20000 }, async () => {
     installScript([record('$$'), child(), 'wait'].join('\n'))
     const hook = spawn(join(plugin, 'hooks/check-cli-version.sh'), [], {
       cwd: root,

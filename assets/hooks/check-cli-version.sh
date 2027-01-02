@@ -10,6 +10,7 @@
 #   - 최신/상위 버전 → exit 0 (무음)
 #   - SemVer 가 아닌 버전, 비교할 수 없음 → exit 0 (업데이트 안내 없음)
 #   - atelier --version 이 5초 안에 버전 줄을 내지 않음 → 그 프로세스와 자식을 끝내고 exit 0 (무음)
+#   - atelier 를 띄울 셸이 4초 안에 PID 를 내지 않음 → exit 0 (무음, atelier 를 띄우지 않음)
 
 if [ "${1-}" != in-bash ]; then
   # `.` 으로 읽지 못하면 sh 는 0 이 아닌 코드로 바로 끝난다. subshell 에서 먼저 읽어 원인만 stderr 에 남긴다.
@@ -63,7 +64,7 @@ end_cli() {
 cut=""
 trap 'cut=1' HUP INT TERM
 {
-  read -r pid || true
+  read -r -t 4 pid || exit 0
   trap 'end_cli; exit 0' HUP INT TERM
   if [[ -n "$cut" ]]; then end_cli; exit 0; fi
   status=0
@@ -76,7 +77,7 @@ trap 'cut=1' HUP INT TERM
   exec 2>/dev/null
   # job control 을 켜면 뒤에 띄운 명령이 자기 process group 의 대표가 된다.
   set -m
-  /bin/sh -c 'echo $$; exec atelier --version' < /dev/null &
+  /bin/sh -c 'echo $$ && exec atelier --version' < /dev/null &
 )
 trap - HUP INT TERM
 INSTALLED_VERSION=$(printf '%s\n' "$line" | awk '{print $NF}' || echo "")
