@@ -122,15 +122,23 @@ fn skills_that_claude_code_does_not_load_are_told() {
 fn skills_that_claude_code_loads_with_errors_are_told() {
     let mut computer = Computer::new();
     computer.done(&EVERYTHING);
-    computer.claude.own_errors = vec!["Hook load failed", "Path not found"];
-    let ran = computer.status();
-    assert_eq!(ran.code, Some(1));
-    for error in &computer.claude.own_errors {
-        assert!(ran.text.contains(error), "{}", ran.text);
+    let told = "Hook load failed";
+    for errors in [
+        json!([told, "Path not found"]),
+        json!([{ "message": told }]),
+        json!(told),
+        json!({ "hooks": told }),
+    ] {
+        computer.claude.own_errors = errors;
+        let ran = computer.status();
+        assert_eq!(ran.code, Some(1));
+        assert!(ran.text.contains(told), "{}", ran.text);
+        for item in ["skills", "style", "push-check"] {
+            assert_eq!(computer.status_of(item), "UNKNOWN", "{item}");
+        }
     }
-    for item in ["skills", "style", "push-check"] {
-        assert_eq!(computer.status_of(item), "UNKNOWN", "{item}");
-    }
+    computer.claude.own_errors = json!([]);
+    assert_eq!(computer.status_of("skills"), "OK");
 }
 
 #[test]

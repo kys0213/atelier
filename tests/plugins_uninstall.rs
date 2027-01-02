@@ -198,6 +198,51 @@ fn what_was_left_can_be_installed_again() {
 }
 
 #[test]
+fn a_part_of_what_was_left_stays() {
+    let computer = Computer::new();
+    computer.done(&EVERYTHING);
+    computer.claude.add(OLD);
+    computer.run(&Act::Uninstall);
+    let record: Value = serde_json::from_str(&computer.read(".atelier/install.json")).unwrap();
+    let written = &record["agents"]["claude-code"]["written"];
+    assert_eq!(*written, json!({ "agent_teams": true }));
+
+    computer.claude.uninstall(OLD.id).unwrap();
+    fs::remove_file(computer.path(RULE)).unwrap();
+    let mut settings = computer.settings();
+    let guards = settings["hooks"]["PreToolUse"].as_array_mut().unwrap();
+    guards.pop();
+    computer.write(".claude/settings.json", &settings.to_string());
+    let before = computer.files();
+    computer.run(&SKILLS_ONLY);
+    let after = computer.files();
+    for (path, content) in &before {
+        let is_rule = path.starts_with(".claude/rules") || path.ends_with("CLAUDE.md");
+        assert!(!is_rule || after.get(path) == Some(content), "{path}");
+    }
+    assert_eq!(computer.settings()["hooks"], settings["hooks"]);
+}
+
+#[test]
+fn another_settings_folder_waits_for_the_rest_of_the_removal() {
+    let mut computer = Computer::new();
+    computer.done(&with(&[Item::AgentTeams]));
+    computer.claude.add(OLD);
+    computer.done(&Act::Uninstall);
+    computer.claude.uninstall(OLD.id).unwrap();
+    computer.use_config_dir("work");
+    let ran = computer.run(&SKILLS_ONLY);
+    assert_eq!(ran.code, Some(1), "{}", ran.text);
+    let way_out = "atelier plugins uninstall --agent claude-code";
+    assert!(ran.text.contains(way_out), "{}", ran.text);
+
+    computer.use_config_dir(".claude");
+    computer.done(&Act::Uninstall);
+    computer.use_config_dir("work");
+    computer.done(&SKILLS_ONLY);
+}
+
+#[test]
 fn the_rules_of_the_old_plugin_stay_without_claude_too() {
     for is_on in [true, false] {
         let mut computer = Computer::new();
@@ -248,10 +293,19 @@ fn folders_that_were_removed_in_part_are_removed() {
     let ran = computer.run(&Act::Uninstall);
     assert_eq!(ran.code, Some(1), "{}", ran.text);
     let own = computer.path(".atelier/agents/claude-code");
-    for left in fs::read_dir(&own).unwrap() {
-        let locked = left.unwrap().path().join("skills/git");
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    let left = || {
+        let mut left = fs::read_dir(&own).unwrap();
+        let folder = left.next().unwrap().unwrap().path();
+        assert!(left.next().is_none());
+        folder
+    };
+    let folder = left();
+    let told = format!("{}: ", folder.display());
+    assert!(ran.text.contains(&told), "{told} {}", ran.text);
+    computer.run(&Act::Uninstall);
+    assert_eq!(left(), folder);
+    let locked = folder.join("skills/git");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
     let ran = computer.run(&Act::Uninstall);
     assert_eq!(ran.code, Some(0), "{}", ran.text);
     assert!(!ran.text.contains("고친 파일"), "{}", ran.text);

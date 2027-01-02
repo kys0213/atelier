@@ -1,7 +1,7 @@
 //! What a command will change.
 
 use crate::drift::core::types::POLICY_RULES;
-use crate::git::core::guard_registration::WrittenHook;
+use crate::git::core::guard_registration::{UserGuards, WrittenHook};
 use crate::plugins::core::block;
 use crate::plugins::core::folder::PluginFiles;
 use crate::plugins::core::item::{Item, Items};
@@ -319,6 +319,7 @@ impl Planner<'_> {
 
     fn rules(&self, wish: Wish, draft: &mut Draft) {
         if wish == Wish::Leave {
+            self.rules_not_chosen(draft);
             return;
         }
         self.block(wish, draft);
@@ -326,6 +327,20 @@ impl Planner<'_> {
         let is_all_gone = self.state.rules.iter().filter(absent).count() == POLICY_RULES.len();
         for rule in &self.state.rules {
             self.rule(rule, wish, is_all_gone, draft);
+        }
+    }
+
+    fn rules_not_chosen(&self, draft: &mut Draft) {
+        let is_there = |text| matches!(text, Ok(Text::Found(_)));
+        let block = is_there(self.state.claude_md.block()).then(|| self.layout.claude_md());
+        let rules = self.state.rules.iter().filter(|rule| is_there(rule.text()));
+        let rules = rules.map(|rule| self.layout.policy_rule(rule.name));
+        let paths = block.into_iter().chain(rules);
+        let paths: Vec<String> = paths.map(|path| path.display().to_string()).collect();
+        if !paths.is_empty() {
+            draft
+                .left
+                .push(not_chosen(&paths.join(", "), "규칙은", Item::Rules));
         }
     }
 
@@ -446,10 +461,16 @@ impl Planner<'_> {
     }
 
     fn settings(&self, guard: Wish, teams: Wish, draft: &mut Draft) {
+        let path = self.layout.settings();
+        let found = self.state.settings.as_ref();
+        let has_guard = found.is_ok_and(|found| found.guards(&[]) != UserGuards::default());
+        if guard == Wish::Leave && has_guard {
+            let shown = path.display().to_string();
+            draft.left.push(not_chosen(&shown, "guard는", Item::Guard));
+        }
         if (guard, teams) == (Wish::Leave, Wish::Leave) {
             return;
         }
-        let path = self.layout.settings();
         let before = match &self.state.settings {
             Ok(settings) => settings,
             Err(why) => {
@@ -588,4 +609,11 @@ impl SettingsChange {
     }
 }
 
+/// It can be a part of what an earlier version installed.
+fn not_chosen(place: &str, what: &str, item: Item) -> String {
+    let name = item.name();
+    format!("{place} 의 {what} 고르지 않은 것이라 그대로 두고 갱신하지 않습니다. 쓰려면: {INSTALL} --with {name}, 지우려면: {INSTALL} --without {name}")
+}
+
 pub const INSTALL: &str = "atelier plugins install --agent claude-code";
+pub const UNINSTALL: &str = "atelier plugins uninstall --agent claude-code";

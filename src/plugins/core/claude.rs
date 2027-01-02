@@ -126,7 +126,12 @@ impl Plugins {
             let scope = entry.get("scope")?.as_str()?;
             let is_on = entry.get("enabled")?.as_bool()?;
             if id == NEW_ID {
-                let errors = entry["errors"].as_array().into_iter().flatten();
+                let errors = match &entry["errors"] {
+                    Value::Null => &[][..],
+                    Value::Array(errors) => errors,
+                    other => std::slice::from_ref(other),
+                };
+                let errors = errors.iter();
                 let errors: Vec<String> = errors
                     .map(|error| error.as_str().map_or(error.to_string(), str::to_string))
                     .collect();

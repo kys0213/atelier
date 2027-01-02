@@ -3,6 +3,8 @@
 
 #[path = "../fake_command.rs"]
 mod fake_command;
+#[path = "../orca_inside/mod.rs"]
+mod orca_inside;
 
 use serde_json::Value;
 use std::ffi::OsString;
@@ -11,6 +13,12 @@ use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
+
+/// Has no automations.
+const ORCA: &str = r#"
+[ "$*" = "automations list --json" ] || exit 64
+echo '{"ok": true, "result": {"automations": []}}'
+"#;
 
 /// Lists the plugin in the skills folder, and the old one while there is a file
 /// `old` in the home folder.
@@ -59,6 +67,7 @@ impl Home {
         fs::create_dir_all(&bin).unwrap();
         symlink(env!("CARGO_BIN_EXE_atelier"), bin.join("atelier")).unwrap();
         fake_command::add_command(&bin.join("claude"), CLAUDE);
+        fake_command::add_command(&bin.join("orca"), ORCA);
         Home {
             root: home,
             path: OsString::new(),
@@ -99,6 +108,7 @@ impl Home {
             .env("TMPDIR", std::env::temp_dir())
             .current_dir(self.root.path())
             .stdin(Stdio::null());
+        orca_inside::assert_command_inside(self.root.path(), &command);
         command
     }
 

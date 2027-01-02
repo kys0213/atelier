@@ -65,6 +65,24 @@ fn a_guard_of_the_user_stays_theirs() {
 }
 
 #[test]
+fn the_command_told_for_an_earlier_guard_works_beside_the_old_plugin() {
+    let home = Home::new();
+    let guard = |matcher: &str, target: &str| {
+        let command = format!("atelier git guard {target}");
+        json!({ "matcher": matcher, "hooks": [{ "type": "command", "command": command }] })
+    };
+    let guards = [guard("Write|Edit", "write"), guard("Bash", "commit")];
+    let settings = json!({ "hooks": { "PreToolUse": guards } });
+    home.write(".claude/settings.json", &settings.to_string());
+    let told = home.run("plugins status").stdout;
+    let line = told.lines().find(|line| line.contains("guard=OUTDATED"));
+    let (_, command) = line.unwrap().split_once("atelier ").unwrap();
+    assert!(!command.starts_with("plugins install"), "{command}");
+    home.done(command.trim_end_matches(')'));
+    assert_eq!(home.status_of("guard"), "ENFORCED");
+}
+
+#[test]
 fn other_guards_do_not_touch_the_record() {
     let home = Home::new();
     home.done(SKILLS);

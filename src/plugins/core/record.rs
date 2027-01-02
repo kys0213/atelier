@@ -1,5 +1,6 @@
 //! What was chosen and written for Claude Code, in `~/.atelier/install.json`.
 
+use crate::drift::core::types::POLICY_RULES;
 use crate::git::core::guard_registration::WrittenHook;
 use crate::plugins::core::item::{Item, Items};
 use crate::shared::store::{Document, StoreError, LOCK_WAIT};
@@ -109,6 +110,16 @@ impl Written {
             Item::AgentTeams => self.agent_teams,
             Item::Style | Item::PushCheck | Item::ModelCheck => false,
         }
+    }
+
+    /// The block, the guard and the rules of this version are known by their
+    /// content. Nothing but the record tells the rest from the user's.
+    pub fn forget_what_is_known_without(&mut self) {
+        self.block = None;
+        self.guard.clear();
+        self.kept.clear();
+        self.rules
+            .retain(|name, _| !POLICY_RULES.contains(&name.as_str()));
     }
 }
 

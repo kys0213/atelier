@@ -44,6 +44,11 @@ pub struct RealDisk<'a> {
     pub clock: &'a dyn BackupClock,
 }
 
+fn is_unfinished(folder: &Path) -> bool {
+    let name = folder.file_name().unwrap_or_default();
+    name.to_string_lossy().contains(UNFINISHED)
+}
+
 fn told(path: &Path) -> impl Fn(io::Error) -> String + '_ {
     move |error| format!("{}: {error}", path.display())
 }
@@ -86,10 +91,13 @@ impl Disk for RealDisk<'_> {
     }
 
     fn remove_folder(&self, folder: &Path) -> Result<(), String> {
+        if is_unfinished(folder) {
+            return fs::remove_dir_all(folder).map_err(told(folder));
+        }
         // A part of it would look like something that the user changed.
         let unfinished = sibling(folder, &format!("{UNFINISHED}{}", std::process::id()));
-        let removed = fs::rename(folder, &unfinished).and_then(|()| fs::remove_dir_all(unfinished));
-        removed.map_err(told(folder))
+        fs::rename(folder, &unfinished).map_err(told(folder))?;
+        fs::remove_dir_all(&unfinished).map_err(told(&unfinished))
     }
 
     fn point(&self, link: &Path, target: &Path) -> Result<(), String> {
@@ -175,7 +183,12 @@ impl Applier<'_> {
         let is_recorded = record.is_some();
         let mut record = record.unwrap_or_default();
         record.choose(&plan.items);
-        record.is_removed = plan.keeps_record;
+        // An earlier run can have set it, and only an install ends it.
+        record.is_removed |= plan.keeps_record;
+        // The old plugin has the rules and the guard then.
+        if plan.edits.is_empty() {
+            record.written.forget_what_is_known_without();
+        }
         if is_recorded {
             self.disk.save(Some(&record))?;
         }
@@ -193,6 +206,7 @@ impl Applier<'_> {
         }
         if is_recorded {
             record.written.folder = None;
+            record.written.forget_what_is_known_without();
             self.disk.save(plan.keeps_record.then_some(&record))?;
         }
         Ok(done)
@@ -290,9 +304,8 @@ impl Applier<'_> {
     fn remove_folders(&self, kept: &[&str]) -> Result<Vec<PathBuf>, String> {
         let mut changed = Vec::new();
         for folder in other_folders(self.layout.own(), kept) {
-            let name = folder.file_name().unwrap_or_default().to_string_lossy();
-            let is_unfinished = name.contains(UNFINISHED);
-            if is_unfinished || PlacedFolder::read(&folder).is_ok_and(|placed| placed.is_intact) {
+            let is_intact = |folder| PlacedFolder::read(folder).is_ok_and(|found| found.is_intact);
+            if is_unfinished(&folder) || is_intact(&folder) {
                 self.disk.remove_folder(&folder)?;
             } else {
                 changed.push(folder);

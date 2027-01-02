@@ -66,7 +66,7 @@ pub struct FakeClaude {
     pub installed: RefCell<Vec<Installed>>,
     pub is_own_off: Cell<bool>,
     /// Why the plugin in the skills folder is not loaded as a whole.
-    pub own_errors: Vec<&'static str>,
+    pub own_errors: Value,
     /// Does not know plugins in the skills folder.
     pub is_old: bool,
     /// Does not see the folder in the settings of the user.
@@ -158,8 +158,8 @@ impl ClaudeCode for FakeClaude {
             if is_usual && self.is_taken() {
                 own["errors"] = json!(["name \"atelier\" is already taken"]);
             }
-            if !self.own_errors.is_empty() {
-                own["errors"] = json!(self.own_errors);
+            if !self.own_errors.is_null() {
+                own["errors"] = self.own_errors.clone();
             }
             plugins.push(own);
         }

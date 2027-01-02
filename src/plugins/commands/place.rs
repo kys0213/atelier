@@ -7,6 +7,7 @@ use crate::git::core::installed_cli::{InstalledCli, RealInstalledCli};
 use crate::plugins::core::apply::{Disk, RealDisk};
 use crate::plugins::core::claude::{ClaudeCode, RealClaudeCode};
 use crate::plugins::core::layout::Layout;
+use crate::plugins::core::plan::UNINSTALL;
 use crate::plugins::core::record::{self, Record};
 use crate::shared::executable::resolve_command;
 use crate::shared::store::{AtelierHome, Document, Lock, StoreError, LOCK_WAIT};
@@ -27,11 +28,17 @@ impl Tools<'_> {
     pub fn record(&self) -> Result<Option<Record>, String> {
         let record = record::read(self.document)?;
         match record {
-            Some(record) if !self.is_for(&record) => Err(format!(
-                "설정 폴더가 설치할 때와 다릅니다. 설치한 폴더: {}, 지금 폴더: {}. 환경 변수 CLAUDE_CONFIG_DIR를 설치할 때와 같게 하고 다시 실행하세요",
-                record.config_dir,
-                self.layout.config_dir().display()
-            )),
+            Some(record) if !self.is_for(&record) => {
+                let way_out = match record.is_removed {
+                    true => format!("제거하고 남은 것이 있습니다. 환경 변수 CLAUDE_CONFIG_DIR를 설치할 때와 같게 하고 제거를 마치세요: {UNINSTALL}"),
+                    false => "환경 변수 CLAUDE_CONFIG_DIR를 설치할 때와 같게 하고 다시 실행하세요".to_string(),
+                };
+                Err(format!(
+                    "설정 폴더가 설치할 때와 다릅니다. 설치한 폴더: {}, 지금 폴더: {}. {way_out}",
+                    record.config_dir,
+                    self.layout.config_dir().display()
+                ))
+            }
             record => Ok(record),
         }
     }

@@ -213,6 +213,7 @@ fn without_a_record_it_does_not_guess_what_was_chosen() {
     let computer = Computer::new();
     let ran = computer.run(&Act::Update);
     assert_eq!(ran.code, Some(0), "{}", ran.text);
+    assert!(!ran.text.contains("plugins install"), "{}", ran.text);
 
     computer.done(&EVERYTHING);
     fs::remove_file(computer.path(".atelier/install.json")).unwrap();
