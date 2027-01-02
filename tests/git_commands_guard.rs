@@ -11,6 +11,7 @@ use atelier::git::types::{
     GuardCommandTarget, GuardDecision, GuardInput, GuardOutput, GuardTarget, GuardVerdict,
     OpaqueExecPolicy, PrGuardInput, PrGuardOutput,
 };
+use atelier::shared::agent::Agent;
 
 /// Branch guard stub: blocks, echoing the received target in the reason so
 /// tests can assert what reached the service.
@@ -51,6 +52,7 @@ fn deps<'a>(branch: &'a StubBranchGuard, pr: &'a StubPrGuard) -> GuardCommandDep
 
 fn input_with(target: GuardCommandTarget) -> GuardCommandInput {
     GuardCommandInput {
+        agent: Agent::ClaudeCode,
         target,
         project_dir: "/tmp/test".to_string(),
         create_branch_script: "git switch -c".to_string(),

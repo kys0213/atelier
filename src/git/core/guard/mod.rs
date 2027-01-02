@@ -18,8 +18,10 @@ use crate::git::types::{
     DefaultBranchSource, GuardInput, GuardOutput, GuardTarget, GuardVerdict, OpaqueExecPolicy,
     ProtectionRule,
 };
+use crate::shared::agent::Agent;
 pub(super) use message::git_failure_reason;
-use message::{bypass_reason, render_branch_report, BranchReport, Notice};
+pub(in crate::git) use message::unreadable_reason;
+use message::{bypass_reason, remote_reason, render_branch_report, BranchReport, Notice};
 use std::path::{Path, PathBuf};
 
 /// Shown in the block message when the caller passes no `--create-branch-script`.
@@ -285,22 +287,26 @@ fn bypass_block(hit: &BypassHit) -> GuardOutput {
     }
 }
 
+fn remote_block(agent: Agent, subject: &str) -> GuardOutput {
+    GuardOutput {
+        reason: Some(remote_reason(agent, subject)),
+        verdict: GuardVerdict::Block,
+        ..pass(None)
+    }
+}
+
 fn scene_of(input: &GuardInput, project: &Path) -> Result<Scene, GuardOutput> {
     match &input.target {
         GuardTarget::Write { file_path } => {
             let resolved = file_path.as_deref().map(|f| resolve_against(project, f));
-            if let Some(path) = resolved.as_deref().filter(|p| is_hooks_path(p)) {
-                return Err(bypass_block(&BypassHit {
-                    rule: BypassRule::HooksDirWrite,
-                    token: path.display().to_string(),
-                }));
-            }
-            Ok(Scene {
-                touches: vec![Touch::from_write_tool(resolved, &input.project_dir)],
-                cwd: None,
-                nothing_in_scope: "file is outside any git repository",
-            })
+            scene_of_files(input, vec![resolved])
         }
+        GuardTarget::Patch { paths, cwd } => {
+            let cwd = resolve_against(project, cwd);
+            let resolved = paths.iter().map(|path| Some(resolve_against(&cwd, path)));
+            scene_of_files(input, resolved.collect())
+        }
+        GuardTarget::RemotePatch => Err(remote_block(input.agent, "patch")),
         GuardTarget::Commit { command, cwd } => {
             let Some(command) = command.as_deref().filter(|c| !c.is_empty()) else {
                 return Err(pass(Some("no command to inspect")));
@@ -308,21 +314,55 @@ fn scene_of(input: &GuardInput, project: &Path) -> Result<Scene, GuardOutput> {
             let cwd = cwd
                 .as_deref()
                 .map_or_else(|| project.to_path_buf(), |c| resolve_against(project, c));
-            let analysis = classify(&ClassifyInput {
-                command: command.to_string(),
-                cwd: cwd.clone(),
-                home: input.home.as_deref().map(PathBuf::from),
-            });
-            if let Some(bypass) = analysis.bypass.first() {
-                return Err(bypass_block(bypass));
+            scene_of_command(input, project, command, cwd)
+        }
+        GuardTarget::RemoteCommand { command, cwd } => {
+            let cwd = resolve_against(project, cwd);
+            let scene = scene_of_command(input, project, command, cwd)?;
+            match scene.touches.first() {
+                Some(touch) => Err(remote_block(input.agent, &touch.subject)),
+                None => Ok(scene),
             }
-            Ok(Scene {
-                touches: analysis.hits.iter().map(Touch::from_hit).collect(),
-                cwd: (cwd != project).then(|| cwd.display().to_string()),
-                nothing_in_scope: "no repository-changing command",
-            })
         }
     }
+}
+
+fn scene_of_files(input: &GuardInput, files: Vec<Option<PathBuf>>) -> Result<Scene, GuardOutput> {
+    if let Some(path) = files.iter().flatten().find(|path| is_hooks_path(path)) {
+        return Err(bypass_block(&BypassHit {
+            rule: BypassRule::HooksDirWrite,
+            token: path.display().to_string(),
+        }));
+    }
+    let touches = files.into_iter();
+    Ok(Scene {
+        touches: touches
+            .map(|file| Touch::from_write_tool(file, &input.project_dir))
+            .collect(),
+        cwd: None,
+        nothing_in_scope: "file is outside any git repository",
+    })
+}
+
+fn scene_of_command(
+    input: &GuardInput,
+    project: &Path,
+    command: &str,
+    cwd: PathBuf,
+) -> Result<Scene, GuardOutput> {
+    let analysis = classify(&ClassifyInput {
+        command: command.to_string(),
+        cwd: cwd.clone(),
+        home: input.home.as_deref().map(PathBuf::from),
+    });
+    if let Some(bypass) = analysis.bypass.first() {
+        return Err(bypass_block(bypass));
+    }
+    Ok(Scene {
+        touches: analysis.hits.iter().map(Touch::from_hit).collect(),
+        cwd: (cwd != project).then(|| cwd.display().to_string()),
+        nothing_in_scope: "no repository-changing command",
+    })
 }
 
 impl RealGuardService<'_> {
@@ -339,7 +379,8 @@ impl RealGuardService<'_> {
         self.judge_with(case, git, root, pin, touches)
             .unwrap_or_else(|failure| {
                 let subject = touches.first().map_or("", |t| &t.subject);
-                let reason = git_failure_reason(subject, &root.display().to_string(), &failure);
+                let asked_in = root.display().to_string();
+                let reason = git_failure_reason(case.input.agent, subject, &asked_in, &failure);
                 output(GuardVerdict::Block, Some(reason), root, None, None)
             })
     }

@@ -1,18 +1,22 @@
 use crate::git::commands;
+use crate::git::commands::codex_input::CodexTool;
 use crate::git::commands::guard::{GuardTargetKind, HookPayload};
 use crate::git::commands::guard_setup::{GuardSetupDeps, GuardSetupInput};
 use crate::git::commands::hook::{create_hook_command, HookAction, HookFs};
 use crate::git::commands::user_folders::UserFolders;
 use crate::git::core::git::{create_git_service, RealGitServiceFactory};
 use crate::git::core::github::create_github_service;
-use crate::git::core::guard::create_guard_service;
+use crate::git::core::guard::{create_guard_service, unreadable_reason};
 use crate::git::core::installed_cli::RealInstalledCli;
 use crate::git::core::pr_guard::create_pr_guard_service;
+use crate::git::core::repo_layout::resolve_project_dir;
 use crate::git::types::{
-    CmdResult, GuardDecision, GuardSetupOutput, HookListInput, HookRegisterInput, HookScope,
-    HookUnregisterInput, OnFailure, OpaqueExecPolicy, ReviewsInput,
+    CmdResult, GuardCommandTarget, GuardDecision, GuardInputFormat, GuardSetupOutput, GuardTarget,
+    GuardVerdict, HookListInput, HookRegisterInput, HookScope, HookUnregisterInput, OnFailure,
+    OpaqueExecPolicy, ReviewsInput,
 };
 use crate::plugins::commands::alongside::Found;
+use crate::shared::agent::Agent;
 use crate::shared::process::{default_project_dir, read_stdin_raw};
 use crate::shared::replace::replace_file;
 use clap::{Parser, Subcommand};
@@ -37,7 +41,7 @@ pub struct Cli {
 pub enum Commands {
     /// Query unresolved PR review threads
     Reviews { pr_number: Option<i64> },
-    /// Tool guard (Claude hook): branch protection or PR duplicate check
+    /// Tool guard (agent hook): branch protection or PR duplicate check
     Guard {
         /// write | commit | pr
         target: Option<String>,
@@ -52,6 +56,9 @@ pub enum Commands {
         /// Protected-branch policy for commands whose effect can't be inspected
         #[arg(long = "opaque-exec", value_enum, default_value_t = OpaqueExecPolicy::Block)]
         opaque_exec: OpaqueExecPolicy,
+        /// Read the hook input of this agent instead of Claude Code's
+        #[arg(long = "input", value_enum)]
+        input: Option<GuardInputFormat>,
     },
     /// Deprecated alias of `guard pr`
     #[command(name = "pr-guard")]
@@ -192,7 +199,7 @@ fn calls_a_guard(argv: &[OsString]) -> bool {
         .is_some_and(|command| command == "guard" || command == "pr-guard")
 }
 
-/// Claude Code reads exit 2 of a hook as a decision to block, so a call that a
+/// Both agents read exit 2 of a hook as a decision to block, so a call that a
 /// guard could not start on ends with another code.
 fn not_checked() -> i32 {
     let _ = writeln!(
@@ -200,6 +207,20 @@ fn not_checked() -> i32 {
         "[atelier guard] 인자가 틀려서 이번 호출을 검사하지 않았습니다."
     );
     1
+}
+
+/// The error is the exit code of a call without a target to judge.
+fn codex_target(kind: GuardTargetKind, opaque_exec: OpaqueExecPolicy) -> Result<GuardTarget, i32> {
+    let tool = CodexTool::guarded_by(kind, opaque_exec).map_err(|why| {
+        let _ = writeln!(io::stderr(), "error: {why}\n");
+        not_checked()
+    })?;
+    tool.target(&read_stdin_raw()).map_err(|why| {
+        guard_exit(GuardDecision {
+            verdict: GuardVerdict::Block,
+            reason: Some(unreadable_reason(Agent::Codex, &why)),
+        })
+    })
 }
 
 pub fn run(cli: Cli) -> i32 {
@@ -229,6 +250,7 @@ pub fn run(cli: Cli) -> i32 {
             default_branch,
             protected_branches,
             opaque_exec,
+            input,
         } => {
             let kind = match target.as_deref().and_then(GuardTargetKind::parse) {
                 Some(kind) => kind,
@@ -241,14 +263,26 @@ pub fn run(cli: Cli) -> i32 {
                     return not_checked();
                 }
             };
-            let target = kind.into_target(HookPayload::parse(&read_stdin_raw()));
+            let project_dir = default_project_dir(project_dir);
+            let (agent, target, project_dir) = match input {
+                None => {
+                    let payload = HookPayload::parse(&read_stdin_raw());
+                    (Agent::ClaudeCode, kind.into_target(payload), project_dir)
+                }
+                Some(GuardInputFormat::Codex) => match codex_target(kind, opaque_exec) {
+                    Ok(target) => {
+                        let project = resolve_project_dir(&project_dir).display().to_string();
+                        (Agent::Codex, GuardCommandTarget::Branch(target), project)
+                    }
+                    Err(code) => return code,
+                },
+            };
             let protected = protected_branches.map(|raw| {
                 raw.split(',')
                     .map(|b| b.trim().to_string())
                     .filter(|b| !b.is_empty())
                     .collect::<Vec<_>>()
             });
-            let project_dir = default_project_dir(project_dir);
             let create_branch_script = create_branch_script.unwrap_or_default();
             let git = create_git_service(Some(project_dir.clone()));
             let branch_guard = create_guard_service(&git, &RealGitServiceFactory);
@@ -261,6 +295,7 @@ pub fn run(cli: Cli) -> i32 {
                 pr_guard: &pr_guard,
             };
             let input = commands::guard::GuardCommandInput {
+                agent,
                 target,
                 project_dir,
                 create_branch_script,

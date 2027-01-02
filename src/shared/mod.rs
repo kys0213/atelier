@@ -1,6 +1,7 @@
 //! Helpers used by more than one subsystem.
 
 pub mod access;
+pub mod agent;
 pub mod backup;
 pub mod clock;
 pub mod dialog;

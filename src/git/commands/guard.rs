@@ -6,6 +6,7 @@ pub use crate::git::types::GuardTargetKind;
 use crate::git::types::{
     GuardCommandTarget, GuardDecision, GuardInput, GuardTarget, OpaqueExecPolicy, PrGuardInput,
 };
+use crate::shared::agent::Agent;
 
 /// The PreToolUse payload fields the guards use. A payload that cannot be parsed
 /// has none of them.
@@ -53,6 +54,7 @@ pub struct GuardCommandDeps<'a> {
 }
 
 pub struct GuardCommandInput {
+    pub agent: Agent,
     pub target: GuardCommandTarget,
     pub project_dir: String,
     pub create_branch_script: String,
@@ -68,6 +70,7 @@ pub fn run(deps: &GuardCommandDeps, input: &GuardCommandInput) -> GuardDecision 
         GuardCommandTarget::Branch(target) => deps
             .branch_guard
             .check(&GuardInput {
+                agent: input.agent,
                 target: target.clone(),
                 project_dir: input.project_dir.clone(),
                 create_branch_script: input.create_branch_script.clone(),
