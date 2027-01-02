@@ -1593,6 +1593,114 @@ fn uninstall_removes_the_link_to_a_group_it_has_no_permission_to_open() {
     assert_eq!(sb.check().0, Some(0));
 }
 
+/// Runs `args` while nobody may read `file`. `None` when that does not stop
+/// the user, who is root.
+fn run_without_permission_to(sb: &Sandbox, file: &Path, args: &str) -> Option<Output> {
+    let mode = || std::fs::metadata(file).unwrap().permissions().mode() & 0o777;
+    let set_mode = |mode| {
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let usual = mode();
+    set_mode(0o000);
+    let is_root = std::fs::read(file).is_ok();
+    let output = sb.run(args);
+    let left = mode();
+    set_mode(usual);
+    if is_root {
+        eprintln!("skipped: permissions do not stop root");
+        return None;
+    }
+    assert_eq!(left, 0o000, "{args}");
+    Some(output)
+}
+
+#[test]
+fn a_link_to_a_rule_outside_is_removed_without_permission_to_read_it() {
+    for (args, is_orphaned, langs) in [
+        ("uninstall --lang go", false, Some(["rust"].as_slice())),
+        ("uninstall --lang go --lang rust", false, None),
+        ("uninstall --lang go", true, Some(&["rust"])),
+        ("update", true, Some(&["go", "rust"])),
+        ("install --lang go", true, Some(&["go", "rust"])),
+    ] {
+        let case = format!("{args}, orphaned: {is_orphaned}");
+        let sb = Sandbox::new();
+        let copy = sb.installed("go/errors.md");
+        let real = sb.at("outside/errors.md");
+        sb.swap_for_link(&copy, &real);
+        if is_orphaned {
+            std::fs::remove_file(sb.source("lang/go/errors.md")).unwrap();
+        }
+        let before = tree(&sb.at("outside"));
+
+        let Some(output) = run_without_permission_to(&sb, &real, args) else {
+            return;
+        };
+
+        assert_eq!(output.status.code(), Some(0), "{case}: {output:?}");
+        let line = format!(
+            "removed: {} (only the link to {})\n",
+            copy.display(),
+            real.display()
+        );
+        assert!(text(&output.stdout).contains(&line), "{case}: {output:?}");
+        assert!(is_gone(&copy), "{case}");
+        assert_eq!(tree(&sb.at("outside")), before, "{case}");
+        match langs {
+            Some(langs) => {
+                assert_eq!(sb.recorded("langs"), serde_json::json!(langs), "{case}");
+                assert_eq!(sb.check().0, Some(0), "{case}");
+            }
+            None => assert_eq!(rules_and_record(&sb.installed("")), NOTHING, "{case}"),
+        }
+    }
+}
+
+#[test]
+fn an_orphaned_rule_in_a_folder_outside_is_kept_without_permission_to_read_it() {
+    let sb = Sandbox::new();
+    sb.swap_for_link(&sb.installed("go"), &sb.at("outside/go"));
+    std::fs::remove_file(sb.source("lang/go/errors.md")).unwrap();
+    let real = sb.at("outside/go/errors.md");
+    let before = tree(&sb.at("outside"));
+
+    for (args, code) in [("check", 1), ("update", 0), ("install --lang go", 0)] {
+        let Some(output) = run_without_permission_to(&sb, &real, args) else {
+            return;
+        };
+
+        assert_eq!(output.status.code(), Some(code), "{args}: {output:?}");
+        assert!(text(&output.stdout).contains("outside the project, so not removed"));
+        assert_eq!(tree(&sb.at("outside")), before, "{args}");
+    }
+}
+
+#[test]
+fn a_rule_that_has_to_be_read_stops_the_command_without_permission() {
+    for (target, args) in [
+        ("outside/errors.md", "check"),
+        ("outside/errors.md", "update"),
+        ("outside/errors.md", "install --lang go"),
+        ("outside/errors.md", "restore --rule go/errors.md"),
+        ("project/kept/errors.md", "uninstall --lang go"),
+    ] {
+        let sb = Sandbox::new();
+        let real = sb.at(target);
+        sb.swap_for_link(&sb.installed("go/errors.md"), &real);
+        let before = tree(sb.tmp.path());
+
+        let Some(output) = run_without_permission_to(&sb, &real, args) else {
+            return;
+        };
+
+        let case = format!("{target}, {args}: {output:?}");
+        assert_eq!(output.status.code(), Some(2), "{case}");
+        let reason = "Error: cannot read the rule go/errors.md: ";
+        assert!(text(&output.stderr).starts_with(reason), "{case}");
+        assert_eq!(tree(sb.tmp.path()), before, "{case}");
+    }
+}
+
 #[test]
 fn a_linked_app_without_a_record_is_kept_outside_when_languages_go() {
     for (args, is_last) in [
