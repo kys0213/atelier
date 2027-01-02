@@ -278,9 +278,12 @@ impl<'w> Workspace<'w> {
         Ok(real.file_name() != Path::new(copy).file_name() && self.is_outside(&real)?)
     }
 
+    /// Whether a file, or a missing one that would be made, is not in the project.
     fn is_outside(&self, real: &Path) -> Result<bool, String> {
         let project = self.deps.fs.real_path(&self.paths.project_dir)?;
-        Ok(!real.starts_with(project))
+        let is_there = self.deps.fs.exists(&real.to_string_lossy());
+        let known = real.parent().filter(|_| !is_there).unwrap_or(real);
+        Ok(!is_in(self.deps, &project, known))
     }
 
     fn folder_outside(&self, group: &Group) -> Result<Option<PathBuf>, String> {
@@ -592,7 +595,32 @@ fn outside_project(
 ) -> Result<Option<PathBuf>, String> {
     let project = deps.fs.real_path(&paths.project_dir)?;
     let real = deps.fs.real_path(path)?;
-    Ok((!real.starts_with(&project)).then_some(real))
+    Ok((!is_in(deps, &project, &real)).then_some(real))
+}
+
+/// Whether `real` is `project` or below it. Both have every symbolic link on
+/// them followed.
+fn is_in(deps: &CodeStyleDeps, project: &Path, real: &Path) -> bool {
+    usual_path(deps, real).starts_with(usual_path(deps, project))
+}
+
+/// `real` as it is usually written. macOS shows what is on its data volume
+/// both there and below `/`, and following links keeps either way to write it.
+/// A link at the usual path is not the same place, though it leads to one.
+fn usual_path(deps: &CodeStyleDeps, real: &Path) -> PathBuf {
+    const DATA_VOLUME: &str = "/System/Volumes/Data";
+    let below = real.strip_prefix(DATA_VOLUME).ok();
+    let usual = below
+        .filter(|_| cfg!(target_os = "macos"))
+        .map(|below| Path::new("/").join(below));
+    usual
+        .filter(|usual| has_no_link(deps, usual) && deps.fs.is_same_entry(usual, real))
+        .unwrap_or_else(|| real.to_path_buf())
+}
+
+fn has_no_link(deps: &CodeStyleDeps, path: &Path) -> bool {
+    path.to_str()
+        .is_some_and(|text| deps.fs.real_path(text).is_ok_and(|real| real == path))
 }
 
 fn subdirs(deps: &CodeStyleDeps, dir: &str) -> Result<BTreeSet<String>, String> {

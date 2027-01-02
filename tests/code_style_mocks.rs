@@ -13,9 +13,10 @@ use atelier::code_style::core::rule_fs::{DirEntries, RuleTreeFs};
 use atelier::code_style::core::types::{CodeStylePaths, Selection};
 use atelier::drift::core::artifact::{ArtifactFs, BackupClock};
 use atelier::drift::core::types::ArtifactContent;
+use atelier::shared::access::Change;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const TS: &str = "20260821-120000";
 
@@ -129,6 +130,10 @@ pub struct MemFs {
     pub unlisted: RefCell<BTreeSet<String>>,
     pub writes: RefCell<Vec<(String, String)>>,
     pub removals: RefCell<Vec<String>>,
+    /// What `real_path` answers for a path, when that is not the path itself.
+    pub real_paths: RefCell<BTreeMap<String, String>>,
+    /// Paths that lead to one folder although they are written differently.
+    pub same_folders: RefCell<BTreeSet<(PathBuf, PathBuf)>>,
 }
 
 impl MemFs {
@@ -313,7 +318,20 @@ impl RuleTreeFs for MemFs {
     }
 
     fn real_path(&self, path: &str) -> Result<PathBuf, String> {
-        Ok(PathBuf::from(path))
+        let real_paths = self.real_paths.borrow();
+        Ok(PathBuf::from(
+            real_paths.get(path).map_or(path, |real| real),
+        ))
+    }
+
+    fn is_same_entry(&self, a: &Path, b: &Path) -> bool {
+        let same_folders = self.same_folders.borrow();
+        let is_listed = |a: &Path, b: &Path| same_folders.contains(&(a.into(), b.into()));
+        a == b || is_listed(a, b) || is_listed(b, a)
+    }
+
+    fn check_change(&self, _path: &str, _change: Change) -> std::io::Result<()> {
+        Ok(())
     }
 
     fn written_path(&self, path: &str) -> Result<PathBuf, String> {

@@ -5,8 +5,10 @@
 
 use crate::code_style::core::obstacle::{Obstacle, Wanted};
 use crate::drift::core::artifact::{ArtifactFs, RealArtifactFs};
+use crate::shared::access::{self, Change};
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -39,6 +41,11 @@ pub trait RuleTreeFs: ArtifactFs {
     fn link_target(&self, path: &str) -> Option<String>;
     /// `path` with every symbolic link on it followed.
     fn real_path(&self, path: &str) -> Result<PathBuf, String>;
+    /// Whether both paths lead to one file or folder, however they are written.
+    /// `false` also when that cannot be found out.
+    fn is_same_entry(&self, a: &Path, b: &Path) -> bool;
+    /// Whether permissions stop `change`. Changes nothing to find out.
+    fn check_change(&self, path: &str, change: Change) -> std::io::Result<()>;
     /// The file that writing to `path` changes or creates.
     fn written_path(&self, path: &str) -> Result<PathBuf, String>;
 }
@@ -129,6 +136,18 @@ impl RuleTreeFs for RealArtifactFs {
 
     fn real_path(&self, path: &str) -> Result<PathBuf, String> {
         std::fs::canonicalize(path).map_err(|e| format!("{path}: {e}"))
+    }
+
+    fn is_same_entry(&self, a: &Path, b: &Path) -> bool {
+        let identity = |path| {
+            let found = std::fs::metadata(path).ok()?;
+            Some((found.dev(), found.ino()))
+        };
+        identity(a).is_some_and(|entry| identity(b) == Some(entry))
+    }
+
+    fn check_change(&self, path: &str, change: Change) -> std::io::Result<()> {
+        access::check_change(Path::new(path), change)
     }
 
     fn written_path(&self, path: &str) -> Result<PathBuf, String> {
