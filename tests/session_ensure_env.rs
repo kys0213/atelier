@@ -79,6 +79,33 @@ fn unparseable_settings_are_left_alone() {
 }
 
 #[test]
+fn settings_that_would_lose_a_value_are_left_alone() {
+    for existing in [
+        r#"{ "env": { "FOO": "1" }, "env": { "BAR": "2" } }"#,
+        r#"{ "env": { "FOO": "1", "FOO": "2" } }"#,
+        r#"{ "model": "opus", "model": "haiku" }"#,
+        r#"{ "hooks": { "Stop": [{ "matcher": "a", "matcher": "b" }] } }"#,
+    ] {
+        assert!(
+            matches!(
+                ensure_env_key(Some(existing), KEY, "1"),
+                EnvEdit::Unusable(_)
+            ),
+            "{existing} should be Unusable"
+        );
+    }
+}
+
+#[test]
+fn a_set_value_needs_no_rewrite_of_repeated_keys() {
+    let existing = format!(r#"{{ "model": "a", "model": "b", "env": {{ "{KEY}": "0" }} }}"#);
+    assert_eq!(
+        ensure_env_key(Some(&existing), KEY, "1"),
+        EnvEdit::Present(parse(r#""0""#))
+    );
+}
+
+#[test]
 fn empty_file_is_treated_as_missing() {
     let v = parse(&added(ensure_env_key(Some("  \n"), KEY, "1")));
     assert_eq!(v, serde_json::json!({ "env": { KEY: "1" } }));
@@ -353,22 +380,25 @@ fn cli_adds_once_then_stays_silent() {
 fn cli_reports_but_does_not_touch_broken_settings() {
     let tmp = tempfile::TempDir::new().unwrap();
     let path = tmp.path().join("settings.json");
-    std::fs::write(&path, "{ broken").unwrap();
+    for content in ["{ broken", r#"{ "model": "opus", "model": "haiku" }"#] {
+        std::fs::write(&path, content).unwrap();
 
-    let assert = atelier()
-        .args([
-            "session",
-            "ensure-env",
-            "--settings",
-            path.to_str().unwrap(),
-        ])
-        .args(["--key", KEY, "--value", "1"])
-        .write_stdin("{}")
-        .assert()
-        .success();
-    let out = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
-    assert!(!out.is_empty(), "explains why nothing was added");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ broken");
+        let assert = atelier()
+            .args([
+                "session",
+                "ensure-env",
+                "--settings",
+                path.to_str().unwrap(),
+            ])
+            .args(["--key", KEY, "--value", "1"])
+            .write_stdin("{}")
+            .assert()
+            .success();
+        let out = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+        assert!(out.contains("was left unchanged"), "explains it: {out}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+        assert_eq!(names(tmp.path()), ["settings.json"]);
+    }
 }
 
 #[test]

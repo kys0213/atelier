@@ -1,5 +1,6 @@
 use crate::shared::backup::{back_up, write_as_private_as};
 use crate::shared::replace::replace_file;
+use crate::shared::store::check_unique_keys;
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 
@@ -12,7 +13,8 @@ pub enum EnvEdit {
 }
 
 pub fn ensure_env_key(existing: Option<&str>, key: &str, value: &str) -> EnvEdit {
-    let mut settings = match existing.map(str::trim).filter(|s| !s.is_empty()) {
+    let existing = existing.map(str::trim).filter(|s| !s.is_empty());
+    let mut settings = match existing {
         None => Map::new(),
         Some(text) => match serde_json::from_str::<Value>(text) {
             Ok(Value::Object(map)) => map,
@@ -29,6 +31,9 @@ pub fn ensure_env_key(existing: Option<&str>, key: &str, value: &str) -> EnvEdit
     };
     if let Some(current) = env.get(key) {
         return EnvEdit::Present(current.clone());
+    }
+    if let Some(Err(e)) = existing.map(|text| check_unique_keys(text.as_bytes())) {
+        return EnvEdit::Unusable(format!("saving settings would lose a value: {e}"));
     }
     env.insert(key.to_string(), Value::String(value.to_string()));
 
