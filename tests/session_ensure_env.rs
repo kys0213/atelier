@@ -237,6 +237,82 @@ fn fs_keeps_the_file_mode() {
     assert_eq!(mode, 0o600);
 }
 
+#[cfg(unix)]
+#[test]
+fn fs_makes_a_new_backup_each_time_it_replaces() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let path = tmp.path().join("settings.json");
+    let contents = ["0", "1", "2", "3"];
+    std::fs::write(&path, contents[0]).unwrap();
+    let file = FsSettingsFile::new(path);
+
+    let made = contents[1..]
+        .iter()
+        .map(|content| file.replace(content).unwrap().unwrap());
+    let backups: Vec<String> = made.collect();
+
+    let kept = backups
+        .iter()
+        .map(|path| std::fs::read_to_string(path).unwrap());
+    assert_eq!(kept.collect::<Vec<_>>(), contents[..3], "{backups:?}");
+    assert_eq!(names(tmp.path()).len(), 4);
+}
+
+#[cfg(unix)]
+#[test]
+fn fs_leaves_what_already_has_the_name_of_a_backup() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let real = tmp.path().canonicalize().unwrap();
+    let path = real.join("settings.json");
+    std::fs::write(&path, "old").unwrap();
+    let missing = real.join("missing");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for stamp in now..now + 30 {
+        let taken = real.join(format!("settings.json.bak-{stamp}"));
+        std::os::unix::fs::symlink(&missing, taken).unwrap();
+    }
+
+    let backup = FsSettingsFile::new(path).replace("new").unwrap().unwrap();
+
+    assert!(!missing.exists());
+    assert!(backup.ends_with("-2"), "{backup}");
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), "old");
+}
+
+#[cfg(unix)]
+#[test]
+fn fs_makes_a_backup_as_private_as_the_settings() {
+    use std::os::unix::fs::PermissionsExt;
+    for mode in [0o600, 0o400, 0o640, 0o644] {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("settings.json");
+        std::fs::write(&path, "{}").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+
+        let backup = FsSettingsFile::new(path).replace("{ }").unwrap().unwrap();
+
+        let made = std::fs::metadata(backup).unwrap().permissions().mode();
+        assert_eq!(made & 0o7777, mode);
+    }
+}
+
+#[test]
+fn fs_does_not_read_or_replace_settings_that_are_not_utf_8() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let path = tmp.path().join("settings.json");
+    std::fs::write(&path, b"\xff").unwrap();
+    let file = FsSettingsFile::new(path.clone());
+
+    assert!(file.read().is_err());
+    assert!(file.replace("{}").is_err());
+
+    assert_eq!(std::fs::read(&path).unwrap(), b"\xff");
+    assert_eq!(names(tmp.path()), ["settings.json"]);
+}
+
 fn atelier() -> Command {
     Command::cargo_bin("atelier").expect("locate `atelier` cargo binary")
 }

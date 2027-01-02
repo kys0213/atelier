@@ -43,9 +43,7 @@ pub fn run(
     }
 
     ws.require_links_to_the_same_rule(&judged)?;
-    let report = apply(&ws, judged)?;
-    ws.save_record(&record)?;
-    Ok(report)
+    apply(&ws, judged, Some(&record))
 }
 
 fn target(ws: &Workspace, rule: &str) -> Result<(Group, String), String> {

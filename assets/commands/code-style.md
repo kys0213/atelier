@@ -69,11 +69,16 @@ atelier code-style check --plugin-root "${CLAUDE_PLUGIN_ROOT}" --project-dir "${
 ## Step 2b — update
 
 1. Step 1 의 `check` 결과를 사용자에게 보여 줍니다.
-2. `DRIFTED` 나, 바깥이라 남는 것이 아닌 `ORPHANED` 가 있으면 AskUserQuestion 으로 확인합니다. 프로젝트에서 의도적으로 고친 룰일 수 있습니다:
+2. 아래 가운데 하나라도 있으면 AskUserQuestion 으로 확인합니다. 프로젝트에서 의도적으로 고친 룰일 수 있습니다:
+   - `DRIFTED`
+   - 바깥이라 남는 것이 아닌 `ORPHANED`
+   - 바깥이라 남는 `ORPHANED` 가운데 이름이 `NEW` 인 룰과 대소문자만 다른 것. macOS 처럼 대소문자를 구분하지 않는 곳에서는 둘이 같은 파일이라, update 가 프로젝트 바깥의 그 파일을 백업하고 덮어씁니다. 질문에 그 파일의 경로와, 함께 쓰는 다른 프로젝트에도 적용된다는 것을 덧붙입니다
+
+   물을 내용은 이렇습니다:
    - 질문: "프로젝트의 코드 스타일 룰이 플러그인 원본과 다릅니다. 원본으로 갱신할까요? (바뀐 파일은 백업 후 덮어쓰고, 원본에서 없어진 룰은 백업 후 지웁니다. 프로젝트 바깥의 파일을 가리키는 링크는 백업 없이 링크만 지웁니다)"
    - 선택지: `[갱신 (백업 후 적용)]` `[건너뛰기 (현재 상태 유지)]`
    - 질문할 수 없는 컨텍스트(자동화·headless)에서는 **묻지 않고 건너뛰기**로 처리합니다.
-3. 바깥이라 남는 `ORPHANED` 를 빼고 `NEW` 만 있으면 묻지 않고 진행합니다. 덮어쓸 파일이 없습니다.
+3. 2번에 걸리는 것이 없고 `NEW` 가 있으면 묻지 않고 진행합니다. 덮어쓸 파일이 없습니다.
 4. 갱신을 고르면 실행합니다:
    ```bash
    atelier code-style update --plugin-root "${CLAUDE_PLUGIN_ROOT}" --project-dir "${CLAUDE_PROJECT_DIR:-.}"

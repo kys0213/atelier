@@ -1,8 +1,12 @@
 mod drift_mocks;
 
-use atelier::drift::commands::sync;
-use atelier::drift::core::types::{SyncTarget, BEGIN_MARKER, END_MARKER, POLICY_RULES};
+use atelier::drift::commands::{sync, DriftDeps};
+use atelier::drift::core::artifact::create_artifact_fs;
+use atelier::drift::core::types::{DriftPaths, SyncTarget, BEGIN_MARKER, END_MARKER, POLICY_RULES};
 use drift_mocks::*;
+use std::fs::Permissions;
+use std::os::unix::fs::{symlink, PermissionsExt as _};
+use std::path::Path;
 
 fn run_named(fs: &MemFs, target: SyncTarget, name: Option<&str>) -> Result<String, String> {
     let clock = FixedClock;
@@ -320,4 +324,131 @@ fn refuses_non_utf8_claude_md_with_zero_writes() {
         )
     );
     assert_eq!(fs.write_count(), 0);
+}
+
+/// Files in a folder that is removed afterwards, with the clock standing still.
+struct OnDisk {
+    tmp: tempfile::TempDir,
+    paths: DriftPaths,
+}
+
+impl OnDisk {
+    fn new() -> Self {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let at = |rel: &str| tmp.path().join(rel).to_str().unwrap().to_string();
+        let paths = DriftPaths {
+            plugin_root: at("plugin"),
+            claude_md: at("home/CLAUDE.md"),
+            user_rules_dir: at("home/rules"),
+        };
+        let rule = POLICY_RULES[0];
+        for (path, content) in [
+            (paths.template_claude_md(), block("new")),
+            (paths.template_policy_rule(rule), "new\n".to_string()),
+            (paths.claude_md.clone(), block("old")),
+            (paths.user_rule_copy(rule), "old\n".to_string()),
+        ] {
+            std::fs::create_dir_all(Path::new(&path).parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        OnDisk { tmp, paths }
+    }
+
+    fn targets(&self) -> [(SyncTarget, Option<&'static str>, String); 2] {
+        let rule = POLICY_RULES[0];
+        [
+            (SyncTarget::ClaudeMd, None, self.paths.claude_md.clone()),
+            (
+                SyncTarget::UserRules,
+                Some(rule),
+                self.paths.user_rule_copy(rule),
+            ),
+        ]
+    }
+
+    fn sync(&self, target: SyncTarget, name: Option<&str>) -> Result<String, String> {
+        let deps = DriftDeps {
+            fs: &create_artifact_fs(),
+            clock: &FixedClock,
+        };
+        let reports = sync::run(&deps, &self.paths, target, name)?;
+        Ok(reports[0].backup.clone().unwrap())
+    }
+}
+
+fn read(path: &str) -> String {
+    std::fs::read_to_string(path).unwrap()
+}
+
+#[test]
+fn a_second_sync_in_the_same_second_keeps_the_first_backup() {
+    let disk = OnDisk::new();
+    for (target, name, path) in disk.targets() {
+        let old = read(&path);
+        let first = disk.sync(target, name).unwrap();
+        let synced = read(&path);
+        let second = disk.sync(target, name).unwrap();
+        assert_eq!(first, format!("{path}.bak-{TS}"));
+        assert_ne!(first, second);
+        assert_eq!((read(&first), read(&second)), (old, synced));
+    }
+}
+
+#[test]
+fn what_already_has_the_name_of_a_backup_is_left_alone() {
+    let disk = OnDisk::new();
+    let other = disk.tmp.path().join("other.md");
+    std::fs::write(&other, "other\n").unwrap();
+    let missing = disk.tmp.path().join("missing.md");
+    for (target, name, path) in disk.targets() {
+        let old = read(&path);
+        let taken = ["", "-2", "-3"].map(|end| format!("{path}.bak-{TS}{end}"));
+        std::fs::write(&taken[0], "mine\n").unwrap();
+        symlink(&other, &taken[1]).unwrap();
+        symlink(&missing, &taken[2]).unwrap();
+
+        let backup = disk.sync(target, name).unwrap();
+
+        assert_eq!(backup, format!("{path}.bak-{TS}-4"));
+        assert_eq!(read(&backup), old);
+        assert_eq!(read(&taken[0]), "mine\n");
+        assert_eq!(read(&taken[1]), "other\n");
+        assert!(!missing.exists());
+    }
+}
+
+#[test]
+fn nothing_is_overwritten_when_every_name_of_a_backup_is_taken() {
+    let disk = OnDisk::new();
+    for (target, name, path) in disk.targets() {
+        let old = read(&path);
+        let first = format!("{path}.bak-{TS}");
+        let others = (2..=100).map(|n| format!("{first}-{n}"));
+        for taken in others.chain([first.clone()]) {
+            std::fs::write(taken, "mine\n").unwrap();
+        }
+        let error = disk.sync(target, name).unwrap_err();
+        assert!(error.contains("no free name for a backup"), "{error}");
+        assert_eq!(read(&path), old);
+    }
+}
+
+#[test]
+fn a_backup_is_as_private_as_the_original() {
+    for mode in [0o600, 0o400, 0o640, 0o644] {
+        let disk = OnDisk::new();
+        for (target, name, path) in disk.targets() {
+            // given
+            std::fs::set_permissions(&path, Permissions::from_mode(mode)).unwrap();
+            let is_writable = mode & 0o200 != 0;
+            // when
+            let synced = disk.sync(target, name);
+            // then
+            if is_writable {
+                assert!(synced.is_ok(), "{mode:o}: {synced:?}");
+            }
+            let backup = std::fs::metadata(format!("{path}.bak-{TS}")).unwrap();
+            assert_eq!(backup.permissions().mode() & 0o7777, mode, "{path}");
+        }
+    }
 }

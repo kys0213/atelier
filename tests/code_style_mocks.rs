@@ -236,6 +236,13 @@ impl ArtifactFs for MemFs {
         self.insert(path, content);
         Ok(())
     }
+
+    fn write_backup(&self, backup: &str, _original: &str, content: &str) -> Result<bool, String> {
+        if self.exists(backup) || self.is_dir(backup) {
+            return Ok(false);
+        }
+        self.write(backup, content).map(|()| true)
+    }
 }
 
 impl RuleTreeFs for MemFs {
@@ -296,13 +303,6 @@ impl RuleTreeFs for MemFs {
             self.mkdir(parent);
         }
         self.write(path, content)
-    }
-
-    fn write_new(&self, path: &str, content: &str) -> Result<bool, String> {
-        if self.exists(path) || self.is_dir(path) {
-            return Ok(false);
-        }
-        self.write(path, content).map(|()| true)
     }
 
     fn remove_file(&self, path: &str) -> Result<(), String> {

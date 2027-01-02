@@ -3,7 +3,9 @@ use crate::code_style::commands::CodeStyleDeps;
 use crate::code_style::core::types::{CodeStylePaths, Selection};
 use crate::drift::core::artifact::{create_artifact_fs, create_backup_clock};
 use crate::shared::process::default_project_dir;
+use crate::shared::text::escape_unprintable;
 use clap::{Args, Parser, Subcommand};
+use std::ffi::OsString;
 
 #[derive(Parser)]
 #[command(
@@ -98,7 +100,7 @@ impl StyleArgs {
 }
 
 fn fail(message: &str) -> i32 {
-    eprintln!("Error: {message}");
+    eprintln!("Error: {}", escape_unprintable(message));
     2
 }
 
@@ -106,9 +108,16 @@ fn fail(message: &str) -> i32 {
 pub fn run_from<I, T>(argv: I) -> i32
 where
     I: IntoIterator<Item = T>,
-    T: Into<std::ffi::OsString> + Clone,
+    T: Into<OsString> + Clone,
 {
-    run(Cli::parse_from(argv))
+    let argv: Vec<OsString> = argv.into_iter().map(Into::into).collect();
+    run(Cli::try_parse_from(&argv).unwrap_or_else(|error| {
+        // clap repeats the arguments in its errors as they are.
+        let shown = argv
+            .iter()
+            .map(|arg| escape_unprintable(&arg.to_string_lossy()));
+        Cli::try_parse_from(shown).err().unwrap_or(error).exit()
+    }))
 }
 
 pub fn run(cli: Cli) -> i32 {

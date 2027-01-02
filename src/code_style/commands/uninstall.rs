@@ -81,13 +81,15 @@ pub fn run(
         (None, false) => require_allowed(deps, &paths.install_root(), Change::AddFiles)?,
         (None, true) => {}
     }
-    let report = apply(&ws, removals)?;
     if leaves_no_language {
-        ws.remove_record()?;
-    } else {
-        ws.save_record(&record)?;
+        return apply(&ws, removals, None);
     }
-    Ok(report)
+    let outside = ws.record_to_change_outside(&record)?;
+    let real = outside.and_then(|record| record.outside);
+    if let Some((folder, _)) = real.as_deref().and_then(|real| real.rsplit_once('/')) {
+        require_allowed(deps, folder, Change::AddFiles)?;
+    }
+    apply(&ws, removals, Some(&record))
 }
 
 /// A folder counts as a language also when it has none of the rules the plugin
