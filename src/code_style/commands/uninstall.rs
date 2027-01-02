@@ -1,4 +1,4 @@
-use crate::code_style::commands::{apply, join, CodeStyleDeps, Workspace};
+use crate::code_style::commands::{apply, join, outside_project, CodeStyleDeps, Workspace};
 use crate::code_style::core::types::{
     ApplyReport, CodeStylePaths, Group, Selection, INSTALL_ROOT_REL,
 };
@@ -58,7 +58,7 @@ pub fn run(
     for group in &removed {
         record.remove(group);
     }
-    let report = apply(deps, ws.removals(&removed)?)?;
+    let report = apply(&ws, ws.removals(&removed)?)?;
     if leaves_no_language {
         ws.remove_record()?;
     } else {
@@ -68,18 +68,16 @@ pub fn run(
 }
 
 fn require_rules_in_project(deps: &CodeStyleDeps, paths: &CodeStylePaths) -> Result<(), String> {
-    let project = deps.fs.real_path(&paths.project_dir)?;
-    let rules = deps.fs.real_path(&paths.install_root())?;
-    if rules.starts_with(&project) {
+    let Some(rules) = outside_project(deps, paths, &paths.install_root())? else {
         return Ok(());
-    }
+    };
 
     let mut folder = paths.project_dir.clone();
     let mut link = folder.clone();
     let mut was_inside = true;
     for part in INSTALL_ROOT_REL.split('/') {
         folder = format!("{folder}/{part}");
-        let is_inside = deps.fs.real_path(&folder)?.starts_with(&project);
+        let is_inside = outside_project(deps, paths, &folder)?.is_none();
         if was_inside && !is_inside {
             link = folder.clone();
         }
