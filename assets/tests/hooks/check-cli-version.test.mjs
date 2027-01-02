@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { EQUAL_PAIRS, INVALID_VERSIONS, ORDERED_PAIRS } from '../scripts/version-pairs.mjs'
 
@@ -32,20 +34,25 @@ function pluginIs(version) {
   writeFileSync(join(plugin, '.claude-plugin/plugin.json'), JSON.stringify({ version }))
 }
 
-function install(version) {
+function installScript(body) {
   const file = join(installDir, 'atelier')
-  writeFileSync(file, `#!/bin/sh\necho "atelier ${version}"\n`)
+  writeFileSync(file, `#!/bin/sh\n${body}\n`)
   chmodSync(file, 0o755)
 }
 
-function checkVersion(path) {
+function install(version) {
+  installScript(`echo "atelier ${version}"`)
+}
+
+function checkVersion(path, timeout) {
   const run = spawnSync(join(plugin, 'hooks/check-cli-version.sh'), [], {
     cwd: root,
+    timeout,
     encoding: 'utf8',
     env: { HOME: home, PATH: path },
     input: '{}',
   })
-  return { code: run.status, stdout: run.stdout, stderr: run.stderr }
+  return { code: run.error ? run.error.code : run.status, stdout: run.stdout, stderr: run.stderr }
 }
 
 describe('check-cli-version.sh of an older plugin', () => {
@@ -157,5 +164,89 @@ describe('check-cli-version.sh when it cannot compare', () => {
 
     assert.equal(run.code, 0, run.stderr)
     assert.equal(run.stdout, '')
+  })
+})
+
+const UPDATE = 'atelier CLI 업데이트 필요: v0.0.1 → v0.68.1. /atelier:update 를 실행하세요.\n'
+
+describe('check-cli-version.sh with a CLI that does not behave', () => {
+  const check = timeout => checkVersion(`${installDir}:${SYSTEM_PATH}`, timeout)
+
+  for (const [behavior, body, expected] of [
+    ['prints no newline', 'printf "atelier 0.0.1"', { code: 0, stdout: UPDATE, stderr: '' }],
+    ['prints nothing', ':', SILENT],
+    ['fails without output', 'exit 1', SILENT],
+    ['fails after its version', 'echo "atelier 0.0.1"; exit 1', { code: 0, stdout: UPDATE, stderr: '' }],
+    ['cannot be executed by the kernel', 'exec /nonexistent/atelier', SILENT],
+  ]) {
+    test(`handles a CLI that ${behavior}`, () => {
+      installScript(body)
+
+      assert.deepEqual(check(), expected)
+    })
+  }
+})
+
+describe('check-cli-version.sh with a CLI that leaves processes behind', () => {
+  const pidFile = () => join(root, 'pids')
+  const record = pid => `echo ${pid} >> '${pidFile()}'`
+  const recordedPids = () => (existsSync(pidFile()) ? readFileSync(pidFile(), 'utf8').split('\n').filter(Boolean).map(Number) : [])
+
+  function isAlive(pid) {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch (error) {
+      if (error.code === 'ESRCH') return false
+      throw error
+    }
+  }
+
+  afterEach(() => {
+    for (const pid of recordedPids()) if (pid > 1 && isAlive(pid)) process.kill(pid, 'SIGKILL')
+  })
+
+  async function assertAllEnded(processes) {
+    const pids = recordedPids()
+    assert.equal(pids.length, processes, 'the fake CLI ran')
+    for (let tries = 0; tries < 50 && pids.some(isAlive); tries += 1) await sleep(20)
+    assert.deepEqual(pids.filter(isAlive), [])
+  }
+
+  const hang = output => [record('$$'), output, 'exec /bin/sleep 25'].join('\n')
+  const child = () => `/bin/sleep 25 &\n${record('$!')}`
+
+  for (const [behavior, body, processes, stdout] of [
+    ['hangs before its version', () => hang(''), 1, ''],
+    ['hangs in the middle of the version line', () => hang('printf "atelier 0.0.1"'), 1, ''],
+    ['hangs after its version', () => hang('echo "atelier 0.0.1"'), 1, UPDATE],
+    ['ignores TERM', () => `trap '' TERM\n${hang('')}`, 1, ''],
+    ['waits for a child it started', () => [record('$$'), child(), 'wait'].join('\n'), 2, ''],
+    ['leaves a child after its version', () => [record('$$'), child(), 'echo "atelier 0.0.1"'].join('\n'), 2, UPDATE],
+  ]) {
+    test(`ends in time and leaves no process of a CLI that ${behavior}`, async () => {
+      installScript(body())
+
+      const run = checkVersion(`${installDir}:${SYSTEM_PATH}`, 20000)
+
+      assert.deepEqual(run, { code: 0, stdout, stderr: '' })
+      await assertAllEnded(processes)
+    })
+  }
+
+  test('leaves no process when the hook is told to stop', { timeout: 20000 }, async () => {
+    installScript([record('$$'), child(), 'wait'].join('\n'))
+    const hook = spawn(join(plugin, 'hooks/check-cli-version.sh'), [], {
+      cwd: root,
+      env: { HOME: home, PATH: `${installDir}:${SYSTEM_PATH}` },
+      stdio: ['ignore', 'ignore', 'ignore'],
+    })
+    const ended = once(hook, 'exit')
+    for (let tries = 0; tries < 300 && recordedPids().length < 2; tries += 1) await sleep(20)
+
+    hook.kill('SIGTERM')
+
+    assert.deepEqual(await ended, [0, null])
+    await assertAllEnded(2)
   })
 })
